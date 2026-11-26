@@ -1,0 +1,17 @@
+# Secrets
+router.key
+router-keys.json
+logs/*.jsonl
+logs/*.log
+metrics/
+
+# Backup files
+*~
+*.pyc
+__pycache__/
+
+# OS
+.DS_Store
+
+# Model files (huge)
+models/

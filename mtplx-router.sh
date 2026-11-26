@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# Start/stop/status wrapper for the MTPLX FIFO queue router.
+#
+# Usage: mtplx-router.sh [start|stop|restart|status|check|logs] [router args]
+#        mtplx-router.sh check|models|opencode|estimate|selftest|usage ...
+#
+#   start    run mtplx-router.py in the background (extra args are passed on)
+#   stop     terminate the router; model daemons are left as they are
+#   status   print the live queue and per-model memory ledger
+#   check    verify every pack is fully downloaded
+#   usage    show usage statistics (last N days, per-user/model)
+#   key      manage remote API keys: key add NAME | key rm NAME | key list
+#   logs     follow ~/.mtplx/logs/mtplx-router.log
+#
+# The router itself listens on 127.0.0.1:8100 by default. OpenCode providers
+# should point at http://127.0.0.1:8100/<provider>/v1.
+#
+# For remote users, see README.md ("Remote access"). Short version: install
+# Tailscale on both machines, then
+#   tailscale serve --bg http://127.0.0.1:8100
+# and hand each person a named key from `mtplx-router.sh key add NAME`.
+set -euo pipefail
+
+DIR="$(cd "$(dirname "$0")" && pwd)"
+PY="$DIR/mtplx-router.py"
+RUN="$HOME/.mtplx/run"
+LOG="$HOME/.mtplx/logs/mtplx-router.log"
+PIDF="$RUN/mtplx-router.pid"
+PORT="${MTPLX_ROUTER_PORT:-8100}"
+
+cmd="${1:-start}"
+shift || true
+
+is_up() { curl -fsS -m 2 "http://127.0.0.1:$PORT/router/health" >/dev/null 2>&1; }
+
+case "$cmd" in
+  start)
+    if is_up; then
+      echo "MTPLX router is already running on port $PORT."
+      exit 0
+    fi
+    mkdir -p "$RUN" "$(dirname "$LOG")"
+    echo "Starting MTPLX router on port $PORT (log: $LOG)..."
+    nohup python3 "$PY" serve --port "$PORT" "$@" >>"$LOG" 2>&1 &
+    pid=$!
+    echo "$pid" > "$PIDF"
+    for _ in $(seq 1 60); do
+      if is_up; then
+        echo "Ready: http://127.0.0.1:$PORT"
+        exit 0
+      fi
+      if ! kill -0 "$pid" 2>/dev/null; then
+        echo "Router exited during startup. Last lines of $LOG:" >&2
+        tail -n 20 "$LOG" >&2
+        rm -f "$PIDF"
+        exit 1
+      fi
+      sleep 0.5
+    done
+    echo "Timed out waiting for the router. See $LOG" >&2
+    exit 1
+    ;;
+  stop)
+    pid=""
+    [ -f "$PIDF" ] && pid="$(cat "$PIDF" 2>/dev/null || true)"
+    if [ -z "${pid:-}" ]; then
+      pid="$(pgrep -f "mtplx-router.py serve.*--port $PORT" | head -1 || true)"
+    fi
+    if [ -z "${pid:-}" ]; then
+      echo "MTPLX router is not running."
+      rm -f "$PIDF"
+      exit 0
+    fi
+    kill -TERM "$pid" 2>/dev/null || true
+    for _ in $(seq 1 40); do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.25
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+      kill -KILL "$pid" 2>/dev/null || true
+    fi
+    rm -f "$PIDF"
+    echo "MTPLX router stopped."
+    ;;
+  restart)
+    "$0" stop
+    exec "$0" start "$@"
+    ;;
+  status)
+    python3 "$PY" status --port "$PORT"
+    ;;
+  check|models|opencode|estimate|selftest|usage|key)
+    python3 "$PY" "$cmd" "$@"
+    ;;
+  logs)
+    tail -n 100 -f "$LOG"
+    ;;
+  *)
+    echo "Usage: $(basename "$0") [start|stop|restart|status|check|logs] [router args]" >&2
+    echo "       $(basename "$0") check|models|opencode|estimate|selftest|usage|key ..." >&2
+    exit 2
+    ;;
+esac
