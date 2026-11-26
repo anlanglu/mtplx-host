@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.anlanglu.mtplx-router</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>/Users/anlanglu/repos/mtplx-host/mtplx-router.py</string>
+    <string>serve</string>
+    <string>--port</string>
+    <string>8100</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>UserName</key>
+  <string>anlanglu</string>
+  <key>WorkingDirectory</key>
+  <string>/Users/anlanglu/repos/mtplx-host</string>
+  <key>StandardOutPath</key>
+  <string>/Users/anlanglu/.mtplx/logs/launchd-router.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/anlanglu/.mtplx/logs/launchd-router.log</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/Users/anlanglu/.mtplx/bin:/Users/anlanglu/.opencode/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>HOME</key>
+    <string>/Users/anlanglu</string>
+  </dict>
+</dict>
+</plist>
