@@ -1341,6 +1341,11 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.flush()
 
     def _wait_streaming(self, req: Pending, deadline: float) -> bool:
+        # There is no side channel to tell OpenCode "queued": the only
+        # visible channel is the assistant text stream. Send one real chunk
+        # with a marker so the session shows that the reply is waiting in
+        # the queue; later keepalives stay invisible SSE comments.
+        announced = False
         while True:
             if req.event.wait(2.0):
                 if req.error:
@@ -1360,8 +1365,35 @@ class Handler(BaseHTTPRequestHandler):
                 })
                 return False
             try:
-                self.wfile.write(b": queued\n\n")
-                self.wfile.flush()
+                if not announced:
+                    with self.router.lock:
+                        try:
+                            position = self.router.pending.index(req) + 1
+                        except ValueError:
+                            position = 1
+                    self._sse({
+                        "id": f"chatcmpl-mtplx-queued-{req.seq}",
+                        "object": "chat.completion.chunk",
+                        "created": int(time.time()),
+                        "model": req.model_id,
+                        "choices": [{
+                            "index": 0,
+                            "delta": {
+                                "content": (
+                                    f"[mtplx] Queued for {req.model_id} "
+                                    f"(position {position} in queue). The "
+                                    "model may still be loading while another "
+                                    "model holds memory; this reply will "
+                                    "continue once it is admitted.\n\n"
+                                )
+                            },
+                            "finish_reason": None,
+                        }],
+                    })
+                    announced = True
+                else:
+                    self.wfile.write(b": queued\n\n")
+                    self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError):
                 self.router.cancel(req)
                 return False
