@@ -19,6 +19,17 @@ so only prompts and token streams cross the wire (~1.2 MB/s upload).
 Flash-Next loads ~99 GB and evicts other models — the first request triggers a
 brief 503 on the other models. That's expected.
 
+### Image generation (out of band)
+
+There is a sixth capability, but it is **not** a router model: the
+`mtplx-image-generation` OpenCode plugin (in `mtplx-client`) registers a local
+`generate_image` tool that runs MiniMax H3-Image via MLX
+(`h3-image-mlx`) on each user's own Apple Silicon Mac. No HTTP service; the
+model loads per call from `~/.mtplx/h3-image-mlx/`. The weights are gated
+behind the MiniMax Community License (unusable in US/EU/UK/South Korea, and
+cannot be used to improve other AI models), so users must accept the license
+themselves. The host machine does not proxy or serve this.
+
 ---
 
 ## Host Setup (MacBook)
@@ -77,8 +88,10 @@ configured during Tailscale setup. Serve config routes:
 
 ### Router autostart
 
-The router does **not** auto-start after reboot. Users must run
-`./mtplx-router.sh start` manually.
+The router, the static installer server, and the two model daemons run as
+launchd user agents (`~/Library/LaunchAgents/`, installed from `launchd/`);
+they start at **login**, not boot — remote users get nothing until someone
+logs in after a reboot.
 
 ---
 
