@@ -23,7 +23,7 @@ brief 503 on the other models. That's expected.
 
 There is a sixth capability, but it is **not** a router chat model:
 `mtplx-image-service.py` runs MiniMax H3-Image via MLX (`h3-image-mlx`)
-**on this host** and serves a small JSON job API from `127.0.0.1:8003`:
+**on this host** and serves a small JSON job API from `127.0.0.1:8006`:
 
 - `POST /v1/jobs` — submit a job (returns a job id + queue position)
 - `GET /v1/jobs/<id>` — poll status (`queued` reports queue position)
@@ -34,7 +34,7 @@ There is a sixth capability, but it is **not** a router chat model:
 Jobs are serialised through one FIFO queue (the CLI reloads weights per
 call), so roughly 30 s per 1024² image plus any queue wait. It is exposed
 to the tailnet with `tailscale serve --bg --set-path /image
-http://127.0.0.1:8003` and managed by the launchd agent
+http://127.0.0.1:8006` and managed by the launchd agent
 `com.anlanglu.mtplx-image` (installed from `launchd/`). Remote users do
 **not** install anything for it: their `mtplx-image-generation` OpenCode
 plugin (shipped in `mtplx-client`) calls this service over the tailnet, so
@@ -44,6 +44,25 @@ US/EU/UK/South Korea, and cannot be used to improve other AI models); keep
 that caveat in mind when sharing this setup. The venv lives in
 `~/.mtplx/h3-image-mlx/.venv` and the ~46 GB weights in
 `~/.mtplx/h3-image-mlx/models` — neither is committed.
+
+### Video generation (host-side job service)
+
+Same story for video: `mtplx-video-service.py` runs MiniMax H3-Video via
+MLX (`minimax-h3-mlx` port under `~/.mtplx/h3-video-mlx`) and serves the
+same JSON job API from `127.0.0.1:8005` (`GET /v1/jobs/<id>/video` returns
+the finished MP4; health reports `ready: false` until the ~115 GB weights
+are downloaded). Jobs still run **serially** — image and video share one
+host-wide MLX lock (`~/.mtplx/mlx-generation.lock`) so generation never
+competes with itself. H3-Video is *slow*: a 5 s clip takes roughly 9 min
+per sampling step and a 15 s clip about 1 h per step, so jobs need hours,
+and the service enforces a 6 h timeout per job. Canvas options are limited
+to `16x9 / 9x16 / 1x1 / 4x3 / 3x4` (H3 is trained for a 768-px short
+edge). Exposed with `tailscale serve --bg --set-path /video
+http://127.0.0.1:8005`, managed by launchd agent `com.anlanglu.mtplx-video`,
+and covered by the same MiniMax Community License caveat as H3-Image.
+Like image generation, remote users install nothing extra — the
+`mtplx-image-generation` plugin also ships a `generate_video` tool that
+polls this service (multi-hour timeout).
 
 ---
 
@@ -96,8 +115,10 @@ configured during Tailscale setup. Serve config routes:
 
 - `/` → `http://127.0.0.1:8100` (tailnet-only, ACME HTTPS)
 - `/mtplx-install/` → `~/repos/mtplx-host/public/` (static files)
-- `/image` → `http://127.0.0.1:8003` (image job service; see
+- `/image` → `http://127.0.0.1:8006` (image job service; see
   "Image generation" above)
+- `/video` → `http://127.0.0.1:8005` (video job service; see
+  "Video generation" above)
 
 > **Note:** Static file serving on the Tailscale `serve` route currently returns
 > 403 on this build. Users must copy the installer script manually to remote
@@ -105,8 +126,8 @@ configured during Tailscale setup. Serve config routes:
 
 ### Router autostart
 
-The router, the static installer server, the two model daemons, and the
-image job service run as launchd user agents (`~/Library/LaunchAgents/`,
+The router, the static installer server, the model daemons, and the image
+and video job services run as launchd user agents (`~/Library/LaunchAgents/`,
 installed from `launchd/`); they start at **login**, not boot — remote users
 get nothing until someone logs in after a reboot.
 

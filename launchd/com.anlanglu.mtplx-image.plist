@@ -10,7 +10,7 @@
     <string>/Users/anlanglu/repos/mtplx-host/mtplx-image-service.py</string>
     <string>serve</string>
     <string>--port</string>
-    <string>8003</string>
+    <string>8006</string>
   </array>
   <key>RunAtLoad</key>
   <true/>

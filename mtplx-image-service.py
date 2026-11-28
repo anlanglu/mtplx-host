@@ -22,7 +22,7 @@ it (or the admin key).
 The service is stdlib-only and must be run from the host that has the
 h3-image-mlx venv and weights. On the MTPLX host it is kept running by the
 launchd job com.anlanglu.mtplx-image and exposed to the tailnet with
-`tailscale serve --set-path /image http://127.0.0.1:8003`.
+`tailscale serve --set-path /image http://127.0.0.1:8006`.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import fcntl
 import hashlib
 import hmac
 import json
@@ -61,6 +62,13 @@ MIN_DIM, MAX_DIM, DIM_STEP = 256, 4096, 32
 MAX_REFERENCE_IMAGES = 16
 MAX_REFERENCE_BYTES = 16 * 1024 * 1024   # per image, decoded
 GENERATION_TIMEOUT_S = 1800
+
+# Single host-wide lock so an H3-Image job and an H3-Video job never run at
+# the same time: their working sets (~46 GB + ~85 GB) do not fit together
+# in 128 GB of unified memory, and thrashing would stall both queues.
+# mtplx-video-service.py takes the same lock file.
+MLX_LOCK_FILE = HOME / ".mtplx" / "mlx-generation.lock"
+LOCK_WAIT_TIMEOUT_S = 10 * 3600
 
 
 # ---------------------------------------------------------------------------
@@ -276,6 +284,25 @@ class JobStore:
     def model_dir_hint(self) -> Path:
         return self.models
 
+    def _acquire_mlx_lock(self, job_id: str) -> object | None:
+        """Take the host-wide MLX lock, waiting up to LOCK_WAIT_TIMEOUT_S.
+
+        Returns the open lock file (caller must release), or None on timeout.
+        """
+        deadline = time.time() + LOCK_WAIT_TIMEOUT_S
+        while True:
+            fh = open(MLX_LOCK_FILE, "a+")
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return fh
+            except OSError:
+                fh.close()
+                if time.time() >= deadline:
+                    return None
+                log.info("job %s: waiting for MLX lock (image/video job running)",
+                         job_id)
+                time.sleep(30)
+
     def _reference_dir(self, job_id: str) -> Path:
         return self.job_dir(job_id) / "refs"
 
@@ -308,21 +335,34 @@ class JobStore:
         for name in data.get("reference_files", []):
             args += ["--reference", str(refs_dir / name)]
 
+        lock = self._acquire_mlx_lock(job_id)
+        if lock is None:
+            fail("timed out waiting for the MLX lock (another generation "
+                 f"held it for over {LOCK_WAIT_TIMEOUT_S // 3600} h)")
+            return
+
         env = {**os.environ, "H3_ASYNC": "1", "H3_PREFETCH": "1"}
         log.info("job %s: running generation (%sx%s, %d refs)",
                  job_id, data["width"], data["height"],
                  len(data.get("reference_files", [])))
         try:
-            proc = subprocess.run(
-                args, env=env, capture_output=True, text=True,
-                timeout=GENERATION_TIMEOUT_S,
-            )
-        except subprocess.TimeoutExpired:
-            fail(f"generation timed out after {GENERATION_TIMEOUT_S}s")
-            return
-        except OSError as exc:
-            fail(f"could not run h3-image-mlx: {exc}")
-            return
+            try:
+                proc = subprocess.run(
+                    args, env=env, capture_output=True, text=True,
+                    timeout=GENERATION_TIMEOUT_S,
+                )
+            except subprocess.TimeoutExpired:
+                fail(f"generation timed out after {GENERATION_TIMEOUT_S}s")
+                return
+            except OSError as exc:
+                fail(f"could not run h3-image-mlx: {exc}")
+                return
+        finally:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+                lock.close()
+            except OSError:
+                pass
         if proc.returncode != 0:
             tail = (proc.stderr or proc.stdout or "no output").strip()
             fail(f"h3-image-mlx exited {proc.returncode}: {tail[-1500:]}")
@@ -713,7 +753,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("serve", help="run the job API")
     s.add_argument("--host", default="127.0.0.1")
-    s.add_argument("--port", type=int, default=8003)
+    s.add_argument("--port", type=int, default=8006)
     s.add_argument("--venv", default=str(DEFAULT_VENV))
     s.add_argument("--models", default=str(DEFAULT_MODELS))
     s.add_argument("--out", default=str(DEFAULT_OUT))
