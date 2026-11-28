@@ -271,6 +271,11 @@ total_prompt = sum(prompt_tokens_list)
 total_all = total_output + total_prompt
 error_count = len([r for r in usage_records if r.get("error", "")])
 
+# Top user
+top_user_name = sorted(user_stats.keys(), key=lambda u: -user_stats[u]["total_requests"])[0] if user_stats else "—"
+top_user_reqs = user_stats[top_user_name]["total_requests"] if user_stats else 0
+top_user_output = user_stats[top_user_name]["total_output_tokens"] if user_stats else 0
+
 # ── Build HTML ───────────────────────────────────────────────────────────────
 
 # JSON-serialize large arrays for JS
@@ -352,11 +357,25 @@ for port in sorted(port_metrics.keys()):
     </div>
   </div>'''
 
-# User table rows
+# User table rows + user bars
 user_rows = ""
-for uname in sorted(user_stats.keys(), key=lambda u: -user_stats[u]["total_tokens"]):
+user_bars = ""
+max_user_reqs = max((v["total_requests"] for v in user_stats.values()), default=1)
+user_colors = ["#60a5fa", "#818cf8", "#34d399", "#f472b6", "#fbbf24"]
+
+for i, uname in enumerate(sorted(user_stats.keys(), key=lambda u: -user_stats[u]["total_requests"])):
     us = user_stats[uname]
     models_str = ", ".join(f"{k}: {v}" for k, v in us["models_used"].items())
+    color = user_colors[i % len(user_colors)]
+    pct = us["total_requests"] / max(max_user_reqs, 1) * 100
+    user_bars += f'''
+    <div class="bar-row">
+      <div class="bar-label">{uname}</div>
+      <div class="bar-track">
+        <div class="bar-fill" style="width:{pct}%;background:{color}">{us["total_requests"]}</div>
+      </div>
+      <div class="bar-value">{fmt_tokens(us["total_output_tokens"])} out</div>
+    </div>'''
     user_rows += f'''
         <tr>
           <td><strong>{uname}</strong></td>
@@ -615,6 +634,11 @@ html = f"""<!DOCTYPE html>
       <div class="card-label">Errors</div>
       <div class="card-value">{error_count}</div>
       <div class="card-sub">{error_count/len(usage_records)*100:.1f}% of all entries</div>
+    </div>
+    <div class="card" style="border-left: 3px solid var(--green)">
+      <div class="card-label">Top User</div>
+      <div class="card-value" style="font-size:1.4rem">{top_user_name}</div>
+      <div class="card-sub">{top_user_reqs} requests · {fmt_tokens(top_user_output)} output tokens</div>
     </div>
   </div>
 </div>

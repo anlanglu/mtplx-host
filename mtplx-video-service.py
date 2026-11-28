@@ -81,7 +81,8 @@ LOCK_WAIT_TIMEOUT_S = 10 * 3600
 JOB_ID_PREFIX = "h3vjob_"
 MIN_DURATION, MAX_DURATION = 5, 15        # seconds; 5 is the shortest clip
 MIN_STEPS, MAX_STEPS = 4, 12              # keep worst-case wall-clock bounded
-GENERATION_TIMEOUT_S = 6 * 3600           # a 15 s clip can approach this
+GENERATION_TIMEOUT_S = 6 * 3600           # infeasible configs are rejected
+                                          # at submit; see estimated_runtime_s
 # Canvas options keyed as "<w>x<h>" and passed straight to the CLI's
 # --aspect, which resolves the ratio onto H3's 768-pixel-short-edge canvas
 # (16x9 -> 1344x768, 9x16 -> 768x1344, 1x1 -> 768x768, ...). Deviating
@@ -456,6 +457,17 @@ def clamp(value: object, low: int, high: int, fallback: int) -> int:
     return min(high, max(low, raw))
 
 
+# Measured wall-clock per denoising step on this host (h3-video-mlx
+# README): ~8.8 min for a 5 s clip, ~62.4 min for 15 s at 1344x768.
+# Interpolated linearly between those points; used to reject job configs
+# that mathematically cannot finish inside GENERATION_TIMEOUT_S instead of
+# burning hours proving it. Smaller canvases run a bit faster, so the
+# estimate is deliberately conservative.
+def estimated_runtime_s(duration_s: int, steps: int) -> float:
+    per_step_min = 8.8 + (duration_s - 5) * (62.4 - 8.8) / 10.0
+    return steps * per_step_min * 60.0
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     store: JobStore
@@ -637,6 +649,19 @@ class Handler(BaseHTTPRequestHandler):
             self._error(400, "'steps' must be an integer")
             return
         steps = clamp(steps, MIN_STEPS, MAX_STEPS, 8)
+
+        # Fail fast on configs that cannot finish within the job timeout
+        # (e.g. 15 s at 8+ steps needs more than the 6 h cap).
+        estimate = estimated_runtime_s(duration, steps)
+        if estimate > GENERATION_TIMEOUT_S:
+            self._error(
+                400,
+                f"{steps} steps at {duration} s would take about "
+                f"{estimate / 3600:.1f} h, more than the host's "
+                f"{GENERATION_TIMEOUT_S // 3600} h per-job cap; lower "
+                "'duration' or 'steps'",
+            )
+            return
 
         seed = req.get("seed")
         if seed is not None and not isinstance(seed, int):
