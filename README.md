@@ -114,7 +114,8 @@ The host uses the Tailscale **cask app** (system extension). The hostname is
 configured during Tailscale setup. Serve config routes:
 
 - `/` → `http://127.0.0.1:8100` (tailnet-only, ACME HTTPS)
-- `/mtplx-install/` → `~/repos/mtplx-host/public/` (static files)
+- `/mtplx-install/` → `~/repos/mtplx-client/` (static files; client repo
+  is the source of truth for the installer scripts)
 - `/status` → `http://127.0.0.1:8198/` (TimeShare website repo; server
   status page + stats tab)
 - `/image` → `http://127.0.0.1:8006` (image job service; see
