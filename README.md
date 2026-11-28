@@ -115,14 +115,34 @@ configured during Tailscale setup. Serve config routes:
 
 - `/` → `http://127.0.0.1:8100` (tailnet-only, ACME HTTPS)
 - `/mtplx-install/` → `~/repos/mtplx-host/public/` (static files)
+- `/status` → `http://127.0.0.1:8199/site/` (server status page + stats tab)
 - `/image` → `http://127.0.0.1:8006` (image job service; see
   "Image generation" above)
 - `/video` → `http://127.0.0.1:8005` (video job service; see
   "Video generation" above)
 
-> **Note:** Static file serving on the Tailscale `serve` route currently returns
-> 403 on this build. Users must copy the installer script manually to remote
-> machines (via scp, AirDrop, etc.).
+> **Never point `/` at the static server (8199).** The model API is served by
+> the router at 8100; the Python static server cannot handle POST, so every
+> model request will fail with HTTP 501. Add new static routes with
+> `tailscale serve --bg --set-path /<name> <target>` instead of re-mapping `/`.
+
+### Status page
+
+`public/site/index.html` is a public-facing server status page (live queue
+wait, memory pressure, model table) with a Stats tab that embeds the usage
+dashboard (`stats.html`). Live data comes from `status.json`, refreshed every
+minute by the `com.anlanglu.mtplx-status-refresh` launchd job, which runs
+`update_status.py`: it reads the admin key from `~/.mtplx/router.key`, polls
+the router's `/router/status`, and publishes a key-free snapshot with user
+names abbreviated to initials.
+
+Regenerate the dashboard with `python3 generate_dashboard.py` (writes
+`public/site/stats.html`).
+
+> **Note:** Static file serving on the Tailscale `serve` route works on the
+> current build (verified for `/status` and `/mtplx-install`); if it ever
+> returns 403, copy the installer script manually to remote machines (via scp,
+> AirDrop, etc.).
 
 ### Router autostart
 
