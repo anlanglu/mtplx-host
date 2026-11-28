@@ -66,6 +66,28 @@ def safe_int(d, key, default=0):
     except (TypeError, ValueError):
         return default
 
+# ── user-name abbreviations (public page shows initials only) ────────────────
+
+USER_ABBR = {
+    "admin": "A",
+    "Anlang": "A",
+    "Phil Thai": "PT",
+    "Yumeng": "Y",
+    "testuser": "T",
+    "test": "T",
+    "Brady": "B",
+    "Grace": "G",
+    "Lisa": "L",
+    "Sean McGough": "SM",
+}
+
+def disp_name(name):
+    """Short abbreviation for a user/key name; falls back to word initials."""
+    if name in USER_ABBR:
+        return USER_ABBR[name]
+    parts = name.split()
+    return "".join(p[0].upper() for p in parts)[:2] if parts else name
+
 # ── load usage.jsonl ─────────────────────────────────────────────────────────
 
 usage_records = []
@@ -272,9 +294,10 @@ total_all = total_output + total_prompt
 error_count = len([r for r in usage_records if r.get("error", "")])
 
 # Top user
-top_user_name = sorted(user_stats.keys(), key=lambda u: -user_stats[u]["total_requests"])[0] if user_stats else "—"
-top_user_reqs = user_stats[top_user_name]["total_requests"] if user_stats else 0
-top_user_output = user_stats[top_user_name]["total_output_tokens"] if user_stats else 0
+top_user_key = sorted(user_stats.keys(), key=lambda u: -user_stats[u]["total_requests"])[0] if user_stats else None
+top_user_name = disp_name(top_user_key) if top_user_key else "—"
+top_user_reqs = user_stats[top_user_key]["total_requests"] if top_user_key else 0
+top_user_output = user_stats[top_user_key]["total_output_tokens"] if top_user_key else 0
 
 # ── Build HTML ───────────────────────────────────────────────────────────────
 
@@ -365,12 +388,13 @@ user_colors = ["#60a5fa", "#818cf8", "#34d399", "#f472b6", "#fbbf24"]
 
 for i, uname in enumerate(sorted(user_stats.keys(), key=lambda u: -user_stats[u]["total_requests"])):
     us = user_stats[uname]
+    label = disp_name(uname)
     models_str = ", ".join(f"{k}: {v}" for k, v in us["models_used"].items())
     color = user_colors[i % len(user_colors)]
     pct = us["total_requests"] / max(max_user_reqs, 1) * 100
     user_bars += f'''
     <div class="bar-row">
-      <div class="bar-label">{uname}</div>
+      <div class="bar-label">{label}</div>
       <div class="bar-track">
         <div class="bar-fill" style="width:{pct}%;background:{color}">{us["total_requests"]}</div>
       </div>
@@ -378,7 +402,7 @@ for i, uname in enumerate(sorted(user_stats.keys(), key=lambda u: -user_stats[u]
     </div>'''
     user_rows += f'''
         <tr>
-          <td><strong>{uname}</strong></td>
+          <td><strong>{label}</strong></td>
           <td>{us["total_requests"]}</td>
           <td>{fmt_tokens(us["total_output_tokens"])}</td>
           <td>{fmt_tokens(us["total_prompt_tokens"])}</td>
@@ -643,6 +667,43 @@ html = f"""<!DOCTYPE html>
   </div>
 </div>
 
+<!-- WHO'S USING THE MACHINE -->
+<div class="section">
+  <div class="section-title"><span class="icon">👥</span> Who's Using the Machine</div>
+  <div class="learn">
+    <strong>Usage breakdown by user.</strong> The router tracks every request by the API key used.
+    <em>{top_user_name}</em> is the heaviest user with {top_user_reqs:,} requests ({top_user_reqs/total_requests*100:.0f}% of all traffic),
+    consuming {fmt_tokens(top_user_output)} output tokens.
+    The FIFO queue ensures no user can jump ahead — but heavy users naturally occupy more time on the machine.
+  </div>
+  <div class="chart-container">
+    <div class="chart-title">Requests by User (ranked by volume)</div>
+    {user_bars}
+  </div>
+
+  <div class="chart-container">
+    <div class="chart-title">Output Tokens by User</div>
+'''
+
+# Build token bars
+max_user_tokens = max((v["total_output_tokens"] for v in user_stats.values()), default=1)
+for i, uname in enumerate(sorted(user_stats.keys(), key=lambda u: -user_stats[u]["total_output_tokens"])):
+    us = user_stats[uname]
+    color = user_colors[i % len(user_colors)]
+    pct = us["total_output_tokens"] / max(max_user_tokens, 1) * 100
+    html += f'''
+    <div class="bar-row">
+      <div class="bar-label">{uname}</div>
+      <div class="bar-track">
+        <div class="bar-fill" style="width:{pct}%;background:{color}">{fmt_tokens(us["total_output_tokens"])}</div>
+      </div>
+      <div class="bar-value">{us["total_requests"]} requests</div>
+    </div>'''
+
+html += '''
+  </div>
+</div>
+
 <!-- QUEUE WAIT TIMES -->
 <div class="section">
   <div class="section-title"><span class="icon">⏳</span> Queue Wait Times</div>
@@ -901,7 +962,8 @@ buildHistogram('throughput-hist', """ + throughput_data_json + """, 16, 80, '#fb
 </body>
 </html>"""
 
-output_path = f"{HOME}/repos/mtplx-host/public/dashboard.html"
+output_path = f"{HOME}/repos/mtplx-host/public/site/stats.html"
+os.makedirs(os.path.dirname(output_path), exist_ok=True)
 with open(output_path, "w") as f:
     f.write(html)
 

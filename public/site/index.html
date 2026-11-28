@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MTPLX Server Status — luckysourdough.com</title>
+<style>
+  :root {
+    --bg: #0b1020;
+    --panel: #141a2e;
+    --panel2: #1b2340;
+    --text: #e6ebf5;
+    --muted: #8b97b0;
+    --good: #34d399;
+    --warn: #fbbf24;
+    --bad: #f87171;
+    --accent: #60a5fa;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+    min-height: 100vh;
+  }
+  header {
+    padding: 1.5rem 2rem;
+    background: linear-gradient(135deg, #10162c, #191f3d);
+    border-bottom: 1px solid #26304f;
+    display: flex; align-items: center; gap: 1rem; flex-wrap: wrap;
+  }
+  header .logo { font-size: 1.9rem; }
+  header h1 { font-size: 1.25rem; font-weight: 700; }
+  header .sub { color: var(--muted); font-size: 0.8rem; margin-top: 0.15rem; }
+  .status-badge {
+    margin-left: auto; display: flex; align-items: center; gap: 0.5rem;
+    padding: 0.4rem 0.9rem; border-radius: 999px; font-size: 0.85rem; font-weight: 600;
+  }
+  .status-badge.ok   { background: rgba(52,211,153,.15); color: var(--good); }
+  .status-badge.warn { background: rgba(251,191,36,.15); color: var(--warn); }
+  .status-badge.bad  { background: rgba(248,113,113,.15); color: var(--bad); }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: currentColor; }
+  .dot.pulse { animation: pulse 1.6s infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
+
+  .tabs {
+    display: flex; gap: 0.25rem; padding: 1rem 2rem 0;
+  }
+  .tab {
+    padding: 0.6rem 1.3rem; border: none; cursor: pointer;
+    background: transparent; color: var(--muted);
+    font-size: 0.95rem; font-weight: 600; border-radius: 10px 10px 0 0;
+  }
+  .tab.active { background: var(--panel); color: var(--text); }
+  main { padding: 0 2rem 2rem; }
+  .panel {
+    background: var(--panel); border-radius: 0 12px 12px 12px;
+    padding: 1.5rem; min-height: 60vh;
+  }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 1rem; }
+  .card {
+    background: var(--panel2); border: 1px solid #26304f;
+    border-radius: 12px; padding: 1.1rem 1.2rem;
+  }
+  .card .label { color: var(--muted); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.06em; }
+  .card .value { font-size: 1.65rem; font-weight: 700; margin-top: 0.3rem; }
+  .card .sub { color: var(--muted); font-size: 0.78rem; margin-top: 0.25rem; }
+
+  .meter { height: 12px; border-radius: 6px; background: #0e1326; overflow: hidden; margin-top: 0.6rem; }
+  .meter > div { height: 100%; border-radius: 6px; transition: width 0.6s; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+  th { text-align: left; color: var(--muted); font-weight: 600; padding: 0.5rem 0.7rem; border-bottom: 1px solid #26304f; }
+  td { padding: 0.55rem 0.7rem; border-bottom: 1px solid #1d2540; }
+  tr:last-child td { border-bottom: none; }
+  .pill { padding: 0.15rem 0.6rem; border-radius: 999px; font-size: 0.75rem; font-weight: 600; }
+  .pill.ready   { background: rgba(52,211,153,.15); color: var(--good); }
+  .pill.loaded  { background: rgba(96,165,250,.15); color: var(--accent); }
+  .pill.loading { background: rgba(251,191,36,.15); color: var(--warn); }
+  .pill.stopped { background: rgba(139,151,176,.15); color: var(--muted); }
+  .pill.error   { background: rgba(248,113,113,.15); color: var(--bad); }
+
+  .section-title { font-size: 1rem; font-weight: 700; margin: 1.4rem 0 0.7rem; display: flex; align-items: center; gap: 0.5rem; }
+  .section-title:first-of-type { margin-top: 0; }
+  .learn {
+    background: rgba(96,165,250,.08); border-left: 3px solid var(--accent);
+    padding: 0.7rem 0.9rem; border-radius: 6px; font-size: 0.83rem;
+    color: #b8c4dc; margin-bottom: 0.9rem;
+  }
+  iframe { width: 100%; height: 82vh; border: 1px solid #26304f; border-radius: 10px; background: #0b1020; }
+  .updated { color: var(--muted); font-size: 0.75rem; margin-top: 1rem; }
+  .empty { color: var(--muted); font-style: italic; padding: 0.8rem 0; }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="logo">🍞</div>
+  <div>
+    <h1>MTPLX Server Status</h1>
+    <div class="sub">luckysourdough.com · shared model server · refreshes automatically</div>
+  </div>
+  <div class="status-badge warn" id="overall"><span class="dot pulse"></span><span id="overall-text">Loading…</span></div>
+</header>
+
+<div class="tabs">
+  <button class="tab active" data-tab="live">Live Status</button>
+  <button class="tab" data-tab="stats">Stats</button>
+</div>
+
+<main>
+  <!-- ============ LIVE STATUS ============ -->
+  <div class="panel" id="panel-live">
+    <div class="grid">
+      <div class="card">
+        <div class="label">Current Queue</div>
+        <div class="value" id="queue-count">—</div>
+        <div class="sub" id="queue-sub">requests waiting</div>
+      </div>
+      <div class="card">
+        <div class="label">Longest Wait Right Now</div>
+        <div class="value" id="longest-wait">—</div>
+        <div class="sub">time the front request has been queued</div>
+      </div>
+      <div class="card">
+        <div class="label">Model Memory Used</div>
+        <div class="value" id="mem-used">—</div>
+        <div class="meter"><div id="mem-bar" style="width:0%;background:var(--good)"></div></div>
+        <div class="sub" id="mem-sub">of budget reserved for models</div>
+      </div>
+      <div class="card">
+        <div class="label">Memory Pressure</div>
+        <div class="value" id="pressure">—</div>
+        <div class="sub" id="pressure-sub">system memory headroom</div>
+      </div>
+    </div>
+
+    <div class="section-title">🧠 Memory</div>
+    <div class="learn">
+      This server fits large models into one 128 GB machine. The queue router reserves a memory
+      <em>budget</em> for model weights; when a big model is requested it swaps other models out
+      first, so requests queue instead of running the Mac out of RAM.
+    </div>
+    <div class="grid">
+      <div class="card">
+        <div class="label">System Available</div>
+        <div class="value" id="avail-gb">—</div>
+        <div class="sub">free RAM the OS can hand out</div>
+      </div>
+      <div class="card">
+        <div class="label">Swap Used</div>
+        <div class="value" id="swap-gb">—</div>
+        <div class="sub">disk standing in for RAM</div>
+      </div>
+      <div class="card">
+        <div class="label">Margin Kept</div>
+        <div class="value" id="margin-gb">—</div>
+        <div class="sub">safety headroom under budget</div>
+      </div>
+      <div class="card">
+        <div class="label">Idle Eviction</div>
+        <div class="value" id="idle-timeout">—</div>
+        <div class="sub">models unused this long are stopped</div>
+      </div>
+    </div>
+
+    <div class="section-title">⏳ Queue Right Now</div>
+    <div class="learn">
+      Requests are served strictly first-in-first-out: nobody can jump the line, no matter who
+      they are. Users are shown by initials here.
+    </div>
+    <div id="queue-table"><div class="empty">No requests waiting — the queue is empty.</div></div>
+
+    <div class="section-title">📦 Models</div>
+    <table>
+      <thead><tr><th>Model</th><th>Port</th><th>Status</th><th>Active</th><th>Weights</th><th>Last Used</th></tr></thead>
+      <tbody id="model-rows"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody>
+    </table>
+
+    <div class="updated">Data refreshed by a job on the server · last update <span id="updated-at">—</span></div>
+  </div>
+
+  <!-- ============ STATS ============ -->
+  <div class="panel" id="panel-stats" style="display:none">
+    <iframe id="stats-frame" src="stats.html" title="Usage statistics"></iframe>
+  </div>
+</main>
+
+<script>
+// ---- tabs ----
+document.querySelectorAll('.tab').forEach(function(btn) {
+  btn.addEventListener('click', function() {
+    document.querySelectorAll('.tab').forEach(function(b) { b.classList.remove('active'); });
+    btn.classList.add('active');
+    document.getElementById('panel-live').style.display = btn.dataset.tab === 'live' ? '' : 'none';
+    document.getElementById('panel-stats').style.display = btn.dataset.tab === 'stats' ? '' : 'none';
+  });
+});
+
+// ---- helpers ----
+function fmtTime(s) {
+  if (s == null) return '—';
+  if (s < 1) return Math.round(s * 1000) + ' ms';
+  if (s < 60) return s.toFixed(1) + ' s';
+  var m = Math.floor(s / 60), r = Math.round(s % 60);
+  return m + 'm ' + r + 's';
+}
+function fmtGb(g) { return g == null ? '—' : Number(g).toFixed(1) + ' GB'; }
+function setBadge(cls, text) {
+  var badge = document.getElementById('overall');
+  badge.className = 'status-badge ' + cls;
+  badge.querySelector('.dot').className = 'dot pulse';
+  document.getElementById('overall-text').textContent = text;
+}
+
+// ---- live data ----
+async function refresh() {
+  try {
+    var resp = await fetch('status.json?_=' + Date.now());
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    var data = await resp.json();
+    if (data.ok === false) {
+      setBadge('bad', 'No data');
+      document.getElementById('overall-text').textContent = 'Unreachable: ' + (data.error || 'unknown');
+      return;
+    }
+    var q = data.queue || [];
+    var waited = q.length ? Math.max.apply(null, q.map(function(x) { return x.waiting_s || 0; })) : 0;
+    var loading = Object.values(data.models || {}).some(function(m) { return m.status === 'loading'; });
+
+    if (q.length === 0 && !loading) setBadge('ok', 'Idle — no queue');
+    else if (q.length === 0 && loading) setBadge('warn', 'Loading a model…');
+    else if (waited > 120) setBadge('warn', 'Backed up (' + q.length + ' queued)');
+    else setBadge('ok', 'Healthy — ' + q.length + ' queued');
+
+    document.getElementById('queue-count').textContent = q.length;
+    document.getElementById('queue-sub').textContent = q.length ? 'requests waiting' : 'nothing waiting';
+    document.getElementById('longest-wait').textContent = q.length ? fmtTime(waited) : '—';
+
+    var used = data.used_gb || 0, budget = data.budget_gb || 1;
+    document.getElementById('mem-used').textContent = fmtGb(used);
+    document.getElementById('mem-sub').textContent = 'of ' + fmtGb(budget) + ' budget';
+    var pct = Math.min(100, used / budget * 100);
+    var bar = document.getElementById('mem-bar');
+    bar.style.width = pct + '%';
+    bar.style.background = pct > 85 ? 'var(--bad)' : pct > 65 ? 'var(--warn)' : 'var(--good)';
+
+    document.getElementById('pressure').textContent = (data.pressure_level || '—');
+    document.getElementById('pressure-sub').textContent = 'system memory headroom';
+    document.getElementById('avail-gb').textContent = fmtGb(data.available_gb);
+    document.getElementById('swap-gb').textContent = fmtGb(data.swap_used_gb);
+    document.getElementById('margin-gb').textContent = fmtGb(data.margin_gb);
+    document.getElementById('idle-timeout').textContent =
+      data.idle_timeout_s ? Math.round(data.idle_timeout_s / 60) + ' min' : '—';
+
+    var qt = document.getElementById('queue-table');
+    if (q.length === 0) {
+      qt.innerHTML = '<div class="empty">No requests waiting — the queue is empty.</div>';
+    } else {
+      qt.innerHTML = '<table><thead><tr><th>Position</th><th>User</th><th>Model</th><th>Tokens</th><th>Waiting</th></tr></thead><tbody>' +
+        q.map(function(x, i) {
+          return '<tr><td>#' + (i + 1) + '</td><td><strong>' + (x.client || '?') + '</strong></td><td>' +
+            x.model + '</td><td>' + x.tokens + '</td><td>' + fmtTime(x.waiting_s) + '</td></tr>';
+        }).join('') + '</tbody></table>';
+    }
+
+    var mr = document.getElementById('model-rows');
+    mr.innerHTML = Object.entries(data.models || {}).map(function(e) {
+      var name = e[0], m = e[1];
+      var st = m.status;
+      var cls = (st === 'ready' || st === 'loaded') ? 'ready' : st === 'loading' ? 'loading' : st === 'error' ? 'error' : 'stopped';
+      return '<tr><td><strong>' + name + '</strong><br><span style="color:var(--muted);font-size:.75rem">' + (m.model_id || '') + '</span></td>' +
+        '<td>' + m.port + '</td>' +
+        '<td><span class="pill ' + cls + '">' + st + '</span></td>' +
+        '<td>' + m.active + '</td>' +
+        '<td>' + fmtGb(m.base_gb) + '</td>' +
+        '<td>' + (m.last_used_s_ago == null ? '—' : fmtTime(m.last_used_s_ago) + ' ago') + '</td></tr>';
+    }).join('');
+
+    document.getElementById('updated-at').textContent =
+      data.updated_at ? new Date(data.updated_at).toLocaleTimeString() : '—';
+  } catch (err) {
+    setBadge('bad', 'No data');
+    document.getElementById('overall-text').textContent = 'No data yet — status file missing';
+    console.error(err);
+  }
+}
+refresh();
+setInterval(refresh, 30000);
+</script>
+</body>
+</html>
