@@ -1,0 +1,748 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MTPLX Host — Performance Dashboard</title>
+<style>
+  :root {
+    --bg: #0f172a;
+    --card: #1e293b;
+    --border: #334155;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --accent: #818cf8;
+    --green: #34d399;
+    --yellow: #fbbf24;
+    --red: #f87171;
+    --blue: #60a5fa;
+    --purple: #c084fc;
+  }
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.6;
+    padding: 2rem;
+    max-width: 1400px;
+    margin: 0 auto;
+  }
+  h1 {
+    font-size: 2.2rem;
+    font-weight: 700;
+    margin-bottom: 0.25rem;
+    background: linear-gradient(135deg, var(--accent), var(--blue));
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+  .subtitle { color: var(--muted); margin-bottom: 2rem; font-size: 1.05rem; }
+  .section { margin-bottom: 2.5rem; }
+  .section-title {
+    font-size: 1.35rem;
+    font-weight: 600;
+    margin-bottom: 1rem;
+    padding-bottom: 0.5rem;
+    border-bottom: 2px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .section-title .icon { font-size: 1.4rem; }
+  .card-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 1rem;
+    margin-bottom: 1.5rem;
+  }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 1.25rem;
+    transition: transform 0.2s, box-shadow 0.2s;
+  }
+  .card:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 8px 25px rgba(0,0,0,0.3);
+  }
+  .card-label { font-size: 0.85rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 0.25rem; }
+  .card-value { font-size: 2rem; font-weight: 700; }
+  .card-unit { font-size: 0.9rem; color: var(--muted); font-weight: 400; }
+  .card-sub { font-size: 0.8rem; color: var(--muted); margin-top: 0.35rem; }
+  .chart-container {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 1.5rem;
+    margin-bottom: 1.5rem;
+  }
+  .chart-title { font-size: 1.05rem; font-weight: 600; margin-bottom: 1rem; }
+  .bar-row {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin-bottom: 0.6rem;
+  }
+  .bar-label {
+    min-width: 140px;
+    font-size: 0.85rem;
+    color: var(--muted);
+    text-align: right;
+    flex-shrink: 0;
+  }
+  .bar-track {
+    flex: 1;
+    background: #1a2332;
+    border-radius: 6px;
+    height: 28px;
+    overflow: hidden;
+    position: relative;
+  }
+  .bar-fill {
+    height: 100%;
+    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    padding-left: 8px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: #fff;
+    transition: width 0.8s ease;
+    min-width: fit-content;
+  }
+  .bar-value {
+    min-width: 80px;
+    font-size: 0.85rem;
+    color: var(--muted);
+    text-align: right;
+    flex-shrink: 0;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.9rem;
+  }
+  th, td {
+    padding: 0.65rem 0.75rem;
+    text-align: left;
+    border-bottom: 1px solid var(--border);
+  }
+  th {
+    color: var(--muted);
+    font-weight: 600;
+    font-size: 0.8rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+  td { color: var(--text); }
+  tr:hover td { background: rgba(129,140,248,0.05); }
+  .learn {
+    background: rgba(129,140,248,0.08);
+    border-left: 3px solid var(--accent);
+    padding: 1rem 1.25rem;
+    border-radius: 0 8px 8px 0;
+    margin: 1rem 0;
+    font-size: 0.9rem;
+    color: var(--muted);
+    line-height: 1.7;
+  }
+  .learn strong { color: var(--text); }
+  .histogram {
+    display: flex;
+    align-items: flex-end;
+    gap: 2px;
+    height: 120px;
+    padding: 0.5rem 0;
+  }
+  .hist-bar {
+    flex: 1;
+    border-radius: 3px 3px 0 0;
+    min-width: 4px;
+    position: relative;
+    transition: height 0.5s;
+    opacity: 0.8;
+  }
+  .hist-bar:hover { opacity: 1; }
+  .hist-bar:hover::after {
+    content: attr(data-val);
+    position: absolute;
+    bottom: 100%;
+    left: 50%;
+    transform: translateX(-50%);
+    background: #0f172a;
+    border: 1px solid var(--border);
+    padding: 2px 6px;
+    border-radius: 4px;
+    font-size: 0.7rem;
+    white-space: nowrap;
+    color: var(--text);
+  }
+  .hist-labels {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.7rem;
+    color: var(--muted);
+    margin-top: 0.25rem;
+  }
+  .footer {
+    text-align: center;
+    color: var(--muted);
+    font-size: 0.8rem;
+    margin-top: 3rem;
+    padding-top: 1.5rem;
+    border-top: 1px solid var(--border);
+  }
+</style>
+</head>
+<body>
+
+<h1>MTPLX Host Performance Dashboard</h1>
+<p class="subtitle">
+  Shared AI model server &mdash; 5 models on a 128 GB MacBook via FIFO queue router (port 8100)
+  &middot; Data from 2026-11-20 23:28 UTC to 2026-11-28 05:55 UTC
+  &middot; 7.3 days of activity
+</p>
+
+<!-- OVERVIEW -->
+<div class="section">
+  <div class="section-title"><span class="icon">📊</span> Overview</div>
+  <div class="card-grid">
+    <div class="card">
+      <div class="card-label">Total Requests (completed)</div>
+      <div class="card-value">712</div>
+      <div class="card-sub">2835 total log entries (incl. queued/admitted/ttft)</div>
+    </div>
+    <div class="card">
+      <div class="card-label">Total Tokens Processed</div>
+      <div class="card-value">49.4K</div>
+      <div class="card-sub">0 prompt &middot; 49.4K output</div>
+    </div>
+    <div class="card">
+      <div class="card-label">Unique Users</div>
+      <div class="card-value">4</div>
+      <div class="card-sub">Active across 5 models</div>
+    </div>
+    <div class="card">
+      <div class="card-label">Avg Duration (completed)</div>
+      <div class="card-value">2m 17s</div>
+      <div class="card-sub">
+        P50: 9.1 s &middot;
+        P95: 9m 27s
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-label">Avg Throughput</div>
+      <div class="card-value">28.5 <span class="card-unit">tok/s</span></div>
+      <div class="card-sub">
+        P50: 5.9 &middot;
+        P95: 67.0 tok/s
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-label">Errors</div>
+      <div class="card-value">1</div>
+      <div class="card-sub">0.0% of all entries</div>
+    </div>
+  </div>
+</div>
+
+<!-- QUEUE WAIT TIMES -->
+<div class="section">
+  <div class="section-title"><span class="icon">⏳</span> Queue Wait Times</div>
+  <div class="learn">
+    <strong>How the queue works:</strong> When a request arrives, the router checks if there's enough memory
+    for the model. If not, the request joins a strict FIFO queue. The router evicts idle models to free
+    memory until the waiting request can be admitted. <em>Queue wait = admission_time minus request_start</em>.
+    Flash-Next (125B, ~99 GB) often causes other models to wait while it loads.
+  </div>
+  <div class="card-grid">
+    <div class="card">
+      <div class="card-label">Avg Queue Wait</div>
+      <div class="card-value">7.6 s</div>
+      <div class="card-sub">711 requests waited in queue</div>
+    </div>
+    <div class="card">
+      <div class="card-label">P50 Queue Wait</div>
+      <div class="card-value">0 ms</div>
+      <div class="card-sub">Half of waits were shorter</div>
+    </div>
+    <div class="card">
+      <div class="card-label">P95 Queue Wait</div>
+      <div class="card-value">9.7 s</div>
+      <div class="card-sub">95% of waits were shorter</div>
+    </div>
+    <div class="card">
+      <div class="card-label">Max Queue Wait</div>
+      <div class="card-value">6m 49s</div>
+      <div class="card-sub">Longest single wait</div>
+    </div>
+  </div>
+
+  <div class="chart-container">
+    <div class="chart-title">Queue Wait Distribution</div>
+    <div class="histogram" id="queue-hist"></div>
+    <div class="hist-labels">
+      <span>0s</span><span>2s</span><span>4s</span><span>6s</span><span>8s+</span>
+    </div>
+  </div>
+</div>
+
+<!-- TTFT -->
+<div class="section">
+  <div class="section-title"><span class="icon">⚡</span> Time to First Token (TTFT)</div>
+  <div class="learn">
+    <strong>TTFT = Time to First Token</strong> &mdash; the time from when a request is submitted to when the
+    first token appears on screen. This is dominated by <em>prefill</em>: the model reading and encoding
+    your entire prompt. Shorter prompts = faster TTFT. Cached prompts (from previous conversations)
+    can be much faster. Users perceive TTFT as "how long until the AI starts responding."
+  </div>
+  <div class="card-grid">
+    <div class="card">
+      <div class="card-label">Avg TTFT (router)</div>
+      <div class="card-value">2m 8s</div>
+      <div class="card-sub">700 ttft measurements</div>
+    </div>
+    <div class="card">
+      <div class="card-label">P50 TTFT</div>
+      <div class="card-value">34 ms</div>
+      <div class="card-sub">Median first-token delay</div>
+    </div>
+    <div class="card">
+      <div class="card-label">P95 TTFT</div>
+      <div class="card-value">9m 21s</div>
+      <div class="card-sub">95% of first tokens arrived faster</div>
+    </div>
+    <div class="card">
+      <div class="card-label">Avg TTFT (model daemon)</div>
+      <div class="card-value">1.1 s</div>
+      <div class="card-sub">From raw model logs (P50)</div>
+    </div>
+  </div>
+</div>
+
+<!-- THROUGHPUT -->
+<div class="section">
+  <div class="section-title"><span class="icon">🚀</span> Throughput &mdash; How Fast the Server Runs</div>
+  <div class="learn">
+    <strong>Throughput</strong> is measured in tokens per second (tok/s). Think of a token as roughly
+    3/4 of an English word. A fast coding model streams at 30&ndash;80 tok/s on Apple Silicon &mdash; fast enough
+    to feel instantaneous to a human. The router measures throughput on <em>completed</em> requests.
+    The model daemons measure <em>decode</em> throughput (token generation only, excluding prefill).
+  </div>
+  <div class="card-grid">
+    <div class="card">
+      <div class="card-label">Router Throughput (avg)</div>
+      <div class="card-value">28.5 <span class="card-unit">tok/s</span></div>
+      <div class="card-sub">P50: 5.9 &middot; P95: 67.0</div>
+    </div>
+    <div class="card">
+      <div class="card-label">Decode TPS (P50, model)</div>
+      <div class="card-value">63.4 <span class="card-unit">tok/s</span></div>
+      <div class="card-sub">Pure generation speed, excluding prefill</div>
+    </div>
+    <div class="card">
+      <div class="card-label">Prefill TPS (P50, model)</div>
+      <div class="card-value">583 <span class="card-unit">tok/s</span></div>
+      <div class="card-sub">How fast the model reads your prompt</div>
+    </div>
+    <div class="card">
+      <div class="card-label">Avg Output per Request</div>
+      <div class="card-value">331.63758389261744</div>
+      <div class="card-sub">Avg completion tokens per request</div>
+    </div>
+  </div>
+</div>
+
+<!-- PER-MODEL BREAKDOWN -->
+<div class="section">
+  <div class="section-title"><span class="icon">🤖</span> Per-Model Performance</div>
+  <div class="learn">
+    Each model has a different size and speed profile. Smaller models (9B) are faster but less capable;
+    larger models (125B) are slower but produce higher-quality code. The router uses a FIFO queue to
+    manage memory &mdash; only one model runs at a time, and switching between them requires loading/unloading
+    weights from RAM.
+  </div>
+  <div class="chart-container">
+    <div class="chart-title">Requests by Model (router &ldquo;done&rdquo; records)</div>
+    
+    <div class="bar-row">
+      <div class="bar-label">mtplx-flashnext</div>
+      <div class="bar-track">
+        <div class="bar-fill" style="width:100.0%;background:#fbbf24">469</div>
+      </div>
+      <div class="bar-value">42.4K out</div>
+    </div>
+    <div class="bar-row">
+      <div class="bar-label">mtplx-27b</div>
+      <div class="bar-track">
+        <div class="bar-fill" style="width:46.695095948827294%;background:#818cf8">219</div>
+      </div>
+      <div class="bar-value">5.8K out</div>
+    </div>
+    <div class="bar-row">
+      <div class="bar-label">mtplx-35b</div>
+      <div class="bar-track">
+        <div class="bar-fill" style="width:4.690831556503198%;background:#c084fc">22</div>
+      </div>
+      <div class="bar-value">1.2K out</div>
+    </div>
+    <div class="bar-row">
+      <div class="bar-label">mtplx</div>
+      <div class="bar-track">
+        <div class="bar-fill" style="width:0.42643923240938164%;background:#60a5fa">2</div>
+      </div>
+      <div class="bar-value">0 out</div>
+    </div>
+  </div>
+
+  <div class="chart-container">
+    <div class="chart-title">Avg Duration per Model</div>
+    
+    <div class="bar-row">
+      <div class="bar-label">mtplx-27b</div>
+      <div class="bar-track">
+        <div class="bar-fill" style="width:100.0%;background:#818cf8">6m 49s</div>
+      </div>
+      <div class="bar-value">219 requests</div>
+    </div>
+    <div class="bar-row">
+      <div class="bar-label">mtplx-flashnext</div>
+      <div class="bar-track">
+        <div class="bar-fill" style="width:3.9347654580866602%;background:#fbbf24">16.1 s</div>
+      </div>
+      <div class="bar-value">469 requests</div>
+    </div>
+    <div class="bar-row">
+      <div class="bar-label">mtplx-35b</div>
+      <div class="bar-track">
+        <div class="bar-fill" style="width:3.859272423475488%;background:#c084fc">15.8 s</div>
+      </div>
+      <div class="bar-value">22 requests</div>
+    </div>
+    <div class="bar-row">
+      <div class="bar-label">mtplx</div>
+      <div class="bar-track">
+        <div class="bar-fill" style="width:1.8012678279234164%;background:#60a5fa">7.4 s</div>
+      </div>
+      <div class="bar-value">2 requests</div>
+    </div>
+  </div>
+</div>
+
+<!-- PER-PORT MODEL DAEMON METRICS -->
+<div class="section">
+  <div class="section-title"><span class="icon">📈</span> Per-Model Daemon Metrics (from request logs)</div>
+  <div class="learn">
+    Each model runs as a separate daemon on its own port. The <em>request logs</em> capture low-level
+    MLX metrics: prefill throughput (how fast the model reads your prompt), decode throughput (how fast
+    it generates tokens), and cache hit rates (how often previous context was reused).
+  </div>
+  
+  <div class="chart-container">
+    <div class="chart-title">mtplx (9B) (port 8000) — 618 requests</div>
+    <div class="card-grid" style="margin-bottom:1rem">
+      <div class="card" style="padding:0.75rem">
+        <div class="card-label">Duration P50 / P95 / P99</div>
+        <div style="font-size:1.1rem;font-weight:600">4.4 s / 2m 11s / 4m 53s</div>
+      </div>
+      <div class="card" style="padding:0.75rem">
+        <div class="card-label">TTFT P50 / P95 / P99</div>
+        <div style="font-size:1.1rem;font-weight:600">1.0 s / 46.9 s / 1m 33s</div>
+      </div>
+      <div class="card" style="padding:0.75rem">
+        <div class="card-label">Decode TPS P50 / P95</div>
+        <div style="font-size:1.1rem;font-weight:600">66.3 / 284 tok/s</div>
+      </div>
+      <div class="card" style="padding:0.75rem">
+        <div class="card-label">Prefill TPS P50 / P95</div>
+        <div style="font-size:1.1rem;font-weight:600">825 / 2212 tok/s</div>
+      </div>
+      <div class="card" style="padding:0.75rem">
+        <div class="card-label">Avg Prompt / Output Tokens</div>
+        <div style="font-size:1.1rem;font-weight:600">28.7K / 400</div>
+      </div>
+      <div class="card" style="padding:0.75rem">
+        <div class="card-label">Cache Hit Rate</div>
+        <div style="font-size:1.1rem;font-weight:600">65.5%</div>
+        <div class="card-sub">Cached tokens / total prompt tokens</div>
+      </div>
+    </div>
+  </div>
+  <div class="chart-container">
+    <div class="chart-title">mtplx-27b (27B) (port 8001) — 1300 requests</div>
+    <div class="card-grid" style="margin-bottom:1rem">
+      <div class="card" style="padding:0.75rem">
+        <div class="card-label">Duration P50 / P95 / P99</div>
+        <div style="font-size:1.1rem;font-weight:600">17.2 s / 13m 54s / 29m 10s</div>
+      </div>
+      <div class="card" style="padding:0.75rem">
+        <div class="card-label">TTFT P50 / P95 / P99</div>
+        <div style="font-size:1.1rem;font-weight:600">3.6 s / 7m 27s / 11m 41s</div>
+      </div>
+      <div class="card" style="padding:0.75rem">
+        <div class="card-label">Decode TPS P50 / P95</div>
+        <div style="font-size:1.1rem;font-weight:600">33.9 / 65.9 tok/s</div>
+      </div>
+      <div class="card" style="padding:0.75rem">
+        <div class="card-label">Prefill TPS P50 / P95</div>
+        <div style="font-size:1.1rem;font-weight:600">347 / 762 tok/s</div>
+      </div>
+      <div class="card" style="padding:0.75rem">
+        <div class="card-label">Avg Prompt / Output Tokens</div>
+        <div style="font-size:1.1rem;font-weight:600">52.4K / 1.9K</div>
+      </div>
+      <div class="card" style="padding:0.75rem">
+        <div class="card-label">Cache Hit Rate</div>
+        <div style="font-size:1.1rem;font-weight:600">40.7%</div>
+        <div class="card-sub">Cached tokens / total prompt tokens</div>
+      </div>
+    </div>
+  </div>
+  <div class="chart-container">
+    <div class="chart-title">mtplx-35b (35B) (port 8002) — 616 requests</div>
+    <div class="card-grid" style="margin-bottom:1rem">
+      <div class="card" style="padding:0.75rem">
+        <div class="card-label">Duration P50 / P95 / P99</div>
+        <div style="font-size:1.1rem;font-weight:600">1.8 s / 20.8 s / 1m 3s</div>
+      </div>
+      <div class="card" style="padding:0.75rem">
+        <div class="card-label">TTFT P50 / P95 / P99</div>
+        <div style="font-size:1.1rem;font-weight:600">410 ms / 10.7 s / 32.1 s</div>
+      </div>
+      <div class="card" style="padding:0.75rem">
+        <div class="card-label">Decode TPS P50 / P95</div>
+        <div style="font-size:1.1rem;font-weight:600">108 / 178 tok/s</div>
+      </div>
+      <div class="card" style="padding:0.75rem">
+        <div class="card-label">Prefill TPS P50 / P95</div>
+        <div style="font-size:1.1rem;font-weight:600">1028 / 2873 tok/s</div>
+      </div>
+      <div class="card" style="padding:0.75rem">
+        <div class="card-label">Avg Prompt / Output Tokens</div>
+        <div style="font-size:1.1rem;font-weight:600">26.8K / 949</div>
+      </div>
+      <div class="card" style="padding:0.75rem">
+        <div class="card-label">Cache Hit Rate</div>
+        <div style="font-size:1.1rem;font-weight:600">77.9%</div>
+        <div class="card-sub">Cached tokens / total prompt tokens</div>
+      </div>
+    </div>
+  </div>
+  <div class="chart-container">
+    <div class="chart-title">mtplx-inkling (2 Mini) (port 8003) — 50 requests</div>
+    <div class="card-grid" style="margin-bottom:1rem">
+      <div class="card" style="padding:0.75rem">
+        <div class="card-label">Duration P50 / P95 / P99</div>
+        <div style="font-size:1.1rem;font-weight:600">29.8 s / 46.4 s / 56.3 s</div>
+      </div>
+      <div class="card" style="padding:0.75rem">
+        <div class="card-label">TTFT P50 / P95 / P99</div>
+        <div style="font-size:1.1rem;font-weight:600">27.7 s / 40.2 s / 53.4 s</div>
+      </div>
+      <div class="card" style="padding:0.75rem">
+        <div class="card-label">Decode TPS P50 / P95</div>
+        <div style="font-size:1.1rem;font-weight:600">79.1 / 132 tok/s</div>
+      </div>
+      <div class="card" style="padding:0.75rem">
+        <div class="card-label">Prefill TPS P50 / P95</div>
+        <div style="font-size:1.1rem;font-weight:600">1200 / 2419 tok/s</div>
+      </div>
+      <div class="card" style="padding:0.75rem">
+        <div class="card-label">Avg Prompt / Output Tokens</div>
+        <div style="font-size:1.1rem;font-weight:600">7.2K / 181</div>
+      </div>
+      <div class="card" style="padding:0.75rem">
+        <div class="card-label">Cache Hit Rate</div>
+        <div style="font-size:1.1rem;font-weight:600">73.1%</div>
+        <div class="card-sub">Cached tokens / total prompt tokens</div>
+      </div>
+    </div>
+  </div>
+  <div class="chart-container">
+    <div class="chart-title">mtplx-flashnext (125B) (port 8004) — 502 requests</div>
+    <div class="card-grid" style="margin-bottom:1rem">
+      <div class="card" style="padding:0.75rem">
+        <div class="card-label">Duration P50 / P95 / P99</div>
+        <div style="font-size:1.1rem;font-weight:600">3.0 s / 38.4 s / 2m 7s</div>
+      </div>
+      <div class="card" style="padding:0.75rem">
+        <div class="card-label">TTFT P50 / P95 / P99</div>
+        <div style="font-size:1.1rem;font-weight:600">596 ms / 12.8 s / 46.9 s</div>
+      </div>
+      <div class="card" style="padding:0.75rem">
+        <div class="card-label">Decode TPS P50 / P95</div>
+        <div style="font-size:1.1rem;font-weight:600">72.4 / 101 tok/s</div>
+      </div>
+      <div class="card" style="padding:0.75rem">
+        <div class="card-label">Prefill TPS P50 / P95</div>
+        <div style="font-size:1.1rem;font-weight:600">903 / 1731 tok/s</div>
+      </div>
+      <div class="card" style="padding:0.75rem">
+        <div class="card-label">Avg Prompt / Output Tokens</div>
+        <div style="font-size:1.1rem;font-weight:600">25.8K / 889</div>
+      </div>
+      <div class="card" style="padding:0.75rem">
+        <div class="card-label">Cache Hit Rate</div>
+        <div style="font-size:1.1rem;font-weight:600">52.8%</div>
+        <div class="card-sub">Cached tokens / total prompt tokens</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- HOURLY TRAFFIC -->
+<div class="section">
+  <div class="section-title"><span class="icon">📅</span> Hourly Request Volume</div>
+  <div class="learn">
+    This chart shows how many requests the router processed each hour. Spikes indicate active usage
+    periods. The FIFO queue means that during busy periods, later requests wait for earlier ones to
+    complete &mdash; this is by design to prevent large requests from being starved.
+  </div>
+  <div class="chart-container">
+    <div class="chart-title">Requests per Hour</div>
+    <div class="histogram" id="hourly-hist"></div>
+    <div class="hist-labels">
+      <span>2026-11-26 18:00</span>
+      <span>2026-11-28 05:00</span>
+    </div>
+  </div>
+</div>
+
+<!-- USER BREAKDOWN -->
+<div class="section">
+  <div class="section-title"><span class="icon">👥</span> User Breakdown</div>
+  <div class="learn">
+    Each user has their own API key and is tracked independently. The router enforces fair queuing &mdash;
+    no single user can jump ahead of others in the FIFO line. Users who run multiple models (e.g.,
+    both 27B and 35B) will see queue waits when switching between models.
+  </div>
+  <div class="chart-container">
+    <table>
+      <thead>
+        <tr>
+          <th>User</th>
+          <th>Requests</th>
+          <th>Output Tokens</th>
+          <th>Prompt Tokens</th>
+          <th>Avg Duration</th>
+          <th>Queue Wait P50</th>
+          <th>Models Used</th>
+        </tr>
+      </thead>
+      <tbody>
+
+        <tr>
+          <td><strong>admin</strong></td>
+          <td>456</td>
+          <td>39.1K</td>
+          <td>0</td>
+          <td>9.7 s</td>
+          <td>0 ms</td>
+          <td>mtplx-35b: 20, mtplx-flashnext: 434, mtplx: 2</td>
+        </tr>
+        <tr>
+          <td><strong>Phil Thai</strong></td>
+          <td>246</td>
+          <td>9.8K</td>
+          <td>0</td>
+          <td>6m 18s</td>
+          <td>0 ms</td>
+          <td>mtplx-flashnext: 28, mtplx-27b: 218</td>
+        </tr>
+        <tr>
+          <td><strong>Yumeng</strong></td>
+          <td>9</td>
+          <td>391</td>
+          <td>0</td>
+          <td>13.3 s</td>
+          <td>0 ms</td>
+          <td>mtplx-35b: 2, mtplx-flashnext: 7</td>
+        </tr>
+        <tr>
+          <td><strong>testuser</strong></td>
+          <td>1</td>
+          <td>100</td>
+          <td>0</td>
+          <td>5.0 s</td>
+          <td>0 ms</td>
+          <td>mtplx-27b: 1</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- REQUEST DURATION DISTRIBUTION -->
+<div class="section">
+  <div class="section-title"><span class="icon">📉</span> Request Duration Distribution</div>
+  <div class="learn">
+    This histogram shows how request durations are distributed. Most requests are short (a few seconds),
+    but a tail of longer requests pulls the average up. Long requests are typically those with large
+    prompts (the model spends more time reading) or those that request many output tokens.
+  </div>
+  <div class="chart-container">
+    <div class="chart-title">Request Duration (seconds)</div>
+    <div class="histogram" id="duration-hist"></div>
+    <div class="hist-labels">
+      <span>0s</span><span>5s</span><span>10s</span><span>15s</span><span>20s+</span>
+    </div>
+  </div>
+</div>
+
+<!-- THROUGHPUT DISTRIBUTION -->
+<div class="section">
+  <div class="section-title"><span class="icon">🔥</span> Throughput Distribution</div>
+  <div class="learn">
+    Throughput varies based on model size, prompt length, and system load. Smaller models and shorter
+    prompts tend to have higher throughput. The P95 value is more representative of typical experience
+    than the average, which can be pulled down by edge cases.
+  </div>
+  <div class="chart-container">
+    <div class="chart-title">Throughput (tokens/second)</div>
+    <div class="histogram" id="throughput-hist"></div>
+    <div class="hist-labels">
+      <span>0</span><span>20</span><span>40</span><span>60</span><span>80+</span>
+    </div>
+  </div>
+</div>
+
+<div class="footer">
+  Generated on 2026-11-28 05:55 UTC &middot;
+  MTPLX Shared Model Server &middot; 128 GB MacBook &middot; 5 Models &middot; FIFO Queue Router
+</div>
+
+<!-- CHARTS (JavaScript) -->
+<script>
+function buildHistogram(containerId, data, bins, maxVal, color) {
+  var container = document.getElementById(containerId);
+  if (!container || !data.length) return;
+  var binWidth = maxVal / bins;
+  var histogram = new Array(bins).fill(0);
+  data.forEach(function(v) {
+    var idx = Math.min(Math.floor(v / binWidth), bins - 1);
+    histogram[idx]++;
+  });
+  var maxCount = Math.max.apply(null, histogram);
+  if (maxCount === 0) maxCount = 1;
+  histogram.forEach(function(count, i) {
+    var bar = document.createElement('div');
+    bar.className = 'hist-bar';
+    var pct = (count / maxCount) * 100;
+    bar.style.height = Math.max(pct, 2) + '%';
+    bar.style.background = color;
+    var lo = (i * binWidth).toFixed(1);
+    var hi = ((i + 1) * binWidth).toFixed(1);
+    bar.setAttribute('data-val', lo + '&ndash;' + hi + 's: ' + count);
+    container.appendChild(bar);
+  });
+}
+
+buildHistogram('queue-hist', [0.00010275840759277344, 5.1975250244140625e-05, 19.40985870361328, 0.2588329315185547, 10.927085876464844, 8.96453857421875e-05, 0.00014710426330566406, 0.00012683868408203125, 0.00017118453979492188, 9.799003601074219e-05, 0.0001010894775390625, 0.00010824203491210938, 0.00010085105895996094, 0.00011205673217773438, 0.00010418891906738281, 0.00011491775512695312, 0.00011515617370605469, 0.00011897087097167969, 8.296966552734375e-05, 0.0001571178436279297, 0.00012493133544921875, 0.00018286705017089844, 0.00010609626770019531, 0.00013589859008789062, 0.00011682510375976562, 0.00013303756713867188, 0.0001742839813232422, 0.00011610984802246094, 0.0002009868621826172, 0.00010323524475097656, 0.00010442733764648438, 0.0001609325408935547, 0.00013709068298339844, 0.00013399124145507812, 9.608268737792969e-05, 0.0001049041748046875, 0.0001049041748046875, 0.00010013580322265625, 9.322166442871094e-05, 0.000102996826171875, 0.00010704994201660156, 0.00011086463928222656, 0.00013685226440429688, 7.224082946777344e-05, 8.702278137207031e-05, 9.584426879882812e-05, 0.0001049041748046875, 9.775161743164062e-05, 0.00010800361633300781, 9.703636169433594e-05, 0.00011277198791503906, 0.00011396408081054688, 0.0001010894775390625, 0.00010514259338378906, 0.00011014938354492188, 0.00011110305786132812, 0.00011801719665527344, 0.00011372566223144531, 0.00011324882507324219, 0.00010395050048828125, 9.894371032714844e-05, 0.00011110305786132812, 8.606910705566406e-05, 9.703636169433594e-05, 0.00011181831359863281, 0.00011801719665527344, 0.0001690387725830078, 0.0001232624053955078, 0.00010800361633300781, 0.00011587142944335938, 0.0001270771026611328, 0.00011301040649414062, 0.00011396408081054688, 0.00010013580322265625, 0.00015687942504882812, 0.00013875961303710938, 0.0001659393310546875, 0.0001277923583984375, 0.00013518333435058594, 0.00013899803161621094, 0.0001399517059326172, 0.0001437664031982422, 0.0001819133758544922, 0.00019216537475585938, 0.00014209747314453125, 0.00010800361633300781, 7.104873657226562e-05, 0.00018095970153808594, 0.00013184547424316406, 0.00014495849609375, 0.00017404556274414062, 0.00013208389282226562, 0.00013709068298339844, 0.000102996826171875, 0.00010800361633300781, 0.00010275840759277344, 0.00011968612670898438, 9.989738464355469e-05, 9.012222290039062e-05, 0.00010013580322265625, 0.00013208389282226562, 0.00011491775512695312, 12.410808086395264, 0.0001068115234375, 9.584426879882812e-05, 9.512901306152344e-05, 0.00010013580322265625, 0.00010895729064941406, 0.0001499652862548828, 0.00012183189392089844, 9.799003601074219e-05, 9.822845458984375e-05, 0.00011110305786132812, 9.417533874511719e-05, 0.00016379356384277344, 9.417533874511719e-05, 9.489059448242188e-05, 0.00014901161193847656, 0.00012373924255371094, 0.0001919269561767578, 0.0001068115234375, 0.00011420249938964844, 0.00018477439880371094, 0.00012683868408203125, 0.00010395050048828125, 0.00011682510375976562, 0.00024390220642089844, 0.00016188621520996094, 0.0001010894775390625, 0.00010967254638671875, 9.226799011230469e-05, 6.428527116775513, 6.436063051223755, 6.250686883926392, 8.392333984375e-05, 0.0001232624053955078, 0.00011181831359863281, 8.606910705566406e-05, 0.00011229515075683594, 0.00014519691467285156, 0.00011587142944335938, 0.0001289844512939453, 9.489059448242188e-05, 0.00011014938354492188, 0.00011897087097167969, 0.00011301040649414062, 0.00011181831359863281, 0.00012493133544921875, 0.00012111663818359375, 0.00010919570922851562, 0.00015211105346679688, 0.00012183189392089844, 0.00013899803161621094, 0.0001347064971923828, 0.00021791458129882812, 0.0001480579376220703, 0.0001270771026611328, 0.0001590251922607422, 0.00015401840209960938, 0.00010704994201660156, 9.965896606445312e-05, 0.00010204315185546875, 0.00010013580322265625, 0.00012683868408203125, 0.00019502639770507812, 0.00011086463928222656, 0.00010323524475097656, 0.00011610984802246094, 0.000125885009765625, 0.00011110305786132812, 0.00011491775512695312, 0.00010180473327636719, 0.00010609626770019531, 0.00010395050048828125, 0.0001220703125, 9.012222290039062e-05, 0.00011110305786132812, 0.00010323524475097656, 0.00010180473327636719, 0.00011491775512695312, 0.00011396408081054688, 0.00013899803161621094, 0.0001499652862548828, 0.0001289844512939453, 0.00013899803161621094, 0.00011706352233886719, 9.322166442871094e-05, 0.00015783309936523438, 0.00015783309936523438, 0.00011801719665527344, 0.00010800361633300781, 0.0001537799835205078, 0.00012993812561035156, 0.00018286705017089844, 0.00011706352233886719, 0.00013375282287597656, 0.00015592575073242188, 0.0001621246337890625, 0.00013685226440429688, 0.0002810955047607422, 0.0002949237823486328, 0.0002791881561279297, 0.0002028942108154297, 0.0002880096435546875, 0.00019097328186035156, 0.00013709068298339844, 0.0002429485321044922, 0.00022292137145996094, 0.0001430511474609375, 12.706218242645264, 0.00011897087097167969, 0.00012922286987304688, 0.0001220703125, 0.00013208389282226562, 12.952685117721558, 12.872416019439697, 0.00017309188842773438, 0.0002071857452392578, 0.0001671314239501953, 0.0001480579376220703, 0.0002110004425048828, 0.00020503997802734375, 0.00018095970153808594, 0.00028634071350097656, 0.00027108192443847656, 0.00016307830810546875, 0.0002090930938720703, 0.00026702880859375, 0.0001537799835205078, 0.0002510547637939453, 0.0001900196075439453, 0.00020384788513183594, 8.633728981018066, 0.000209808349609375, 0.00014901161193847656, 0.0001590251922607422, 0.0001881122589111328, 0.00016999244689941406, 12.614158153533936, 0.0001270771026611328, 0.00018095970153808594, 9.298324584960938e-05, 0.00014162063598632812, 0.0001609325408935547, 0.0001461505889892578, 0.0001480579376220703, 0.00026702880859375, 0.0001068115234375, 0.00010204315185546875, 0.00019478797912597656, 9.608268737792969e-05, 0.00026702880859375, 0.000247955322265625, 0.0002830028533935547, 0.00024318695068359375, 0.00011491775512695312, 8.606910705566406e-05, 0.00016307830810546875, 0.0001239776611328125, 0.0001270771026611328, 0.00012111663818359375, 0.0002620220184326172, 0.00011181831359863281, 0.00010919570922851562, 0.0001227855682373047, 0.00012087821960449219, 0.0002429485321044922, 9.584426879882812e-05, 0.00026679039001464844, 0.0002560615539550781, 0.00011801719665527344, 6.008148193359375e-05, 0.0001239776611328125, 0.00018167495727539062, 0.00011801719665527344, 0.0001399517059326172, 0.00013494491577148438, 0.000102996826171875, 0.00019097328186035156, 0.00018310546875, 0.00019097328186035156, 0.00010895729064941406, 9.584426879882812e-05, 0.0001671314239501953, 9.393692016601562e-05, 0.00013518333435058594, 0.000102996826171875, 0.00010395050048828125, 0.00011610984802246094, 9.012222290039062e-05, 0.00012803077697753906, 0.00013828277587890625, 9.512901306152344e-05, 0.00010013580322265625, 0.00015783309936523438, 0.00011587142944335938, 0.00016832351684570312, 0.00011801719665527344, 0.00012421607971191406, 0.00016188621520996094, 0.00012493133544921875, 9.679794311523438e-05, 0.00014090538024902344, 9.703636169433594e-05, 0.0001289844512939453, 0.00015497207641601562, 0.0001049041748046875, 0.00026297569274902344, 0.00011181831359863281, 9.489059448242188e-05, 0.00010180473327636719, 0.0001201629638671875, 0.0002818107604980469, 0.00010418891906738281, 0.00015687942504882812, 0.0001800060272216797, 0.00012803077697753906, 0.00011396408081054688, 0.000125885009765625, 0.00012111663818359375, 0.0001220703125, 0.00010704994201660156, 0.00020313262939453125, 0.00011086463928222656, 0.00010609626770019531, 0.0001380443572998047, 9.608268737792969e-05, 0.00012183189392089844, 0.00011897087097167969, 0.00011587142944335938, 0.00011396408081054688, 7.605552673339844e-05, 0.00021123886108398438, 0.00021910667419433594, 8.893013000488281e-05, 0.00011110305786132812, 0.00010013580322265625, 0.00030493736267089844, 0.00021791458129882812, 0.000102996826171875, 0.00011897087097167969, 6.008148193359375e-05, 0.00012993812561035156, 0.00012612342834472656, 0.00017976760864257812, 0.00010585784912109375, 0.00010800361633300781, 0.0001342296600341797, 0.0001220703125, 0.00011682510375976562, 0.0001239776611328125, 0.00011801719665527344, 0.00013899803161621094, 0.00010704994201660156, 9.298324584960938e-05, 0.00012111663818359375, 0.00012969970703125, 0.0001461505889892578, 0.00013589859008789062, 0.00015115737915039062, 0.00011301040649414062, 0.00013589859008789062, 0.00012922286987304688, 0.0001537799835205078, 0.00012111663818359375, 9.679794311523438e-05, 9.298324584960938e-05, 9.393692016601562e-05, 0.00010895729064941406, 0.000102996826171875, 9.489059448242188e-05, 8.606910705566406e-05, 9.489059448242188e-05, 0.00011396408081054688, 9.608268737792969e-05, 0.00010585784912109375, 6.413459777832031e-05, 0.0001087188720703125, 0.00013399124145507812, 0.00012803077697753906, 0.00013208389282226562, 0.0001342296600341797, 0.00010204315185546875, 0.00014281272888183594, 0.00012612342834472656, 0.00011992454528808594, 0.00016999244689941406, 0.00010800361633300781, 0.0001239776611328125, 0.00011301040649414062, 0.00010895729064941406, 9.298324584960938e-05, 0.0001399517059326172, 0.0001518726348876953, 8.726119995117188e-05, 0.00015211105346679688, 0.00012373924255371094, 0.0001590251922607422, 0.0001220703125, 0.00011706352233886719, 0.00012803077697753906, 0.00011110305786132812, 9.417533874511719e-05, 0.00010085105895996094, 0.00011801719665527344, 0.00014090538024902344, 0.00026297569274902344, 8.702278137207031e-05, 0.00018525123596191406, 9.894371032714844e-05, 8.916854858398438e-05, 0.00012421607971191406, 9.822845458984375e-05, 9.799003601074219e-05, 0.0001327991485595703, 6.198883056640625e-05, 0.00016999244689941406, 0.00015497207641601562, 0.00010800361633300781, 0.00013494491577148438, 9.703636169433594e-05, 0.00011372566223144531, 0.00011587142944335938, 0.00011682510375976562, 0.0001430511474609375, 0.00012111663818359375, 0.00011706352233886719, 0.00014400482177734375, 0.0001327991485595703, 0.00015687942504882812, 0.00019288063049316406, 0.00011014938354492188, 0.00011587142944335938, 9.703636169433594e-05, 0.00015807151794433594, 0.00011277198791503906, 0.0002677440643310547, 0.00021409988403320312, 0.00013899803161621094, 0.00010800361633300781, 0.00021386146545410156, 0.00012373924255371094, 9.632110595703125e-05, 0.00010704994201660156, 0.0001201629638671875, 0.00011992454528808594, 0.00012493133544921875, 0.00011992454528808594, 0.00010800361633300781, 0.0002582073211669922, 9.489059448242188e-05, 0.0001049041748046875, 0.00027179718017578125, 0.00010371208190917969, 9.822845458984375e-05, 0.000102996826171875, 0.00011229515075683594, 0.000102996826171875, 0.00026106834411621094, 0.00010704994201660156, 0.00011801719665527344, 0.00011587142944335938, 0.00016927719116210938, 0.00010371208190917969, 12.729254007339478, 0.0001010894775390625, 0.000102996826171875, 0.0004773139953613281, 0.00011110305786132812, 8.627257823944092, 0.0002460479736328125, 0.00015425682067871094, 0.0003228187561035156, 0.00040078163146972656, 178.2461507320404, 178.2426700592041, 210.87341594696045, 122.22455978393555, 245.55417895317078, 193.7329580783844, 255.49567222595215, 178.08129692077637, 409.15983605384827, 308.03550004959106, 286.04354882240295, 175.22593522071838, 311.34951400756836, 238.52955794334412, 229.71132802963257, 153.6829240322113, 281.95489978790283, 0.0002429485321044922, 9.677736043930054, 9.678624868392944, 9.646151065826416, 9.646828174591064, 0.00011587142944335938, 0.00010418891906738281, 0.00011801719665527344, 0.00011324882507324219, 0.0001049041748046875, 0.00014495849609375, 0.0001399517059326172, 0.00011086463928222656, 0.00012373924255371094, 52.21129083633423, 159.08234786987305, 244.56985998153687, 313.64200091362, 0.00010967254638671875, 9.322166442871094e-05, 0.00011420249938964844, 0.00010704994201660156, 0.00011229515075683594, 0.00010704994201660156, 0.00010514259338378906, 0.00011587142944335938, 0.00011277198791503906, 0.00011587142944335938, 5.261180877685547, 115.50464582443237, 89.33510875701904, 90.38562822341919, 19.752000093460083, 0.0001888275146484375, 9.298324584960938e-05, 0.00010514259338378906, 0.0001327991485595703, 0.00011014938354492188, 0.00011420249938964844, 0.00010275840759277344, 0.00012302398681640625, 0.00011110305786132812, 0.00010776519775390625, 0.0001399517059326172, 9.5367431640625e-05, 0.00011587142944335938, 0.00012803077697753906, 0.00011014938354492188, 0.0001220703125, 0.00011110305786132812, 0.00010919570922851562, 0.00011420249938964844, 0.0001380443572998047, 0.00010013580322265625, 0.000125885009765625, 0.00012803077697753906, 0.00010132789611816406, 0.0001270771026611328, 0.0001049041748046875, 0.00011587142944335938, 0.0001270771026611328, 0.0001049041748046875, 0.00012302398681640625, 9.608268737792969e-05, 0.000125885009765625, 0.00010585784912109375, 0.00012683868408203125, 0.00011205673217773438, 0.00010013580322265625, 9.918212890625e-05, 0.00011920928955078125, 0.00012302398681640625, 0.00011587142944335938, 0.00010704994201660156, 0.00011992454528808594, 0.00011110305786132812, 0.00012111663818359375, 0.00010895729064941406, 0.00011610984802246094, 0.00010395050048828125, 0.00012111663818359375, 0.00011992454528808594, 0.00013399124145507812, 0.000125885009765625, 0.00011086463928222656, 0.00018477439880371094, 0.00015091896057128906, 0.00012969970703125, 0.00014901161193847656, 0.00010704994201660156, 0.00014400482177734375, 0.00010704994201660156, 0.00014019012451171875, 0.00012683868408203125, 0.00010395050048828125, 0.00013518333435058594, 0.0001010894775390625, 0.00011110305786132812, 0.00013399124145507812, 0.00011610984802246094, 0.00010395050048828125, 0.00011920928955078125, 0.00011110305786132812, 0.00010895729064941406, 0.00012111663818359375, 9.965896606445312e-05, 0.00011682510375976562, 0.00010800361633300781, 9.226799011230469e-05, 0.0001430511474609375, 0.00010085105895996094, 0.00011277198791503906, 0.00011301040649414062, 0.00014519691467285156, 0.00011897087097167969, 0.00011014938354492188, 0.00012803077697753906, 0.00010895729064941406, 0.00022411346435546875, 9.918212890625e-05, 0.0001590251922607422, 0.00011897087097167969, 0.000102996826171875, 0.0001289844512939453, 0.00012922286987304688, 0.00016617774963378906, 0.00010609626770019531, 0.00011181831359863281, 0.00011897087097167969, 0.00012421607971191406, 9.989738464355469e-05, 0.00016307830810546875, 0.00011205673217773438, 0.00012803077697753906, 0.00011897087097167969, 0.0001900196075439453, 0.00010800361633300781, 0.0001461505889892578, 0.0001289844512939453, 0.00014090538024902344, 0.00012183189392089844, 0.00015091896057128906, 0.00014781951904296875, 0.0001442432403564453, 0.00011420249938964844, 0.00010395050048828125, 0.0001480579376220703, 0.00011897087097167969, 0.00011205673217773438, 0.0001087188720703125, 0.00011801719665527344, 0.00010228157043457031, 0.00011897087097167969, 0.00012373924255371094, 0.00015211105346679688, 0.00013017654418945312, 0.00011110305786132812, 0.00012803077697753906, 0.0001609325408935547, 0.00014400482177734375, 0.00013113021850585938, 0.00010395050048828125, 0.00014710426330566406, 0.00011992454528808594, 0.00016307830810546875, 0.00013685226440429688, 0.0001201629638671875, 0.00014281272888183594, 0.00011897087097167969, 0.0001609325408935547, 0.00014901161193847656, 0.0001227855682373047, 0.0002999305725097656, 0.00020694732666015625, 0.0001437664031982422, 0.00011706352233886719, 0.00012969970703125, 0.00013899803161621094, 0.0001289844512939453, 0.00010395050048828125, 0.0006961822509765625, 0.00023794174194335938, 0.00010800361633300781, 9.608268737792969e-05, 0.00011897087097167969, 0.00011014938354492188, 0.00010395050048828125, 0.00010204315185546875, 0.0003490447998046875, 0.0002110004425048828, 0.00027680397033691406, 0.00018095970153808594, 0.00016999244689941406, 0.0002779960632324219, 6.577307939529419, 0.00026702880859375, 0.0002827644348144531, 0.00033783912658691406, 6.632296085357666, 0.0003018379211425781, 8.423248052597046, 8.416875839233398, 0.00010132789611816406, 7.510185241699219e-05, 0.00010204315185546875, 9.489059448242188e-05, 9.989738464355469e-05, 0.00012993812561035156, 9.703636169433594e-05, 0.00011396408081054688, 0.00021195411682128906, 0.00010418891906738281, 9.894371032714844e-05, 0.00011014938354492188, 0.0001239776611328125, 0.0001201629638671875, 0.0001430511474609375, 52.44155287742615, 80.44010901451111, 8.893013000488281e-05], 10, 10, '#818cf8');
+buildHistogram('hourly-hist', [1, 204, 488, 164, 72, 16, 8, 904, 20, 80, 165, 132, 120, 108, 104, 84, 61, 16, 88], 24, 24, '#60a5fa');
+buildHistogram('duration-hist', [0.4543645409994497, 1.0514115000005404, 3.6287079579997226, 0.3370257090009545, 1.5236342919997696, 4.782167416000448, 39.5819270840002, 15.777088333999927, 38.93681387500146, 35.62437562500054, 2.064452667000296, 8.174170209000295, 6.460232082999937, 1.8199682499998744, 7.02166437500091, 4.800611665999895, 66.06116700000166, 10.315997584000797, 4.8992031249999854, 8.786291917000199, 10.997371791998376, 4.1423805829999765, 1.8803067920016474, 4.155782042000283, 21.6902144579999, 2.0604725829998642, 3.778769167000064, 13.732407499999681, 6.169537125000716, 12.013734916999965, 96.2371984170004, 89.23598312499962, 55.92956237500039, 83.50297150000006, 50.94095691700022, 12.385721208000177, 23.764108625000517, 25.854984666000746, 12.659773999999743, 96.71533445800014, 22.85958325000138, 4.741565832999186, 14.918486041999131, 26.64613445899886, 15.421944583000368, 11.217038458999014, 4.225189208000302, 11.148359083001196, 123.48436220800068, 11.979208791999554, 0.023845125000661938, 0.017700250000416418, 0.00041245799911848735, 0.0005068329992354847, 0.00039679200017417315, 0.0005611249998764833, 0.0005457919996842975, 0.00038741699972888455, 0.008965667000666144, 0.0004739579999295529, 0.000403584001105628, 0.0005417089996626601, 0.0004059999992023222, 0.00048670900105207693, 44.7632387090016, 2.564284125000995, 0.0005145830000401475, 0.00041304100159322843, 0.00041083300129685085, 0.00039595900125277694, 0.00043737499981943984, 0.0007340840002143523, 29.124727167001765, 3.431613124999785, 0.00045658300041395705, 3.0823633749987494, 0.0005921660012973007, 0.0012518749990704237, 0.0003645409997261595, 0.0006072079995647073, 0.0005096670010971138, 0.0004232909996062517, 0.00047975000052247196, 0.0012709580005321186, 0.0005840419999003643, 0.0011498749991005752, 0.00039033299981383607, 275.99207658399973, 294.5042732910006, 6.127219750000222, 18.000633250001556, 6.614434832999905, 27.813262833999033, 99.80872820900004, 18.9756861249989, 78.75779212499947, 0.0030219170002965257, 0.0005185419995541451, 1.7606981660010206, 0.00045129099999030586, 1.5812711250000575, 260.63392520900015, 59.30022887499945, 72.3010651250006, 191.2027785829996, 184.74458016599965, 20.573900250001316, 57.77680574999977, 3.6840348330006236, 78.77944816699892, 15.612942666999515, 191.75965020799958, 28.954128624998702, 3.659584208000524, 25.756221542000276, 0.37548379200052295, 58.960462792001636, 67.03371399999924, 111.5218879160002, 0.0008224579996749526, 0.015406083999550901, 0.000562625000384287, 0.012787042000127258, 0.0004808329995285021, 0.0007076670008245856, 0.0004307079998397967, 0.0005980829992040526, 0.0004369999987829942, 0.00061745799939672, 191.89214441700096, 66.46793129199978, 115.34826241700102, 37.42320124999969, 7.082812958999057, 15.172827624999627, 71.6610675410011, 21.108203625000897, 4.5831353749999835, 9.308136290999755, 21.37979195799926, 555.4181087500001, 34.985363374999, 0.013558624999859603, 0.00041191699710907415, 0.0006422500009648502, 0.00042470799962757155, 0.6891745829998399, 0.25060524999935296, 0.968435667000449, 1.189886000000115, 0.00044749999869964086, 0.0003538750024745241, 0.0003425839968258515, 0.0004226669989293441, 0.00036287499824538827, 0.0003963750023103785, 68.10041495900077, 2.6036585830006516, 0.00038862499786773697, 4.288256125000771, 6.505621000000247, 4.1435771670003305, 1.9261397079972085, 4.429496125001606, 2.5114028329990106, 28.450213792002614, 27.138612874998216, 6.817544542001997, 2.064288708999811, 2.126977874999284, 2.61536333299955, 12.54091766700003, 1.69064791600249, 0.6259309169981861, 1.2324250410019886, 1.3965566250008123, 8.900180165997881, 96.60577795800054, 2.3093908749942784, 0.9717495839940966, 0.24827508299495094, 0.2730051669932436, 1.0437040830001934, 1.161248374992283, 1.3691467909957282, 0.6609704169968609, 0.696563707999303, 1.2024599160067737, 0.24981787499564234, 0.27259475000028033, 1.0523788749997038, 0.2469426659954479, 0.2763541660096962, 1.050276957990718, 0.24717654200503603, 0.2751604169898201, 1.0472693749907194, 4.758067375005339, 3.2692383749963483, 44.000799667002866, 14.947721959004411, 36.01213458299753, 3.8275150840054266, 11.068544125009794, 28.479833416000474, 28.317768000008073, 105.58665358299913, 1.1783897089917446, 30.269168833998265, 108.07532249999349, 107.68767458299408, 108.23082954100391, 58.612946959008696, 0.24953487499442417, 77.78037629200844, 77.58535533299437, 79.59313754200411, 23.343171957996674, 10.375054749994888, 77.21494629199151, 2.7491230419982458, 15.493146417007665, 214.93136825000693, 214.93207508299383, 207.65693104200182, 209.3107109160046, 208.67256300000008, 214.08265554100217, 1.2547292089875555, 275.16056999999273, 267.1585393330024, 273.9595933340024, 269.3630277080083, 31.48862166699837, 18.40955995899276, 0.08272441700682975, 10.51716674999625, 65.5478789589979, 64.36089574999642, 5.234455791985965, 65.01666224999644, 13.866585584008135, 64.47850466700038, 66.64678170799743, 481.37257600000885, 480.85418791600387, 482.54776833399956, 14.226165667001624, 483.8798822499957, 413.26623966600164, 0.0008311249985126778, 105.43156712500786, 96.81984108399774, 95.58849991700845, 51.574210082995705, 12.08122020799783, 95.43974283299758, 96.4470356249949, 140.66340920900984, 131.83358912500262, 130.91515208299097, 55.036903290994815, 131.24896454199916, 130.52325891700457, 8.372662541994941, 69.67190416700032, 68.19036183400021, 63.86729899999045, 60.952955500004464, 64.18435266699817, 11.202000999997836, 63.311711000002106, 7.449698084004922, 226.5094066659949, 230.04757716698805, 4.737980083009461, 225.28043895799783, 35.55637658300111, 242.77575212498778, 16.55112525000004, 3.040800750008202, 1.7220009580050828, 1.736899124996853, 4.261033374990802, 1.6447120000084396, 11.313430167007027, 1.6817960410116939, 26.259818124992307, 3.7385800829943037, 0.2584681659936905, 0.2778486659954069, 1.0952848330052802, 2.6317899169953307, 5.118701749990578, 7.7097652920056134, 2.554158208993613, 2.4370552909967955, 5.179557041992666, 7.6731871660012985, 2.572273707992281, 5.137399167011608, 7.810519083999679, 10.274862499994924, 12.801868000009563, 15.20646212498832, 17.660328333004145, 20.439162082999246, 7.427405000009458, 13.795604957995238, 17.029276665998623, 34.115532291994896, 60.565853916996275, 67.98428466699261, 2.77187425000011, 2.0780287499947008, 2.463424874993507, 1.0314938339870423, 2.399637958005769, 4.629957750003086, 2.058034667003085, 21.55193133300054, 11.766994499994325, 2.9635274579923134, 8.312489083007677, 18.564016542004538, 20.823325000004843, 25.25782966699626, 20.191710792001686, 28.63886341699981, 28.305463957993197, 46.43227004200162, 45.02114679200167, 79.89103212500049, 69.09837791700556, 74.6979714580084, 49.32531408300565, 71.23877033300232, 61.62298620901129, 13.604923709004652, 37.21688833400549, 7.288230541002122, 17.453633458004333, 6.216003666995675, 4.532991083993693, 5.6149167499970645, 4.958782625006279, 9.48346054200374, 1.2790680829930352, 2.1673527500097407, 1.553222625007038, 1.1046727080101846, 1.9672888339991914, 1.1821746670029825, 1.502484208001988, 1.133500041993102, 1.0619375000096625, 1.6975884580024285, 1.4293971250008326, 0.7678997500042897, 1.4951000000000931, 1.3633080419967882, 1.5888375420036027, 1.620285540993791, 34.13185154199891, 22.95806312499917, 0.9562283330014907, 1.756295917002717, 1.1545174999919254, 1.5938477910094662, 1.3266692089964636, 1.7594776670011925, 1.4817981249943841, 1.2987607920076698, 1.853110874988488, 0.6843913329939824, 2.3392954580049263, 6.699635791999754, 1.3657976249960484, 1.1777251250023255, 1.110219459005748, 0.9403692919877358, 1.2735149169893702, 0.882915458001662, 0.8983046669891337, 1.1398508340062108, 0.7033046669967007, 0.4555532090016641, 0.7730231250025099, 0.33842520900361706, 0.48345454200170934, 0.5604950830020243, 0.5058324999990873, 0.5590052089974051, 0.5228713749966118, 0.34159933400223963, 0.5233237500069663, 0.5232113329984713, 0.5321495410025818, 0.5036091670044698, 0.4902436249976745, 0.9824737079907209, 4.582431250004447, 1.0694090829929337, 3.3731750000006286, 0.4678948750079144, 0.5589065000094706, 0.5895282500132453, 0.4767161249910714, 0.4839577910024673, 0.6872173340088921, 0.8190371250093449, 1.933110833997489, 0.42330029199365526, 0.40255704200535547, 0.42994904099032283, 0.4215790830057813, 0.48384987500321586, 0.4266701660089893, 0.4266155830118805, 0.41022254100244027, 0.4292354159988463, 0.424203332993784, 0.6285289999941597, 5.087776917003794, 1.0525882499932777, 0.5098047920037061, 0.44127345900051296, 0.44585283400374465, 0.3970828750025248, 2.6214125830010744, 0.5168409170000814, 0.4030777500011027, 0.7252287089941092, 0.8774082500021905, 0.5022013339912519, 0.4182331669871928, 0.4443676660011988, 0.43149512499803677, 0.41996779199689627, 0.4312320409953827, 0.42082004199619405, 0.4423514590016566, 0.4913914589997148, 0.4033636249951087, 0.3597121249913471, 0.3717035000008764, 0.3663407910062233, 0.3637884589988971, 0.36143487501249183, 0.36045841699524317, 0.4629029579955386, 5.393932582999696, 0.9560721250018105, 0.8750422080047429, 0.5002004999987548, 0.3662204590073088, 0.5904522080090828, 8.220759624993661, 0.7291525830078172, 0.694759249992785, 0.775608750001993, 3.5395792920025997, 0.638533749995986, 0.5471283340011723, 0.5750218339962885, 1.0867905839986634, 0.7598726659925887, 1.8725054169917712, 0.6358409579988802, 0.4489562499948079, 3.0027528329956112, 0.6374623750016326, 0.6470787919970462, 6.888997542002471, 14.588591291991179, 0.38827474997378886, 0.373842083994532, 1.58655666699633, 0.8778089169999959, 0.7999004170000035, 3.1945512090000108, 0.2437677910002094, 0.25384616700011975, 1.172694957999738, 3.449308042007033, 3.7710373339941725, 4.383163708000211, 14.135566958997515, 11.450257874996169, 17.603131790994667, 18.942111833996023, 12.488391666993266, 13.155915209004888, 10.965083874994889, 12.320027374997153, 18.35894408299646, 15.333610125002451, 12.221627416991396, 8.952293584006839, 2.5381542919931235, 5.150501208991045, 6.161107666994212, 10.57639304199256, 10.918237500009127, 18.321855624992168, 13.669436291005695, 10.48724183399463, 2.546565125012421, 3.015219375010929, 3.542577792002703, 2.8678318339952966, 1.992589625006076, 1.4010219169867923, 7.948399542001425, 11.945351125003072, 14.22221408400219, 15.215185708002537, 10.8345401250117, 8.099919708998641, 8.572732540997094, 14.794480458003818, 33.388187958000344, 22.99867487499432, 2.298163834013394, 6.810643582997727, 14.388941499986686, 1.1465138329949696, 13.102073791000294, 1.462755250002374, 6.721462041008635, 0.47058875000220723, 0.47860604200104717, 4.217843165999511, 1.3731434580113273, 1.2036713330016937, 4.011310708010569, 8.013430208986392, 7.995394541998394, 13.79890220798552, 20.997251082997536, 38.875373292015865, 44.96508441597689, 64.8688830830215, 77.49005762499291, 74.48855824998464, 77.99149975000182, 73.63907483400544, 68.07756558401161, 51.25126091699349, 11.82573237500037, 20.049063915997976, 37.638827082992066, 18.98341395900934, 7.468045666988473, 27.51188570901286, 29.471659000002546, 30.177361792011652, 22.819795375020476, 25.255688124976587, 20.018527165986598, 20.112836207990767, 32.24222625000402, 37.6929627089994, 39.60772724999697, 38.394344999978784, 41.15308516702498, 42.114522250019945, 42.28695229199366, 60.03441787502379, 38.086186416010605, 46.90409795899177, 53.05708008399233, 53.54015295798308, 53.473106457997346, 54.681669125013286, 39.86436020801193, 41.633777665992966, 29.40827812498901, 19.7635903749906, 19.99458029199741, 18.266303334006807, 16.410072166007012, 7.171292667015223, 5.946671375015285, 4.159447333018761, 4.0681915000022855, 6.328008084004978, 5.186112625000533, 3.3486635830195155, 7.464426542021101, 8.21741858299356, 6.096549584006425, 4.607022207987029, 2.8831359590112697, 3.8306374580133706, 4.169012333994033, 20.621469583013095, 20.554102207999676, 0.667340208980022, 0.5065522080112714, 0.5857898750109598, 1.0687461670022458, 0.14557566700386815, 0.22362650005379692, 0.2951869170065038, 0.5014899589587003, 0.9088872499996796, 1.0614767500082962, 0.22847370800445788, 0.5066512080084067, 0.9244302079896443, 2.5051486669999576, 7.975606541999696, 3.899843707999935, 0.20767054200405255, 0.3470120419951854, 1.992749624987482, 2.23130049998872, 1.3155441249982687, 0.004480290997889824, 0.0006322080007521436, 0.000487540994072333, 0.0004336669953772798, 0.000370291993021965, 0.0003897080023307353, 5.082072374993004, 0.0005006659921491519, 0.0005398750072345138, 0.0004227079916745424, 7.396319625011529, 0.00040358300611842424, 0.0004389169916976243, 1.1890952499961713, 1.7064633339905413, 0.00037945801159366965, 0.846820332997595, 1.2236333750042832, 0.00040749998879618943, 0.0003800830018008128, 4.347749207998277, 0.48407824999594595, 0.9463112080120482, 3.273248583995155, 0.00037475000135600567, 1.3437249590060674, 0.0006177079922053963, 0.00039437500527128577, 0.0003773749922402203, 0.002150082989828661, 0.0004526249977061525, 397.75269929200294, 37.21062416599307, 2.746874582997407, 2.3313818339956924, 32.976694540993776, 2.483055417003925, 1.714419416995952, 1.435887083003763, 2.592986917006783, 2.1193621670099674, 1.2103124590066727, 2.593277333988226, 1.456643500001519, 0.867085332996794, 6.00069600000279, 7.684404582993011, 17.024643750002724, 2.3936644999921555, 2.6681614160042955, 3493.225704832992, 11.35939591701026, 2.629062915992108, 4.0631486249913, 2.7283735830133082, 1.7543575420131674, 1.5858040000020992, 1.28304645899334, 4.453689582995139, 4.492157917004079, 11.11535783301224, 16.394434333022218, 23.016836166003486, 29.244216624996625, 33.36693683397607, 36.794781375007005, 46.89448641601484, 48.313632207980845, 37.708541375002824, 32.851248166989535, 28.32734541699756, 18.50181120898924, 17.31797354199807, 25.35128737500054, 10.84496891600429, 9.830008165998152, 10.806389749981463, 12.206081584008643, 11.79486250001355, 13.7502647920046, 12.550821375014493, 17.099611625017133, 19.21518716600258, 19.882771290984238, 16.644557499996154, 15.868901458015898, 7.1402376249898225, 6.893949124991195, 19.717404958006227, 2.1261749159893952, 1.6773424999846611, 0.7922149579972029, 0.40339633298572153, 1.773544916009996, 0.7081852089904714, 1.2905084580124822, 0.4324054999742657, 1.9863457500177901, 0.7186179999844171, 43.325868875021115, 2.4859577079769224, 2.9677404170506634, 4.138852083997335, 2.311065499961842, 4.095123625011183, 6.663324791996274, 2.5048283340292983, 2.6556451250216924, 20.450627667014487, 12.400976000004448, 0.2536420839605853, 1.0147378330002539, 1.0792561250273138, 1.5841548750177026, 2.118713708012365, 0.8489442500285804, 1.5369832500000484, 7.303373541973997, 16.55114587501157, 1.002068416972179, 1.6393100839923136, 194.27289841597667, 224.1257255829987, 6.67650624999078, 65.05455599998822, 4.855076209001709, 1.5844790419796482, 2.585565624991432, 1.5285765000153333, 2.6365509580355138, 2.781011542014312, 18.055329959024675, 0.00593112496426329, 0.0005295420414768159, 2.709025959018618, 1.3852788749500178, 1.465561416989658, 0.0004541249945759773, 0.0005341250216588378, 0.0005035829963162541, 0.0005333329900167882, 32.5215839589946, 0.00044587498996406794, 10.794271917024162, 0.000607374997343868, 12.330953624972608, 0.0005553750088438392, 4.768477957986761, 1.412447875016369, 1.3833845839835703, 1.0444597500027157, 1.1485992079833522, 1.8202166249975562, 0.0005926669691689312, 4.5707102920277975, 0.0004300830187276006, 9.73438466701191, 23.741055290971417, 9.397021166980267, 0.38572825002484024, 0.5991411249851808, 22.899853084003553, 1.8993212499772198, 2.0747018340043724, 1.1712602080078796, 0.92674345895648, 1.1747634170460515, 1.45839074999094, 1.041034750000108, 5.623850625008345, 21.705816999950912, 0.2321957090171054, 0.2504756249836646, 17.244936165981926, 0.006766374979633838, 0.0004583330010063946, 1.901409124955535, 1.3621520409942605, 1.001947916985955, 0.001184249995276332, 1.1080032090540044, 26.465840541000944, 4.3293650829582475, 3.1172160420101136, 4.229857332946267, 10.247129832976498, 0.9331776250037365, 2.751434582984075, 1.577673457970377, 3.858517082990147, 3.8188692500116304, 2.5265215410036035, 3.2790847909636796, 3.0609896249952726, 4.3872112079989165, 0.8927219169563614, 3.7284962909761816, 1.6755422499845736, 0.5073355830390938, 0.8641289589577354, 2.1812310829991475, 1.6344056249945424, 1.3181638329988346, 1.3626680829911493, 1.336821292003151, 2.577774124976713, 0.005737582978326827, 0.0012177919852547348, 0.0004993749898858368, 0.0005530419875867665, 18.14508837496396, 0.0006584160146303475, 12.345196500013117, 1.2535677920095623, 4.228170041984413, 0.000458249996881932, 0.00044733297545462847, 0.0005057500093244016, 0.00047041598008945584, 20.716289083007723, 3.6729526249691844, 1.2437040410004556, 4.452623417018913, 1.5595332499942742, 3.1740742920082994, 3.4503800419624895, 6.429077000007965, 1.4072487499797717, 1.4809509590268135, 4.714263583009597, 1.0952699159970507, 1.48480712500168, 2.5064464160241187, 8.572702708013821, 3.9471982090035453, 2.089256667008158, 3.7544814170105383, 5.910864166973624, 2.266737458005082, 1.0825961669906974, 2.2413230829988606, 4.841885583999101, 2.417842415976338, 1.1082107910187915, 10.8970589999808, 1.334510583023075, 1.5101165000232868, 6.929758040991146, 3.7214892499614507, 2.0800918750464916, 0.8468525829957798, 1.665288167016115, 2.427939957997296, 9.092976832995191, 0.9497004579752684, 4.219644125027116, 3.2224952910328284, 2.9276717920438386, 0.21520412497920915, 0.2501047920086421, 10.449786791985389, 2.2254280829802155, 3.093464458012022, 3.06497433304321, 0.0009903340251185, 0.000526291027199477, 3.659027250017971, 2.842910250008572, 0.0004569159937091172, 6.113020790973678, 22.744264832988847, 0.9271061249892227, 0.21423345804214478, 0.24939154199091718, 20.908587457961403, 3.11297887499677, 2.498530084034428, 1.6982833329821005, 1.6390431249747053, 4.267667374981102, 2.900931833020877, 9.864407124987338, 1.6131751670036465, 3.547800250002183, 0.7928381250239909, 3.758864249975886, 0.718101958045736, 2.9842817089520395, 1.1646042499924079, 0.9624499579658732, 0.9531971659744158, 1.0732380000408739, 1.5291165419621393, 1.7218788749887608, 2.7553442080388777, 0.004507375007960945, 0.9737087499815971, 0.0004223749856464565, 2.5731479169917293, 1.2387025830103084, 0.00036041601561009884, 1.7928619169979356, 1.2531089590047486, 1.4060944999800995, 1.0791709159966558, 0.00046270800521597266, 0.0005331249558366835, 13.865372041997034, 0.00038408301770687103, 14.414219999976922, 0.0004967909771949053, 4.01601095800288, 1.161493833991699, 1.374575583031401, 3.586238166957628, 1.0660611250204965, 1.535904207965359, 0.0007630419568158686, 3.6498210839927197, 0.0008839169749990106, 7.852655207971111, 4.587023083004169, 3.0490331670152955, 1.0495857499772683, 0.0004571249592117965, 1.3924910000059754, 0.0004237499670125544, 14.178372625028715, 0.0005326669779606164, 0.0004392499686218798, 4.9790111249894835, 0.0004585420247167349, 4.218520333000924, 1.8435141670051962, 0.0004593749763444066, 1.821654916042462, 5.657685125013813, 0.818401791038923, 1.349696833989583, 0.0005728750256821513, 4.74300137499813, 20.820972999965306, 3.3707065830240026, 1.8764984590234235, 3.6843373750452884, 1.0285903749754652, 1.1632230420364067, 3.664710416982416, 0.7829394590226002, 0.8812105829711072, 7.126770125003532, 4.0846733750076964, 0.9317312499624677, 10.150684125022963, 11.150044749956578, 6.025051708042156, 4.718060582992621, 4.172398915980011, 3.3987808340461925, 5.449400792014785, 4.430944833962712, 4.432691458030604, 3.3412669170065783, 1.3431293750181794, 4.877857292012777, 0.9410245410399511, 0.8458776670158841, 2.4768975830520503, 1.5223495420068502, 1.2836044160067104, 1.169716416974552, 1.1688778750249185, 1.699165542027913, 2.1294070829753764, 4.355623707990162, 1.157739832997322, 1.295127249963116, 1.819742124993354, 0.8269214170286432, 3.6376741669955663, 2.366642208013218, 1.0175915409927256, 1.3560190420248546, 0.9584997919737361, 0.0037157090264372528, 0.0004116669879294932, 0.0004902500077150762, 6.986504375003278, 19.60485887498362, 1.3936247500241734, 3.9330005839583464, 0.6916835410520434, 0.98684258305002, 4.63585633301409, 2.769773207954131, 1.1862464590230957, 0.6994549999944866, 5.906360167020466, 7.7420739170047455, 1.0489969170303084, 4.224591208039783, 1.072797917004209, 1.159989667008631, 1.0700768749811687, 2.5182884999667294, 1.1686453750007786, 1.070052291965112, 2.9209944999893196, 1.158304999989923, 10.428034750046209, 0.8947582910186611, 1.5063868330325931, 1.0438356660306454, 1.275428292050492, 1.0714311670162715, 3.481120083015412, 1.3545932080014609, 6.033773250004742, 6.977986125042662, 1.4839101659599692, 5.946539500029758, 6.272914208006114, 1.510427917004563, 1.1221263330080546, 4.053554457961582, 3.6793367920327, 1.947171541978605, 7.276206749957055, 0.9323367920005694, 1.135128750000149, 5.376674208033364, 6.844055874971673, 8.931103917013388, 1.613189333002083, 1.235851833014749, 4.428343791980296, 9.622115249978378, 9.399945415963884, 11.173128459020518, 1.8407297910307534, 3.100999415968545, 3.1646679579862393, 4.294141457998194, 1.2173582499963231, 1.3460826670052484, 1.0510834170272574, 2.169884666975122, 1.4521709580440074, 1.4359776670462452, 7.011823375010863, 4.142906541994307, 10.69655574997887, 2.1871327090193518, 1.903865207976196, 6.11988095799461, 4.2892232919693924, 2.3875067090266384, 5.006359666003846, 9.148736666014884, 5.5476417079917155, 2.044178666023072, 2.0184948749956675, 3.4452357499976642, 0.002394416951574385, 1.9070072500035167, 0.00047545897541567683, 1.4350492079975083, 0.0004421250196173787, 7.0500362499733455, 1.4053614169824868, 0.0006099159945733845, 2.5930464169941843, 1.4550670409807935, 1.8222329170093872, 1.5632665409939364, 0.0006274170009419322, 15.151719124987721, 0.0006843750015832484, 6.550684958987404, 3.868021916016005, 0.0004581669927574694, 1.229188792000059, 0.0005992089863866568, 11.934225750039332, 22.93496124999365, 3.4420607080101036, 2.1441758329747245, 12.848014875024091, 5.257994459010661, 5.145838125026785, 5.60613683401607, 1.172546332993079, 10.276957541995216, 1.378806207969319, 5.725347958039492, 1.2093722079880536, 2.080667625006754, 3.6788391250302084, 1.7170223339926451, 1.1949312909855507, 1.1915240840171464, 0.8412430000025779, 1.2785264169797301, 1.5202047500060871, 1.1020875410176814, 3.413209874997847, 1.0155607500346377, 1.6237713330192491, 1.4707027910044417, 2.4866845419746824, 1.0793089169892482, 1.033669208001811, 3.0524638750357553, 1.1203777500195429, 2.5148623330169357, 0.008060249965637922, 1.3062396660097875, 0.000498790992423892, 3.1644120829878375, 1.094793958007358, 0.00042737502371892333, 3.634420374990441, 1.1519146250211634, 0.0008967079920694232, 5.975667666993104, 0.0005134999519214034, 0.00045895896619185805, 0.0008669579983688891, 12.900307832984254, 1.1866079159663059, 1.4134734999970533, 2.1452191669959575, 1.2525240419781767, 1.3122690829914063, 1.1130731249577366, 1.6925310000078753, 2.111237999983132, 1.5119428749894723, 1.434233249980025, 1.9500117920106277, 1.2488419170258567, 2.32960329198977, 1.1723120419774204, 7.73176091699861, 1.218499124981463, 5.915910834039096, 1.3047609160421416, 7.402496541035362, 7.6286182919866405, 1.4677770829875953, 5.963456124998629, 2.404773208021652, 9.125226457952522, 2.807687791995704, 0.004957333032507449, 0.0004117920179851353, 0.000528500007931143, 11.57070791698061, 0.0006709580193273723, 10.5545336669893, 0.0004582909750752151, 3.1595412499736995, 9.43817116698483, 0.0005362919764593244, 2.3262816250207834, 3.955277708999347, 0.00043333403300493956, 6.6187755829887465, 1.5868714170064777, 0.0007470829878002405, 0.0005010829772800207, 0.0008934169891290367, 31.8750887089991, 0.0006694589974358678, 1.1027877500164323, 0.4757622499600984, 0.21601495798677206, 0.2502292499993928, 0.9297731250408106, 0.132845374988392, 0.22152954200282693, 0.2792696250253357, 2.5850430839927867, 1.5514413340133615, 2.3288561669760384, 2.1745412920136005, 7.2388125830329955, 110.83489945798647, 0.002458499977365136, 0.00036100001307204366, 0.00044354103738442063, 7.240296583040617, 1.2723172910045832, 0.0005149170174263418, 0.00041454099118709564, 0.00044187501771375537, 0.00045995903201401234, 80.83637595904293, 0.2201438330230303, 0.2769674169830978, 22.520318082999438, 9.850313000031747, 2.5068982919910923, 5.693619416037109, 1.077762458997313, 2.6060729579767212, 0.5945771249826066, 0.48693487502168864, 57.40769399999408, 42.10056791699026, 23.224751833011396, 1.8970978750148788, 2.80283000000054, 6.326038625033107, 22.88971387501806, 9.732295750000048, 12.111231208022218, 6.219685457996093, 1.5988511250470765, 5.3232022089650854, 0.0005784999812021852, 0.0008957079844549298, 2.7801576249767095, 0.0011215839767828584, 6.080222833028529, 0.0021495409891940653, 11.798617499996908, 1.648198584036436, 0.0012043750029988587, 4.310332124994602, 21.937468709016684, 12.335604624997359, 1.4520231249625795, 7.1483303750283085, 2.137477124982979, 5.691182749986183, 2.0867149169789627, 1.1940730420174077, 3.471230916969944, 5.945671415945981, 7.061125082953367, 2.1365305830258876, 8.794583416020032, 8.774333417008165, 9.45560370903695, 0.8675623340532184, 2.245520333002787, 6.419597000000067, 7.118728875007946, 3.7508878330118023, 5.095327208051458, 3.5158177080447786, 2.3073294580099173, 12.69895162503235, 1.5532232910045423, 6.283380249980837, 2.8464267090312205, 1.820983084035106, 2.60932116699405, 4.54475087497849, 3.5049986250232905, 9.576609665993601, 1.8666374160093255, 3.7804606659919955, 6.474066499969922, 8.287747916008811, 11.68591658299556, 10.076171332970262, 1.3920663330354728, 3.4507164169917814, 4.698480624996591, 4.156528749968857, 3.722745249979198, 246.43917579198023, 0.0014013750478625298, 0.0008622920140624046, 0.00048758299089968204, 0.00101741700200364, 16.04587895795703, 0.0005315830348990858, 0.0006902500172145665, 0.000511125021148473, 0.0011112079955637455, 0.0005915419897064567, 0.0005372079904191196, 0.0009864169987849891, 95.63705516600749, 0.0004117500502616167, 0.0005207500071264803, 5.38014970801305, 0.00046033295802772045, 0.0006911249947734177, 0.0004744160105474293, 0.0008135419921018183, 21.177833459048998, 51.92393354099477, 5.928735583031084, 5.8081502499990165, 4.632379041984677, 11.500698791001923, 2.906113250006456, 2.9693712500156835, 13.01362079102546, 128.25306116702268, 0.6137335839448497, 0.4981540419976227, 36.76459741703002, 16.063519667019136, 29.529745333013125, 41.19117962499149, 36.694059750007, 35.220009792014025, 12.225210500007961, 2.4559307920280844, 12.100977041991428, 8.68204883299768, 0.0010794170084409416, 0.0004794169799424708, 4.219409041979816, 1.635384334018454, 0.0004123340477235615, 0.0005682500195689499, 0.0006715000490657985, 19.586400750034954, 1.2528282080311328, 0.0006351660122163594, 12.8884532499942, 0.0004874579608440399, 0.0005304999649524689, 0.0005592080415226519, 0.0007574579794891179, 29.044832916988526, 3.2588125829934143, 9.154851333005354, 9.072911709023174, 1.5309927499620244, 11.337088749976829, 5.392067000037059, 5.780534167017322, 7.96998833300313, 2.1009857089957222, 18.056348124984652, 20.63947483303491, 27.36113466700772, 0.855753583018668, 1.644101458019577, 9.14212045801105, 8.650215916044544, 1.9960214169695973, 2.7838699169806205, 2.219163708970882, 4.278241165971849, 2.360262500005774, 0.0028087079990655184, 0.0004896249738521874, 0.00047741702292114496, 11.167613457946572, 0.0005416250205598772, 0.0009929579682648182, 0.0012065419577993453, 0.0008068750030361116, 38.93541074998211, 36.23031841701595, 22.973387542006094, 13.528445874981117, 7.2314970419975, 8.404143833962735, 9.278918125026394, 3.0173799589974806, 5.7619320409721695, 8.788834624981973, 11.04595158295706, 2.81408158299746, 2.9676762919989415, 4.778620125027373, 3.4823134160251357, 6.966780665970873, 2.933061917021405, 20.10738504200708, 4.216469125007279, 3.605311207997147, 17.20022037497256, 0.0004947079578414559, 0.0010722920414991677, 0.0009507089853286743, 0.0008872920298017561, 0.0005979170091450214, 26.862547542026732, 5.1245054579922, 0.0005422499962151051, 0.000488624966237694, 0.0006660840008407831, 28.104262582957745, 0.0007549170404672623, 0.0005323329824022949, 0.0024539160076528788, 28.3310362919583, 0.0005212080432102084, 0.0009331670007668436, 0.0006249579600989819, 0.0006054580444470048, 21.38603879098082, 0.0005622500320896506, 0.00045941700227558613, 0.0005645840428769588, 0.0005348749691620469, 31.099848707963247, 6.222391582967248, 5.255352500011213, 2.8189513749675825, 4.046505459002219, 8.725175208994187, 0.6391241250094026, 37.78084083402064, 6.110571916971821, 8.697251582983881, 1.8951683749910444, 24.698698625026736, 0.5186189590021968, 2.1403214579913765, 0.6381226670346223, 0.5110912499949336, 5.6169249169761315, 13.4921546249534, 5.407906916982029, 0.00048399996012449265, 0.0004723750171251595, 6.485940041020513, 0.0007063330267556012, 0.00046808301704004407, 0.00044841697672381997, 28.578221292002127, 31.968854500039015, 2.116154916002415, 4.029850833001547, 1.5549328330089338, 16.015393624955323, 6.986877957999241, 6.880647957965266, 7.201385999971535, 0.6505441660410725, 0.5603504999889992, 35.70971779100364, 16.747676958038937, 0.005506416957359761, 0.0004990000161342323, 0.0015395840164273977, 0.00040508300298824906, 0.0004452079883776605, 31.317510207998566, 2.2092732079909183, 17.122305041004438, 2.9816247079870664, 15.23710933298571, 17.664839832985308, 2.14346024999395, 2.949862041976303, 8.998155666980892, 27.847198833012953, 20.173057916981634, 0.0043974160216748714, 0.00046387501060962677, 4.457457208016422, 0.0004407090018503368, 0.0005035409703850746, 14.255392291001044, 25.402662833977956, 19.898823708994314, 1.6490601660334505, 2.4280822909786366, 10.027244374970905, 4.196663874958176, 3.2083088750368915, 3.6231429579784162, 17.982637500041164, 0.0005286670057103038, 0.00043966597877442837, 5.853482917009387, 0.000419165997300297, 0.0007402919582091272, 0.001319041009992361, 0.0005160410073585808, 0.00038870901335030794, 35.81121458299458, 7.378579291980714, 3.826453124987893, 2.0018612499698065, 8.836956666957121, 3.241172624984756, 8.209313666040543, 9.437882083002478, 30.86085091601126, 29.314394084038213, 0.004629708011634648, 0.0006357090314850211, 0.0005131670041009784, 12.453194042027462, 0.0005460830288939178, 3.545834541961085, 0.0011506250011734664, 0.0005712910206057131, 0.00047200004337355494, 0.0018462920561432838, 0.0006270409794524312, 0.0006592910503968596, 54.88089004199719, 0.0004633750068023801, 68.66114162496524, 25.966969583998434, 15.836576791945845, 7.625584624998737, 27.32039662497118, 4.758898000000045, 0.00036587496288120747, 0.0003880829899571836, 0.0011530409683473408, 14.180680457968265, 0.0004887910326942801, 0.0007516249897889793, 0.0005398329813033342, 22.61098762502661, 4.789505791035481, 0.0005734169972129166, 1.7092334590270184, 2.7454870840301737, 2.9850291250040755, 0.0006479160510934889, 7.227077374991495, 2.857679500011727, 0.000577332975808531, 2.9771397080039605, 0.0008407920249737799, 19.625404499995057, 0.0005311669665388763, 4.352172290964518, 0.0005257499869912863, 0.0022440419998019934, 4.510341499990318, 37.60670083400328, 6.22314825002104, 3.991856541018933, 4.576666500011925, 7.4486481249914505, 19.816640416975133, 58.73010779201286, 0.0004095410113222897, 0.0007924159872345626, 3.9249099160078913, 0.0006912499666213989, 0.0005330420099198818, 0.000463999982457608, 0.00043370795901864767, 0.0005926670273765922, 0.00047912501031532884, 0.00047866697423160076, 0.0004754580440931022, 0.0005182089516893029, 103.6822544580209, 0.0061014589737169445, 0.0005492910277098417, 0.00044595799408853054, 0.0004314169636927545, 0.0013925419771112502, 0.0020786660024896264, 0.0005913749919272959, 0.004340542014688253, 0.0010477079777047038, 0.0004952499875798821, 0.00039533403469249606, 95.46603191597387, 20.296233333006967, 6.863644832978025, 3.5159105420461856, 7.523647791997064, 0.9644966669729911, 4.771513625048101, 6.026596750016324, 13.077944249962457, 32.055543416994624, 70.50125704199309, 0.00041733396938070655, 0.0005228329682722688, 0.0008345420355908573, 0.00044174998765811324, 0.00047583295963704586, 0.00048145902110263705, 35.22433833300602, 0.0006359170074574649, 15.899480124993715, 0.0005166660412214696, 0.00045383296674117446, 15.697906583023723, 0.00181124999653548, 6.673625291034114, 2.795265458000358, 3.805648207955528, 0.00040908303344622254, 17.208865499997046, 0.0005904160207137465, 0.00043224997352808714, 0.0012104170164093375, 10.363477334030904, 0.0004935420001856983, 6.124135916994419, 0.00048041704576462507, 8.686072833021171, 3.4815888330340385, 1.7339488749857992, 0.00044341699685901403, 0.0004965419648215175, 14.365592083020601, 22.76323754101759, 5.4493097080267034, 7.135900249995757, 3.1951712499721907, 2.9194875420071185, 13.321289249986876, 15.315016000007745, 3.2835236659739166, 0.005128999997396022, 0.0011810840223915875, 0.0004819579771719873, 10.021212541032583, 0.0013102920493111014, 5.677841083961539, 0.0005431250319816172, 13.099682292027865, 0.0005294999573379755, 0.0005569580243900418, 0.0012498340220190585, 0.0005061670090071857, 0.0004744160105474293, 0.0004384999629110098, 126.7699665420223, 18.76907650002977, 16.641535083996132, 20.924676834023558, 2.306389958015643, 12.900677124969661, 4.946960291999858, 2.9911768750171177, 2.727657875046134, 0.0003774579963646829, 0.0005049159517511725, 0.000503457966260612, 0.0004977500066161156, 17.618694416014478, 3.80871929199202, 0.0004532919847406447, 0.000499500019941479, 0.0004009170224890113, 0.0012036249972879887, 38.30252050003037, 1.5332861250499263, 39.773039041960146, 19.06602854200173, 5.826935500022955, 6.375629541988019, 5.8733627909678034, 2.584506707964465, 9.099081000022124, 7.679718750005122, 7.114859958004672, 5.761444083007518, 10.83660354197491, 3.251199916994665, 8.807808040990494, 6.728363125002943, 7.171225250000134, 0.644446833000984, 15.618101000029128, 6.285771458002273, 2.391078957996797, 1.8491029999568127, 7.512261875031982, 0.5282677090144716, 2.14035766600864, 0.6202935409964994, 0.5013989160070196, 47.711947833013255, 99.45517470798222, 0.6262699579820037, 0.5194382909685373, 53.72929149999982, 154.68589095800417, 0.613554582989309, 0.5253285000217147, 79.4122109169839, 152.23326154099777, 0.6127385419677012, 0.5198121250141412, 72.41880170803051, 130.66487816697918, 0.619881417020224, 0.5250960830016993, 59.466428707994055, 31.770400790963322, 2.118228667008225, 0.6203706249943934, 0.5254578749882057, 25.27924637502292, 1.4679837500007125, 7.8913658340024995, 3.1380449590069475, 2.7398692090064287, 0.9009436670021387, 0.6166266660147812, 1.1306593750196043, 3.323343791998923, 26.46871120799915, 29.32433275002404, 32.679275292000966, 35.657285875000525, 39.12593579199165, 47.886795500002336, 55.07687204101239, 57.533882207993884, 35.14546279099886, 34.30417204200057, 34.36611533301766, 35.26876120798988, 37.47354970802553, 35.22653887499473, 33.684345874993596, 33.44173958298052, 30.871346542000538, 30.18497166701127, 28.01901291697868, 25.472811084007844, 21.522891082975548, 19.874190709000686, 20.39698987500742, 20.511145083990414, 20.615497666003648, 26.86606716600363, 28.07508012498147, 28.410513625014573, 15.258084624976618, 27.46823158400366, 35.33001658300054, 36.52547816699371, 26.13610108301509, 39.246114082983695, 39.262394040997606, 42.850020958983805, 29.480835250025848, 22.65461349999532, 32.437678584014066, 31.13991279201582, 44.53064895799616, 31.49117500000284, 2.2805321249979897, 1.9914668749988778, 5.5972684169973945, 0.6816284169981373, 0.5756167079998704, 3.879521625000052, 688.0308326250015, 16.587674709000567, 0.24453858400011086, 4.4995810420005, 10.183036415997776, 6.385003499999584, 64.30706145799923, 205.90765183300027, 45.018319124999834, 23.895509125002718, 2.513833708002494, 1.4431003749996307, 47.55091995800103, 0.37935462499808636, 0.7195211670004937, 12.150430083001993, 132.07835587499721, 2.354726125002344, 224.72901716699926, 0.5297700830014946, 5.209583542000473, 0.3879922500018438, 0.7978809580017696, 127.29050516699863, 142.49285533299917, 3.47868570799983, 0.3419436250005674, 147.22358708399406, 33.45607512499555, 5.597619958003634, 9.121428042002663, 12.34578629200405, 16.325984750001226, 19.451443291000032, 26.532879916005186, 30.96810441600246, 204.57216295899707, 413.9357877920047, 416.02370416699705, 490.9573772500007, 0.0008551669961889274, 0.0008240419992944226, 30.003410333003558, 30.003720250002516, 385.63966549999896, 148.0892598749997, 352.4736823330022, 224.57429679099732, 173.4993717499965, 8.075769167000544, 117.88179883400153, 23.00604704199941, 4.051265834001242, 4.607815916999243, 18.04658337499859, 16.163347166002495, 4.729255750004086, 4.622952416000771, 6.34227720900526, 7.482247750005627, 20.556020374999207, 36.9099725000051, 34.807412709000346, 14.12886754200008, 20.349811625004804, 13.080332291996456, 37.64951891700184, 12.275790458996198, 8.838836082999478, 24.095645332999993, 0.4392440829979023, 0.7147822080005426, 3.1924985840014415, 7.760365167006967, 2.3027439169964055, 1.4534607079986017, 4.28042275000189, 276.78472491700086, 3.7209552920103306, 143.9126130000077, 27.614803040996776, 17.87672637499054, 16.308930457991664, 43.281057458996656, 21.072395999988657, 31.122533542002202, 35.642439999995986, 0.14054883299104404, 0.09262054199643899, 12.453510999999708, 0.07712145800178405, 173.85543949999555, 0.08004158400581218, 0.08145541699195746, 0.08531616699474398, 188.8718577920081, 0.08097341700340621, 0.11564995899971109, 113.8394567919895, 327.2719599999982, 66.54436062500463, 27.39823012499255, 20.9904361670051, 17.524090999999316, 4.654727000001003, 63.60844424999959, 72.80872050000471, 26.105359374996624, 99.89312387499376, 19.55547191700316, 21.290506749995984, 62.62483487499412, 50.4922620409925, 42.87259912501031, 79.72003150000819, 62.725231749995146, 44.78470379200007, 47.91600616699725, 63.58995862498705, 53.213405084010446, 9.076950209011557, 8.438565332995495, 36.0288172080036, 5.688751041001524, 28.1344044580037, 62.06232812500093, 10.379855875013163, 40.86374674999388, 16.477006000000983, 6.918982875009533, 21.12810908399115, 7.912863040997763, 46.8737847910088, 10.202262499995413, 43.01231987499341, 40.20604308300244, 161.07317100001092, 0.0013319589925231412, 0.0004337919963290915, 0.00042008400487247854, 0.0010298749984940514, 0.0005564999883063138, 35.728938624990406, 0.00040308300231117755, 0.0005362080119084567, 0.00048333399172406644, 0.0005134999955771491, 0.0005455829959828407, 0.0006564159994013608, 67.87080779200187, 0.0005224170017754659, 0.0004875410086242482, 0.00054187499335967, 0.0006319999956758693, 0.0004990419984096661, 0.0010885000083362684, 0.0007507909904234111, 0.0005209170049056411, 0.0006469580112025142, 0.000679917007801123, 0.000495540996780619, 0.000513833001605235, 0.0006483750039478764, 0.0006310420139925554, 0.0012213329900987446, 0.0005998749984428287, 147.98739966700668, 69.65196141701017, 54.90179479200742, 17.57902937498875, 11.781882958006463, 10.73692654100887, 16.48985233300482, 33.62536104199535, 7.223896625000634, 14.581676792004146, 29.97333133399661, 43.19392112499918, 168.90509079200274, 79.09428041698993, 29.703014124999754, 37.236038917006226, 40.02128304100188, 9.977615250012605, 25.33566900000733, 14.23446441598935, 28.148470333006117, 372.39249504200416, 0.39623404102167115, 0.718334083998343, 5.322780916001648, 0.38407133298460394, 0.7080116250144783, 3.1712914159870706, 18.130617292015813, 27.400108542002272, 86.44942616700428, 100.34027858398622, 518.0113722080132, 4.840286624996224, 22.025276374974055, 343.76552449999144, 0.01897254100185819, 0.022121166985016316, 0.0005647919897455722, 519.9261637089949, 520.0229226670053, 0.4438549999999992, 0.7009347909999946, 4.127809457999987, 178.864234416, 413.19213399999995, 392.61717020899994, 0.00042108299999199517, 0.00040591700008008047, 0.0004141669999171427, 0.0003774580000026617, 0.0003715420000389713, 0.00043133300005138153, 0.0004199579998385161, 0.00042729200004032464, 0.00039233400002558483, 0.00048487499998373096, 1177.682651042, 796.4497174159999, 1.5837897500000508, 6.339073374999998, 5.864966749999894, 0.38814908400036074, 0.7410857499999111, 3.185889249999491, 201.86549183399984, 156.49674895799944, 0.0006008749996908591, 0.016720749999876716, 0.00034787500044330955, 22.646984999999404, 40.900436291000005, 0.0002934580006694887, 2.3221674590004113, 452.9833467079998, 443.69148020899956, 1.661448124999879, 2.0498109580003074, 82.36699299999964, 82.39866475000053, 2.8342158750001545, 3.0507026250006675, 59.397310583000035, 0.03574395800023922, 0.04032816700055264, 0.0019337499998073326, 0.0019962500000474392, 79.2419626660012, 943.2264671249995, 38.14149704100055, 0.013068959000520408, 0.0006274580009630881, 0.0004949999984091846, 0.00038366700027836487, 0.0004817500011995435, 34.47249804200146, 0.00045508400035032537, 0.002786167000522255, 0.0005449589989439119, 0.0006150419994810363, 0.00044783400153391995, 0.0004978340002708137, 101.42850324999927, 0.0003009169995493721, 0.00048629199955030344, 0.00047095799891394563, 0.0004048749997309642, 0.00042137499985983595, 0.00045708300058322493, 0.0004440829998202389, 0.00046808300066913944, 0.0007180840002547484, 0.00047091600026760716, 0.0004155410006205784, 271.6994179579997, 540.4618350410019, 38.180066792003345, 0.00036137500137556344, 0.0004387090011732653, 0.0004085000036866404, 0.0006529170059366152, 0.0006585840019397438, 0.0004636250014300458, 0.0004962499951943755, 0.0005310420019668527, 0.0004374999989522621, 0.0005616249982267618, 0.00046350000047823414, 188.94731370799855, 629.6092627079925, 224.48936954200326, 82.64051487500547, 7.946365374999004, 103.64261641599296, 5.59181029201136, 18.558377292007208, 10.335215375002008, 2.9360100000048988, 4.108068792003905, 22.406755999996676, 4.863204000008409, 19.46799958399788, 4.278381374999299, 3.72431720799068, 14.749200499994913, 3.2618239169969456, 17.493828917009523, 24.93893362500239, 39.95235950000642, 2.9735628749913303, 6.697892583004432, 9.278325042003416, 5.122046666001552, 3.9438244170014514, 10.078183541001636, 13.14264337500208, 20.87022724999406, 78.69942737498786, 50.932785208002315, 18.223501749991556, 77.60487650000141, 8.008916541992221, 12.291502208012389, 59.16079045800143, 100.55984745800379, 13.073331584004336, 21.80147804200533, 10.570378082993557, 35.95100570800423, 39.087231957993936, 4.490156916988781, 18.397923040989554, 15.49998029100243, 4.729621833990677, 20.638523458997952, 12.070898040998145, 39.267311916992185, 6.219803583007888, 3.746495250001317, 5.358396374998847, 2.3751441659987904, 22.120913582999492, 14.429450000010547, 38.317140375002054, 57.13294454199786, 83.7133871249971, 8.538798041990958, 26.572212041006424, 5.0098603749938775, 47.54486925000674, 14.185027917003026, 4.493192916997941, 4.451773124994361, 137.09182537499873, 0.09920362499542534, 101.92046104199835, 6.950443749999977, 85.84332887499477, 41.4202353330038, 714.7758052499994, 20.08251600000949, 168.37588254199363, 35.11949350000941, 812.5422323330131, 764.7997087909898, 812.5754755829985, 812.5283520840021, 1.4474627090094145, 36.615297917000134, 1034.0194703330053, 1034.0950379999995, 1033.8632182500005, 1033.9026732919883, 0.007229750000988133, 0.0007437499880325049, 0.0011081660049967468, 1065.8924635000003, 980.4156928750017, 1067.2211559580028, 1066.049716124995, 1067.3703968329937, 25.547094791996642, 521.0217411250051, 520.3105235000112, 519.2436978330079, 521.2638255420025, 0.003751958007342182, 201.81010595799307, 25.764402958011487, 1008.6074950829934, 1009.1137623749964, 1008.891140666994, 1010.897446959003, 0.007737833002465777, 0.009609958011424169, 0.002033500000834465, 0.0023913339973660186, 45.28420295800606, 647.4966390000045, 644.4387327919976, 647.3944646249874, 645.1852149589977, 0.0031103750079637393, 0.0003213339950889349, 36.634949999992386, 598.6694232919981, 599.5555082919891, 600.6314455419924, 597.3587126659986, 0.004192499996861443, 281.5314251249947, 1021.8347830420098, 1022.849582416995, 1022.9609124999988, 1021.8843727500062, 0.0014099170075496659, 0.0029602909926325083, 0.002851500001270324, 0.004023165995022282, 8.180836083003669, 863.2969082909985, 864.639298375012, 864.1045799590065, 864.7397410000121, 0.003941499991924502, 0.0003880840085912496, 553.9008977920021, 555.3713418749976, 554.8107950419944, 565.0698700420035, 556.058347750004, 18.330089041002793, 630.6660807909939, 632.7613007910113, 633.3546519999945, 631.1588650420017, 0.00553599999693688, 0.0106484160060063, 14.538396666001063, 22.455267959012417, 1541.2146808329999, 0.00423766698804684, 0.005228041991358623, 0.005671582999639213, 0.000670000008540228, 20.226411499999813, 0.004516999993938953, 0.005108083001687191, 0.005837542004883289, 0.006462624995037913, 0.007061166004859842, 182.86763787500968, 0.01920658300514333, 0.010468791995663196, 0.0008110839989967644, 52.15860816701024, 915.2100157499954, 62.9275342500041, 0.029045125003904104, 0.0011306250089546666, 0.00465000000258442, 1857.7889894580003, 55.282277167003485, 0.27646524998999666, 68.8684182500001, 0.001636041997699067, 0.003183499997248873, 0.003729707997990772, 0.007468208001228049, 1054.1624439169973, 0.060782417000154965, 1091.4568132909917, 1081.5653606670094, 1091.5435463339963, 1091.4484315839945, 865.1033892499981, 2000.4834769169975, 2000.904184250001, 2000.8761907080043, 2000.7204234579985, 1994.611997999993, 0.0020381670037750155, 0.003246334003051743, 0.0052062079921597615, 0.0017707920051179826, 16.001331790990662, 1854.6107285839971, 1859.7440660410066, 1859.7481172499974, 1852.0100109579944, 1860.3479233749968, 0.006403624996892177, 0.000774375002947636, 0.0010108330025104806, 0.001297750000958331, 832.2179243750143, 1096.463983374997, 24.748381541998242, 1096.742110459003, 1.6906497919990215, 0.2190089159994386, 28.805754624991096, 1736.5682893749909, 1743.067988499999, 1742.7394182499993, 1734.0625676250056, 0.0014861670060781762, 0.0024796249927021563, 0.0028970830026082695, 0.0032334999996237457, 31.45340450000367, 2014.257304874991, 2006.1415844589937, 0.004273708997061476, 0.0047005840024212375, 0.004863916998147033, 0.0003184169909218326, 888.5015502089955, 77.0201351249998, 0.005109584002639167, 0.016286833997583017, 0.01666875000228174, 0.01719349999621045, 0.020971582998754457, 0.003101542009972036, 0.004059915998368524, 425.2631674580043, 416.0539690420119, 0.4050885839969851, 1.1625596250087256, 838.1072888330091, 59.96235833299579, 0.023676790995523334, 0.024796165991574526, 0.004918417020235211, 0.0049193750019185245, 0.008438791992375627, 990.6844752079924, 337.3230876669986, 337.49723733298015, 1326.495720750012, 6.029392832977464, 74.48366554200766, 0.0009099169983528554, 0.003159290994517505, 0.13672704200143926, 0.05246595898643136, 1377.2008994159987, 1381.7190639160108, 1379.2599561249954, 1378.2447009160242, 1381.7755846660002, 1379.1039145000104, 14.279779999982566, 202.00177912501385, 79.87309612499666, 2.005078666988993, 336.4240280830127, 50.74912566697458, 337.20245862498996, 335.60260033400846, 9.223415249987738, 0.9349429169960786, 0.0006657499761786312, 0.011413083004299551, 776.5620052909944, 60.40213733300334, 0.0008945000008679926, 0.0024104579933919013, 0.0015917500131763518, 0.001516541000455618, 0.0011249170056544244, 0.0012827080208808184, 39.062676750007086, 0.0017780840280465782, 0.0010191659966949373, 0.0009937090217135847, 0.0007141669921111315, 0.0008876250067260116, 46.53641904197866, 0.0061662920052185655, 0.0012844589946325868, 0.0019487910030875355, 0.0023550410114694387, 0.0016717499820515513, 0.0010398339945822954, 0.0017179590067826211, 0.0015042500162962824, 0.0012028329947497696, 0.0018472920055501163, 80.45095220798976, 0.0008491670014336705, 869.3403659160249, 869.5592016250012, 869.7470422080078, 873.9625201660092, 1.5464023329841439, 0.004864833987085149, 0.018154124991269782, 0.0006807080062571913, 509.02329379101866, 1134.0360445000115, 1.6362072089978028, 1.100744666007813, 9.125453250017017, 738.15215179199, 0.000788334000390023, 31.634811249998165, 54.894241917005274, 77.10863970799255, 7.890452332998393, 20.257923375000246, 30.686298249987885, 10.22025549999671, 5.180495582986623, 58.036618417012505, 5.951387207984226, 26.24275708402274, 180.13950233298237, 0.0004199999966658652, 0.000437583978055045, 0.0005327079852577299, 0.0004936249752063304, 0.0006386660097632557, 0.0007131660240702331, 0.0005487909947987646, 0.0004932919982820749, 56.93269412498921, 0.0007152920006774366, 0.000590375013416633, 18.443165250006132, 0.0004649579932447523, 225.3004508340091, 0.0004080829967278987, 0.00040795901441015303, 0.0005017500079702586, 0.0006757910014130175, 0.00048049999168142676, 0.0007068330014590174, 0.0006615420279558748, 0.0005020000098738819, 0.0005614999972749501, 0.0005715419829357415, 0.0006661249790340662, 130.50078008300625, 33.48236566601554, 18.16586216597352, 261.2280224169954, 206.22214941700804, 5.025432499998715, 16.579488040995784, 23.172739166009706, 12.766830208012834, 9.716256042011082, 13.958024292020127, 99.73967529201764, 47.4289651660074, 9.658618584013311, 55.787561875011306, 8.366839083028026, 3.4062268330017105, 74.60448408400407, 0.0006075410055927932, 0.0004835419822484255, 0.0008121669816318899, 0.0008277909946627915, 0.000524458009749651, 34.21598870799062, 0.07431970900506712, 0.000910333008505404, 0.0005590420041698962, 19.193600958009483, 0.0005225420172791928, 0.0005083750002086163, 0.0006561669870279729, 0.0004311669908929616, 0.0005007500003557652, 125.75984016701113, 36.48370333301136, 10.027523999975529, 5.622772332979366, 5.656546750018606, 5.627377499971772, 10.60515870800009, 6.653085291007301, 6.189265958004398, 31.108899166982155, 56.48989437500131, 26.18660675000865, 30.090087666991167, 7.026408291014377, 7.3361151659919415, 6.41414975002408, 7.106222125003114, 80.04124849999789, 7.841884791996563, 65.95985245899647, 37.517749124992406, 6.4383615409897175, 5.185090457991464, 6.292186083010165, 6.659290208976017, 6.554753542004619, 8.439623999991454, 5.859185457986314, 39.51452850000351, 7.385121583007276, 11.628393999999389, 14.140335999982199, 3.857752416981384, 5.044243082986213, 22.731829832977382, 2.350573000003351, 9.541951791994506, 57.23247179199825, 0.00043858299613930285, 0.00042337499326094985, 0.00046416601981036365, 0.0004227910249028355, 0.0005412919854279608, 0.00045504202716983855, 0.0005164169997442514, 0.0005737500032410026, 0.00045908300671726465, 0.0004806250217370689, 0.0004365839995443821, 351.0684042919893, 351.1043758330052, 351.0524743749993, 351.0844456659979, 202.3391842500132, 351.11330079101026, 351.06129483299446, 351.06478720900486, 351.06300366698997, 181.33551262499532, 119.14998325001216, 132.07293566700537, 180.8230310829822, 0.47110620798775926, 34.7530924169987, 181.03262058398104, 181.09492324999883, 143.19983525000862, 10.966431875014678, 13.285370083001908, 8.413240708992817, 45.99638866598252, 9.210969458014006, 49.30950675002532, 47.869321709004, 49.664171000011265, 48.99368141699233, 0.0007282910228241235, 181.0960006660025, 0.0005077499954495579, 0.00039708398981019855, 0.0005458749947138131, 0.0006572499987669289, 0.0007712920196354389, 0.0006839580019004643, 0.0007425840012729168, 0.0006371249910444021, 0.0005904580175410956, 0.0005683749914169312, 0.0005432909820228815, 0.0008791250002104789, 0.0005779170023743063, 0.00045229101669974625, 0.0005777500045951456, 0.0004993749898858368, 0.0006489999941550195, 0.0005755419842898846, 0.0010807079961523414, 225.6665154590155, 192.28208479101886, 23.238401749986224, 199.66802941600326, 118.56619908401626, 90.2463812920032, 107.88683558302, 40.066256707999855, 6.682371500006411, 11.5027386250149, 7.995015124994097, 87.50371270801406, 96.34457745900727, 64.52521708302083, 142.13511054200353, 0.00042050000047311187, 0.0004228329926263541, 0.0006749579915776849, 0.000461499992525205, 0.0014892920153215528, 30.733082624996314, 0.000451375002739951, 0.0006133749848231673, 0.00046833400847390294, 0.0004153330228291452, 0.000823083973955363, 0.000585290981689468, 0.000835749990073964, 0.0006368329923134297, 0.0007747079944238067, 0.000624707987299189, 0.0009097500005736947, 0.0007526249974034727, 0.0007984999974723905, 0.0006560000183526427, 0.000635291013168171, 0.0007002080092206597, 0.0006295829953160137, 0.0006677500205114484, 0.0007941249932628125, 0.0007806250068824738, 0.0006870829965919256, 0.0007413750281557441, 0.0007924580131657422, 0.000731540989363566, 0.0007119999791029841, 0.0006958750018384308, 0.000650041998596862, 0.0006961250037420541, 84.13073279199307, 159.75422537501436, 159.75199366599554, 11.900256667024223, 78.80892670800677, 7.139216166979168, 0.000662000005831942, 0.024660458992002532, 6.500267124996753, 109.68178341700695, 8.341461665986571, 13.118534167006146, 116.41678325002431, 192.97611916600727, 41.12561445799656, 104.24079779200838, 13.486033958004555, 34.767575915990165, 1.4923768749868032, 0.7319638750050217, 249.60322929100948, 155.94179666700074, 34.62294329100405, 52.61194208302186, 111.94054899999173, 4.344331750005949, 21.012930124998093, 23.103530624997802, 66.1158757499943, 0.0003556660085450858, 0.0005950000195298344, 0.0005562910228036344, 7.3123005839879625, 6.348366749996785, 0.0012333749909885228, 0.001215124997543171, 0.0014215830015018582, 0.0016649159952066839, 0.001561833021696657, 0.0016001249896362424, 0.0015875409881118685, 0.0014250420208554715, 0.0014536659873556346, 0.0016752079827710986, 0.001679792010691017, 256.1344991659862, 3.173202832986135, 1.0362595000187866, 147.95088545800536, 37.60499408398755, 0.7126774589996785, 3.1687406659766566, 1.0470362080086488, 0.7330262920004316, 280.3570276249957, 100.44738487500581, 256.79259404100594, 14.339647374989, 27.043710500001907, 4.437671166990185, 7.013915874995291, 3.380250792019069, 5.520926208002493, 5.5816402079944964, 4.531486125022639, 7.634878209006274, 15.182064207998337, 16.950990915996954, 99.79652320800233, 3.3322745409968775, 199.75062333399546, 0.0003955000138375908, 0.0005687499942723662, 5.4772889579762705, 0.00039891700726002455, 0.0015990409883670509, 0.002092458016704768, 19.71864479201031, 0.00043216600897721946, 0.0007345830090343952, 0.0008305420051328838, 0.0004932500014547259, 0.0008887920121196657, 0.0006570840196218342, 396.79058337499737, 104.40592608301085, 87.40924387500854, 78.43165608300478, 32.82420854200609, 65.88897070899839, 17.400466333987424, 3.184751916996902, 1.0216448749997653, 56.168066457961686, 27.613313790992834, 48.40558279200923, 38.5263274590252, 0.0007184999994933605, 0.0007905000238679349, 4.291488417016808, 0.0005673750420100987, 0.0006239159847609699, 0.0006879579741507769, 0.0008674159762449563, 0.00045708403922617435, 43.0710334579926, 0.0007367089856415987, 0.0005542080034501851, 0.0004971249727532268, 0.0007193339988589287, 47.178458750015125, 0.00035508302971720695, 0.0008637499995529652, 0.0008411669987253845, 0.0007944999961182475, 0.00044533301843330264, 0.000496207969263196, 0.0005237910081632435, 0.0005554999806918204, 0.0005711250123567879, 0.0007187919691205025, 0.0007277909899130464, 124.41078141704202, 88.02847874996951, 41.51232462498592, 9.0677980419714, 10.641379207954742, 5.043091707979329, 50.90354045899585, 16.649767875031102, 32.83622908301186, 0.7241255000117235, 7.257619709009305, 4.637478250020649, 15.441049292043317, 3.1894835000275634, 68.41006062499946, 7.120565124962013, 21.859469958988484, 50.801947041007224, 56.58923591603525, 0.0003535000141710043, 0.000541832996532321, 0.0007674999651499093, 0.000570415984839201, 0.0005457910010591149, 0.0006223330274224281, 0.0005257910233922303, 48.62565837497823, 0.0005910829640924931, 0.000727917009498924, 0.00044495798647403717, 0.0008557909750379622, 68.72530870797345, 0.0003856249968521297, 0.00043770798947662115, 0.0005254159914329648, 0.0006432909867726266, 0.0006892079836688936, 0.0005427080322988331, 0.0005579590215347707, 0.0005177499842830002, 0.000666750012896955, 0.0005994999664835632, 0.0007163750124163926, 190.27214754198212, 84.6679600829957, 73.49440833402332, 25.59396458399715, 54.25027058302658, 27.09001012495719, 55.63702074997127, 57.166464250010904, 12.970787749974988, 277.7329050420085, 43.94170500000473, 46.50351862498792, 9.0501106249867, 4.960355333983898, 35.84610183298355, 69.10804716701386, 10.477085582970176, 66.32670070900349, 8.938101499981713, 14.392758166010026, 23.654470541048795, 0.0003826250322163105, 0.0006698750075884163, 0.0004379999591037631, 0.00043987500248476863, 0.0008012919570319355, 0.0007154169725254178, 0.0007973749889060855, 0.0007447089883498847, 61.10000133299036, 0.0011196659761480987, 0.0005815830081701279, 0.00044354196870699525, 42.56834383303067, 0.00035933300387114286, 0.0006514160195365548, 0.0007915410096757114, 0.0010416669538244605, 0.0007408749661408365, 0.0008542500436306, 0.0006900000153109431, 0.0007085409597493708, 0.0005965419695712626, 74.44778337498428, 0.0006722909747622907, 0.0005307919927872717, 0.0006792910280637443, 0.0006003750022500753, 0.000830375007353723, 285.7520278749871, 7.98981450003339, 65.35705074999714, 70.41710349998903, 3.300831833970733, 6.534375666989945, 3.1185597910080105, 7.61431466700742, 26.90837558399653, 7.693110707972664, 17.194010792009067, 1.0195484170108102, 7.875924874970224, 94.96478479198413, 133.44321270799264, 201.33658495900454, 156.3805843750015, 108.26359262503684, 0.7234819169971161, 3.1817575829918496, 1.0063734170398675, 6.973180582979694, 0.7289146659895778, 3.2209973750286736, 76.18865941598779, 164.80871887499234, 1.0187354580266401, 93.19985074998112, 170.6659017910133, 1.0119433749932796, 174.1376333750086, 285.0593795410241, 1.0197891250136308, 139.34220112499315, 215.47721108299447, 1.0154900830239058, 103.50178229104495, 200.87617854203563, 1.0000696670031175, 101.05163154104957, 211.3466636670055, 312.5204850829905, 429.4522473750403, 406.3240337499883, 366.19002079201164, 355.2090010410175, 309.6462318749982, 341.0426360000274, 355.25604979204945, 371.89405729202554, 385.7778257090249, 345.44598637503805, 329.43803970800946, 317.1613531659823, 306.202499624982, 306.7155984999845, 306.13265979097923, 291.7207647499745, 307.8039770000032, 307.2913370419992, 326.1711444170214, 339.89745204197243, 350.4025499160052, 396.9761932089459, 399.6476477920078, 396.7849617499742, 316.42189904197585, 271.30435512500117, 265.9649119169917, 240.24283037497662, 310.65485179098323, 326.8285283340374, 314.9724117500009, 338.24200108397054, 377.54237545799697, 367.28324100002646, 384.19799300003797, 374.1258613750106, 355.150896792009, 401.01303020800697, 403.2472323750262, 433.56658775004325, 393.68509212497156, 356.4363483330235, 347.9601423329441, 329.48417612502817, 353.29439037502743, 346.8912899999996, 388.2619786669966, 417.7060979999951, 411.416002959013, 447.5640062500024, 419.9153015000047, 383.36160829203436, 373.7854717919836, 358.4168424170348, 355.04421166703105, 718.8508547089878, 744.4522833750234, 738.1198548750253, 796.8818774579559, 451.6615530839772, 459.2346654590219, 471.8534867920098, 442.00375587499, 409.2670887919958, 386.52470795903355, 386.9582859579823, 364.49867558298865, 376.9906774579431, 413.932816000015, 398.7870858749957, 380.1859971249942, 373.77579991699895, 344.1131211669999, 359.975894541014, 384.1470266249962, 399.8494410410058, 395.3898286250187, 443.89891045796685, 459.99053708300926, 458.0811497500399, 515.9762028750265, 463.75065958400955, 453.073838833021, 499.7322954580304, 530.0456680830102, 637.2607075840351, 653.4004624160007, 660.0900982079911, 642.3379050000221, 570.4010358750238, 591.554947125027, 647.4297212919919, 585.1159808329539, 542.8880270000082, 491.06418095796835, 367.1831419580267, 406.4688252499909, 410.5301437089802, 429.88302399998065, 458.1152376670507, 464.13581025000894, 527.2914059579489, 565.9486245830194, 604.0235656669829, 589.1403621250065, 541.7058239170001, 517.965388499957, 512.2982160000247, 531.5694151669741, 542.6945705830003, 546.5913243749528, 522.8483836660162, 498.32910675002495, 488.59748904197477, 495.9538215000066, 582.6883497079834, 561.0650179999648, 623.4476887920173, 669.660481082974, 578.6552841250086, 581.5237877499894, 514.7614331660443, 445.27845691604307, 457.3291769999778, 465.94619954098016, 478.7501497910125, 491.31124516698765, 543.2056219999795, 529.1923573749955, 497.1542920829961, 559.3657403330435, 535.1798064159811, 614.3008268340491, 665.5857119580032, 617.1583391249878, 598.9097156249918, 544.645618917013, 540.1335898750112, 497.5105961660156, 571.5132079159957, 547.8418805000256, 533.4626446249895, 568.8503204580047, 504.1240630419925, 632.2024564589956, 654.4141336249886, 698.9437535000034, 646.5582700420055, 504.8840706250048, 434.1384252080461, 376.11201416602125, 500.3895047500264, 527.5552887499798, 580.1355864589568, 639.9424325840082, 544.7164290419896, 571.5180995839764, 529.4687466250034, 455.36462691699853, 458.23537445801776, 441.50663729099324, 523.2432225410012, 508.7605357079883, 584.8484113750164, 580.9523270410136, 555.4959672500263, 645.1705889999866, 559.4815167079796, 0.737863958987873, 3.210897582990583, 273.5911117499927, 418.27949579199776, 306.1556954999687, 305.47378433396807, 304.49230345804244, 324.45251037500566, 180.475343625003, 213.0660340830218, 99.08002045901958, 220.06537154101534, 204.13192991603864, 177.0816136659705, 205.78585095802555, 241.16816337499768, 180.94377433299087, 110.33659970900044, 81.02591554098763, 161.6302122909692, 72.79167524998775, 160.4486226249719, 250.7813795839902, 145.21541966701625, 1.000403375015594, 100.7909060420352, 82.31799379200675, 87.52140037500067, 88.63420795794809, 0.7283407499780878, 3.1825297080213204, 1.0020024999976158, 109.91995100001805, 79.8327983340132, 0.7319213330047205, 3.190729000023566], 20, 40, '#34d399');
+buildHistogram('throughput-hist', [20.0, 302.76, 63.31, 2.63, 24.05, 2.23, 2.53, 2.75, 2.43, 4.81, 4.13, 62.18, 2.66, 13.47, 46.92, 27.65, 753.29, 4.75, 8.03, 11.57, 3.52, 3.63, 48.41, 621.58, 7.91, 36.5, 4.48, 8.16, 2.59, 9.91, 40.72, 7.36, 51.37, 5.55, 1.87, 36.92, 0.64, 1.71, 6.0, 8.32, 35.71, 0.43, 0.53, 0.76, 2.28, 2.22, 15.05, 0.76, 25.76, 1.86, 41.83, 6.71, 3.48, 3.84, 2.21, 9.97, 60.32, 1.6, 0.05, 0.51, 13.43, 3.27, 46.22, 23.04, 1.3, 5.58, 3.11, 2.38, 5.68, 45.8, 35.63, 5.75, 10.47, 1.17, 0.78, 1.68, 53.48, 28.95, 6.99, 2.76, 10.52, 39.16, 44.26, 22.24, 21.23, 0.62, 1.03, 4.05, 3.99, 38.99, 33.02, 5.91, 1.5, 5.41, 65.08, 0.24, 37.72, 19.04, 45.27, 40.19, 27.98, 1.19, 4.23, 60.42, 7.19, 8.16, 8.28, 4.63, 5.19, 1.0, 2.89, 62.83, 2.68, 5.43, 8.36, 5.18, 7.95, 2.06, 2.64, 0.87, 0.47, 84.04, 1.55, 55.3, 5.21, 0.86, 12.89, 130.98, 104.66, 6.7, 130.21, 5.22, 68.23, 4.57, 6.13, 2.72, 5.47, 40.97, 42.87, 43.64, 4.31, 5.19, 4.09, 9.83, 0.83, 1.18, 0.29, 6.14, 10.72], 16, 80, '#fbbf24');
+</script>
+
+</body>
+</html>

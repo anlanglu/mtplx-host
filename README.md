@@ -19,16 +19,31 @@ so only prompts and token streams cross the wire (~1.2 MB/s upload).
 Flash-Next loads ~99 GB and evicts other models — the first request triggers a
 brief 503 on the other models. That's expected.
 
-### Image generation (out of band)
+### Image generation (host-side job service)
 
-There is a sixth capability, but it is **not** a router model: the
-`mtplx-image-generation` OpenCode plugin (in `mtplx-client`) registers a local
-`generate_image` tool that runs MiniMax H3-Image via MLX
-(`h3-image-mlx`) on each user's own Apple Silicon Mac. No HTTP service; the
-model loads per call from `~/.mtplx/h3-image-mlx/`. The weights are gated
-behind the MiniMax Community License (unusable in US/EU/UK/South Korea, and
-cannot be used to improve other AI models), so users must accept the license
-themselves. The host machine does not proxy or serve this.
+There is a sixth capability, but it is **not** a router chat model:
+`mtplx-image-service.py` runs MiniMax H3-Image via MLX (`h3-image-mlx`)
+**on this host** and serves a small JSON job API from `127.0.0.1:8003`:
+
+- `POST /v1/jobs` — submit a job (returns a job id + queue position)
+- `GET /v1/jobs/<id>` — poll status (`queued` reports queue position)
+- `GET /v1/jobs/<id>/image` — finished PNG, served only to the key that
+  submitted the job (or the admin key)
+- `GET /health` — open
+
+Jobs are serialised through one FIFO queue (the CLI reloads weights per
+call), so roughly 30 s per 1024² image plus any queue wait. It is exposed
+to the tailnet with `tailscale serve --bg --set-path /image
+http://127.0.0.1:8003` and managed by the launchd agent
+`com.anlanglu.mtplx-image` (installed from `launchd/`). Remote users do
+**not** install anything for it: their `mtplx-image-generation` OpenCode
+plugin (shipped in `mtplx-client`) calls this service over the tailnet, so
+even cheap computers and Windows boxes get in-band image generation. The
+weights are gated behind the MiniMax Community License (unusable in
+US/EU/UK/South Korea, and cannot be used to improve other AI models); keep
+that caveat in mind when sharing this setup. The venv lives in
+`~/.mtplx/h3-image-mlx/.venv` and the ~46 GB weights in
+`~/.mtplx/h3-image-mlx/models` — neither is committed.
 
 ---
 
@@ -81,6 +96,8 @@ configured during Tailscale setup. Serve config routes:
 
 - `/` → `http://127.0.0.1:8100` (tailnet-only, ACME HTTPS)
 - `/mtplx-install/` → `~/repos/mtplx-host/public/` (static files)
+- `/image` → `http://127.0.0.1:8003` (image job service; see
+  "Image generation" above)
 
 > **Note:** Static file serving on the Tailscale `serve` route currently returns
 > 403 on this build. Users must copy the installer script manually to remote
@@ -88,10 +105,10 @@ configured during Tailscale setup. Serve config routes:
 
 ### Router autostart
 
-The router, the static installer server, and the two model daemons run as
-launchd user agents (`~/Library/LaunchAgents/`, installed from `launchd/`);
-they start at **login**, not boot — remote users get nothing until someone
-logs in after a reboot.
+The router, the static installer server, the two model daemons, and the
+image job service run as launchd user agents (`~/Library/LaunchAgents/`,
+installed from `launchd/`); they start at **login**, not boot — remote users
+get nothing until someone logs in after a reboot.
 
 ---
 
