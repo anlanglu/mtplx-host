@@ -962,7 +962,7 @@ buildHistogram('throughput-hist', """ + throughput_data_json + """, 16, 80, '#fb
 </body>
 </html>"""
 
-output_path = f"{HOME}/repos/mtplx-host/public/site/stats.html"
+output_path = f"{HOME}/repos/timeshare-website/stats.html"
 os.makedirs(os.path.dirname(output_path), exist_ok=True)
 with open(output_path, "w") as f:
     f.write(html)

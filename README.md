@@ -115,7 +115,8 @@ configured during Tailscale setup. Serve config routes:
 
 - `/` → `http://127.0.0.1:8100` (tailnet-only, ACME HTTPS)
 - `/mtplx-install/` → `~/repos/mtplx-host/public/` (static files)
-- `/status` → `http://127.0.0.1:8199/site/` (server status page + stats tab)
+- `/status` → `http://127.0.0.1:8198/` (TimeShare website repo; server
+  status page + stats tab)
 - `/image` → `http://127.0.0.1:8006` (image job service; see
   "Image generation" above)
 - `/video` → `http://127.0.0.1:8005` (video job service; see
@@ -128,16 +129,20 @@ configured during Tailscale setup. Serve config routes:
 
 ### Status page
 
-`public/site/index.html` is a public-facing server status page (live queue
-wait, memory pressure, model table) with a Stats tab that embeds the usage
-dashboard (`stats.html`). Live data comes from `status.json`, refreshed every
-minute by the `com.anlanglu.mtplx-status-refresh` launchd job, which runs
-`update_status.py`: it reads the admin key from `~/.mtplx/router.key`, polls
-the router's `/router/status`, and publishes a key-free snapshot with user
-names abbreviated to initials.
+The frontend lives in the separate **timeshare-website** repo
+(`~/repos/timeshare-website`, served by the `com.anlanglu.mtplx-site`
+launchd job on port 8198). Its `index.html` is the public-facing server
+status page (live queue wait, memory pressure, model table) with a Stats
+tab that embeds the usage dashboard (`stats.html`). Live data comes from
+`status.json`, refreshed every minute by the `com.anlanglu.mtplx-status-refresh`
+launchd job, which runs `update_status.py`: it reads the admin key from
+`~/.mtplx/router.key`, polls the router's `/router/status`, and publishes a
+key-free snapshot with user names abbreviated to initials.
 
 Regenerate the dashboard with `python3 generate_dashboard.py` (writes
-`public/site/stats.html`).
+`~/repos/timeshare-website/stats.html`). `index.html` and `stats.html` are
+committed to the site repo; `status.json` is a generated artifact that the
+launchd job overwrites in place.
 
 > **Note:** Static file serving on the Tailscale `serve` route works on the
 > current build (verified for `/status` and `/mtplx-install`); if it ever

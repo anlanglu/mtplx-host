@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-Refresh public/site/status.json with live router status.
+Refresh the website status.json with live router status.
 
 Reads the admin key from ~/.mtplx/router.key, polls the router's
 /router/status endpoint, and writes the payload to
-repos/mtplx-host/public/site/status.json so the static status page can
+repos/timeshare-website/status.json so the static status page can
 show it without ever needing an API key in the browser.
 
 Run from launchd once a minute (see launchd/com.anlanglu.mtplx-status-refresh.plist).
@@ -19,7 +19,7 @@ from pathlib import Path
 HOME = Path(os.path.expanduser("~"))
 KEY_FILE = HOME / ".mtplx" / "router.key"
 ROUTER = "http://127.0.0.1:8100/router/status"
-OUT = HOME / "repos/mtplx-host/public/site/status.json"
+OUT = HOME / "repos/timeshare-website/status.json"
 
 
 def fetch_status() -> dict:
