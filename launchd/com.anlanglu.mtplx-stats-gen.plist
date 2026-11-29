@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.anlanglu.mtplx-stats-gen</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>/Users/anlanglu/repos/mtplx-host/generate_dashboard.py</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StartInterval</key>
+  <integer>3600</integer>
+  <key>UserName</key>
+  <string>anlanglu</string>
+  <key>WorkingDirectory</key>
+  <string>/Users/anlanglu/repos/mtplx-host</string>
+  <key>StandardOutPath</key>
+  <string>/Users/anlanglu/.mtplx/logs/launchd-stats-gen.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/anlanglu/.mtplx/logs/launchd-stats-gen.log</string>
+</dict>
+</plist>

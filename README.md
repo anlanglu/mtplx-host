@@ -149,10 +149,11 @@ user names abbreviated to initials) is **not** committed. Instead,
 adds `Access-Control-Allow-Origin: *` — plain `python3 -m http.server`
 does not. This is why the `/status` → 8198 Funnel/serve route must stay.
 
-Regenerate the dashboard with `python3 generate_dashboard.py` (writes
-`~/repos/timeshare-website/stats.html`). `index.html` and `stats.html` are
-committed to the site repo; `status.json` is a generated artifact that the
-launchd job overwrites in place.
+The **Usage Stats** tab loads `stats.html` from the same 8198 route (not
+from the committed copy), and the launchd job `com.anlanglu.mtplx-stats-gen`
+regenerates it hourly via `generate_dashboard.py` — so the dashboard is at
+most an hour stale without needing a git push. The committed `stats.html`
+is just a fallback snapshot.
 
 > **Note:** Static file serving on the Tailscale `serve` route works on the
 > current build (verified for `/status` and `/mtplx-install`); if it ever
