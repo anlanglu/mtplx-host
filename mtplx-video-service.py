@@ -320,9 +320,12 @@ class JobStore:
         fl2va = self.model / "FL2VA"
         if not (fl2va / "model_index.json").exists():
             return f"model weights not found at {fl2va}"
+        # video_vae keeps its weights under source/ (CompVis-style layout the
+        # port reproduces), the other two sit directly in the part dir, so
+        # match weights anywhere below the part dir.
         for part in ("text_encoder", "video_vae", "audio_vae"):
             part_dir = fl2va / part
-            if not any(part_dir.glob("*.safetensors")):
+            if not any(part_dir.glob("**/*.safetensors")):
                 return f"{part} weights missing under {part_dir}"
             if any(part_dir.glob("**/*.incomplete")):
                 return f"{part} weight download still in progress under {part_dir}"
