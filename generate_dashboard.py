@@ -980,6 +980,29 @@ buildHistogram('duration-hist', """ + duration_data_json + """, 20, 40, '#34d399
 buildHistogram('throughput-hist', """ + throughput_data_json + """, 16, 80, '#fbbf24');
 </script>
 
+<script>
+// Auto-height: report our real content height to the embedding page so the
+// dashboard scrolls with the host page instead of in a fixed-height window.
+(function() {
+  function postHeight() {
+    var h = Math.max(
+      document.body.scrollHeight, document.documentElement.scrollHeight,
+      document.body.offsetHeight, document.documentElement.offsetHeight
+    );
+    if (window.parent !== window) {
+      parent.postMessage({ mtplxStatsHeight: h }, '*');
+    }
+  }
+  postHeight();
+  window.addEventListener('load', function() {
+    postHeight();
+    setTimeout(postHeight, 300);
+    setTimeout(postHeight, 1200);
+  });
+  window.addEventListener('resize', postHeight);
+})();
+</script>
+
 </body>
 </html>"""
 
