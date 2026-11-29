@@ -88,6 +88,20 @@ def disp_name(name):
     parts = name.split()
     return "".join(p[0].upper() for p in parts)[:2] if parts else name
 
+# Early router log records carry only model_id (no provider field).
+# Map those to the provider name so they don't land in a bogus "unknown"
+# bucket — they were really served by the mapped model.
+MODEL_ID_TO_PROVIDER = {
+    "mtplx-flash-next-bare-speed": "mtplx-flashnext",
+}
+
+def record_provider(r):
+    """Provider name for a usage record, tolerant of early logs."""
+    p = r.get("provider")
+    if p:
+        return p
+    return MODEL_ID_TO_PROVIDER.get(r.get("model_id") or "", "unknown")
+
 # ── load usage.jsonl ─────────────────────────────────────────────────────────
 
 usage_records = []
@@ -247,7 +261,7 @@ for uname, urecs in users.items():
                 u_queue_waits.append(w)
     u_models = defaultdict(int)
     for r in udones:
-        u_models[r.get("provider", "unknown")] += 1
+        u_models[record_provider(r)] += 1
 
     user_stats[uname] = {
         "total_requests": len(udones),
@@ -267,7 +281,7 @@ model_stats = defaultdict(lambda: {
     "throughputs": []
 })
 for r in done_records:
-    m = r.get("provider", "unknown")
+    m = record_provider(r)
     model_stats[m]["count"] += 1
     model_stats[m]["durations"].append(safe_float(r, "duration_s"))
     model_stats[m]["output_tokens"].append(safe_int(r, "output_tokens"))
@@ -325,7 +339,8 @@ for m, ms in sorted(model_summary.items(), key=lambda x: -x[1]["count"]):
     <div class="bar-row">
       <div class="bar-label">{m}</div>
       <div class="bar-track">
-        <div class="bar-fill" style="width:{pct}%;background:{color}">{ms["count"]}</div>
+        <div class="bar-fill" style="width:{pct}%;background:{color}"></div>
+        <span class="bar-text">{ms["count"]}</span>
       </div>
       <div class="bar-value">{fmt_tokens(ms["total_output_tokens"])} out</div>
     </div>'''
@@ -339,7 +354,8 @@ for m, ms in sorted(model_summary.items(), key=lambda x: -x[1]["avg_duration"]):
     <div class="bar-row">
       <div class="bar-label">{m}</div>
       <div class="bar-track">
-        <div class="bar-fill" style="width:{pct}%;background:{color}">{fmt_time(ms["avg_duration"])}</div>
+        <div class="bar-fill" style="width:{pct}%;background:{color}"></div>
+        <span class="bar-text">{fmt_time(ms["avg_duration"])}</span>
       </div>
       <div class="bar-value">{ms["count"]} requests</div>
     </div>'''
@@ -396,7 +412,8 @@ for i, uname in enumerate(sorted(user_stats.keys(), key=lambda u: -user_stats[u]
     <div class="bar-row">
       <div class="bar-label">{label}</div>
       <div class="bar-track">
-        <div class="bar-fill" style="width:{pct}%;background:{color}">{us["total_requests"]}</div>
+        <div class="bar-fill" style="width:{pct}%;background:{color}"></div>
+        <span class="bar-text">{us["total_requests"]}</span>
       </div>
       <div class="bar-value">{fmt_tokens(us["total_output_tokens"])} out</div>
     </div>'''
@@ -517,14 +534,18 @@ html = f"""<!DOCTYPE html>
   .bar-fill {{
     height: 100%;
     border-radius: 6px;
-    display: flex;
-    align-items: center;
-    padding-left: 8px;
+    transition: width 0.8s ease;
+    min-width: 2px;
+  }}
+  .bar-text {{
+    position: absolute;
+    left: 8px;
+    top: 50%;
+    transform: translateY(-50%);
     font-size: 0.8rem;
     font-weight: 600;
     color: #fff;
-    transition: width 0.8s ease;
-    min-width: fit-content;
+    pointer-events: none;
   }}
   .bar-value {{
     min-width: 80px;
@@ -695,7 +716,8 @@ for i, uname in enumerate(sorted(user_stats.keys(), key=lambda u: -user_stats[u]
     <div class="bar-row">
       <div class="bar-label">{uname}</div>
       <div class="bar-track">
-        <div class="bar-fill" style="width:{pct}%;background:{color}">{fmt_tokens(us["total_output_tokens"])}</div>
+        <div class="bar-fill" style="width:{pct}%;background:{color}"></div>
+        <span class="bar-text">{fmt_tokens(us["total_output_tokens"])}</span>
       </div>
       <div class="bar-value">{us["total_requests"]} requests</div>
     </div>'''
