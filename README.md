@@ -116,8 +116,9 @@ configured during Tailscale setup. Serve config routes:
 - `/` → `http://127.0.0.1:8100` (tailnet-only, ACME HTTPS)
 - `/mtplx-install/` → `~/repos/mtplx-client/` (static files; client repo
   is the source of truth for the installer scripts)
-- `/status` → `http://127.0.0.1:8198/` (TimeShare website repo; server
-  status page + stats tab)
+- `/status` → `http://127.0.0.1:8198/` (`serve_site.py`, CORS-enabled
+  static server over the TimeShare website repo; needed so the GitHub
+  Pages site can fetch `status.json` cross-origin)
 - `/image` → `http://127.0.0.1:8006` (image job service; see
   "Image generation" above)
 - `/video` → `http://127.0.0.1:8005` (video job service; see
@@ -131,14 +132,22 @@ configured during Tailscale setup. Serve config routes:
 ### Status page
 
 The frontend lives in the separate **timeshare-website** repo
-(`~/repos/timeshare-website`, served by the `com.anlanglu.mtplx-site`
-launchd job on port 8198). Its `index.html` is the public-facing server
-status page (live queue wait, memory pressure, model table) with a Stats
-tab that embeds the usage dashboard (`stats.html`). Live data comes from
-`status.json`, refreshed every minute by the `com.anlanglu.mtplx-status-refresh`
-launchd job, which runs `update_status.py`: it reads the admin key from
-`~/.mtplx/router.key`, polls the router's `/router/status`, and publishes a
-key-free snapshot with user names abbreviated to initials.
+(`~/repos/timeshare-website`) and is **served by GitHub Pages** at
+`https://luckysourdough.com` (custom domain; set `CNAME` in the repo,
+enforce HTTP→HTTPS in Pages settings). `index.html` is the public-facing
+server status page (live queue wait, memory pressure, model table) with a
+Stats tab that embeds the usage dashboard (`stats.html`).
+
+Because Pages only serves **committed** files, `status.json` (overwritten
+every 60 s by the `com.anlanglu.mtplx-status-refresh` launchd job, which
+runs `update_status.py` — reads the admin key from `~/.mtplx/router.key`,
+polls the router's `/router/status`, and publishes a key-free snapshot with
+user names abbreviated to initials) is **not** committed. Instead,
+`index.html` fetches it cross-origin from
+`https://mtplx-host.taild96075.ts.net/status/status.json`, served by
+`serve_site.py` (port 8198, launchd job `com.anlanglu.mtplx-site`) which
+adds `Access-Control-Allow-Origin: *` — plain `python3 -m http.server`
+does not. This is why the `/status` → 8198 Funnel/serve route must stay.
 
 Regenerate the dashboard with `python3 generate_dashboard.py` (writes
 `~/repos/timeshare-website/stats.html`). `index.html` and `stats.html` are
@@ -149,6 +158,17 @@ launchd job overwrites in place.
 > current build (verified for `/status` and `/mtplx-install`); if it ever
 > returns 403, copy the installer script manually to remote machines (via scp,
 > AirDrop, etc.).
+
+### Domain (GoDaddy → GitHub Pages)
+
+To serve the site at `luckysourdough.com`, in GoDaddy DNS: delete the
+**Domain Forwarding** record, point `@` (A records) at GitHub Pages —
+`185.199.108.153`, `185.199.109.153`, `185.199.110.153`,
+`185.199.111.153` — and add a `CNAME` for `www` → `anlanglu.github.io`.
+GitHub will issue the TLS cert for `luckysourdough.com` once DNS resolves
+to Pages (may take a few hours; verify with
+`gh api repos/anlanglu/timeshare-website/pages --jq .https_enforced` and
+`curl -sI https://luckysourdough.com/`).
 
 ### Router autostart
 
