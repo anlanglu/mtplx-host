@@ -52,6 +52,9 @@ def main() -> int:
         for item in status.get("queue", []):
             if item.get("client"):
                 item["client"] = abbreviate(item["client"])
+        for item in status.get("active", []):
+            if item.get("client"):
+                item["client"] = abbreviate(item["client"])
         payload = {"ok": True, "updated_at": datetime.now(timezone.utc).isoformat(),
                    **status}
     tmp = OUT.with_suffix(".json.tmp")

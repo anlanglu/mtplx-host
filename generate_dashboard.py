@@ -428,6 +428,23 @@ for i, uname in enumerate(sorted(user_stats.keys(), key=lambda u: -user_stats[u]
           <td>{models_str}</td>
         </tr>'''
 
+# Output-token bars per user
+token_bars = ""
+max_user_tokens = max((v["total_output_tokens"] for v in user_stats.values()), default=1)
+for i, uname in enumerate(sorted(user_stats.keys(), key=lambda u: -user_stats[u]["total_output_tokens"])):
+    us = user_stats[uname]
+    color = user_colors[i % len(user_colors)]
+    pct = us["total_output_tokens"] / max(max_user_tokens, 1) * 100
+    token_bars += f'''
+    <div class="bar-row">
+      <div class="bar-label">{disp_name(uname)}</div>
+      <div class="bar-track">
+        <div class="bar-fill" style="width:{pct}%;background:{color}"></div>
+        <span class="bar-text">{fmt_tokens(us["total_output_tokens"])}</span>
+      </div>
+      <div class="bar-value">{us["total_requests"]} requests</div>
+    </div>'''
+
 now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
 html = f"""<!DOCTYPE html>
@@ -704,25 +721,7 @@ html = f"""<!DOCTYPE html>
 
   <div class="chart-container">
     <div class="chart-title">Output Tokens by User</div>
-'''
-
-# Build token bars
-max_user_tokens = max((v["total_output_tokens"] for v in user_stats.values()), default=1)
-for i, uname in enumerate(sorted(user_stats.keys(), key=lambda u: -user_stats[u]["total_output_tokens"])):
-    us = user_stats[uname]
-    color = user_colors[i % len(user_colors)]
-    pct = us["total_output_tokens"] / max(max_user_tokens, 1) * 100
-    html += f'''
-    <div class="bar-row">
-      <div class="bar-label">{uname}</div>
-      <div class="bar-track">
-        <div class="bar-fill" style="width:{pct}%;background:{color}"></div>
-        <span class="bar-text">{fmt_tokens(us["total_output_tokens"])}</span>
-      </div>
-      <div class="bar-value">{us["total_requests"]} requests</div>
-    </div>'''
-
-html += '''
+    {token_bars}
   </div>
 </div>
 

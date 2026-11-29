@@ -550,6 +550,7 @@ class Router:
         self.models = {s.key: ModelState(s) for s in SPECS}
         self.lock = threading.Condition()
         self.pending: deque[Pending] = deque()
+        self.inflight: dict[int, dict] = {}   # seq -> active-request info
         self.seq = 0
         self.used = 0
         self.running = True
@@ -752,6 +753,7 @@ class Router:
                 pass
             if req.admitted:
                 req.admitted = False
+                self.inflight.pop(req.seq, None)
                 st = self.models.get(req.key)
                 if st:
                     st.active = max(0, st.active - 1)
@@ -765,6 +767,7 @@ class Router:
             if not req.admitted:
                 return
             req.admitted = False
+            self.inflight.pop(req.seq, None)
             st = self.models.get(req.key)
             if st:
                 st.active = max(0, st.active - 1)
@@ -841,6 +844,13 @@ class Router:
                                 st.active += 1
                                 st.last_used = now
                                 self.used += need
+                                self.inflight[head.seq] = {
+                                    "seq": head.seq, "model": head.key,
+                                    "model_id": head.model_id,
+                                    "client": head.client,
+                                    "path": head.backend_path,
+                                    "started": now,
+                                }
                                 head.event.set()
                                 self.lock.notify_all()
                                 log.info(
@@ -930,7 +940,21 @@ class Router:
                 }
                 for p in self.pending
             ]
+            # Requests currently being served (admitted, not yet released).
+            active = [
+                {
+                    "seq": e["seq"],
+                    "model": e["model"],
+                    "model_id": e["model_id"],
+                    "path": e["path"],
+                    "client": e["client"],
+                    "running_s": round(now - e["started"], 1),
+                }
+                for e in sorted(self.inflight.values(),
+                                key=lambda e: e["started"])
+            ]
             return {
+                "active": active,
                 "used_gb": round(self.used / 1e9, 2),
                 "budget_gb": round(self.budget / 1e9, 2),
                 "margin_gb": round(self.margin / 1e9, 2),
