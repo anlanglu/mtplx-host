@@ -1,11 +1,16 @@
 #!/bin/zsh
 # Keep the served site in sync with GitHub.
 #
+# Design: stats.html is hand-written, committed formatting that renders
+# stats.json at load time; generate_dashboard.py only produces stats.json
+# (generated data, untracked). Nothing here ever commits generated output,
+# so refreshes don't churn git history.
+#
 # The server serves straight from its working trees, so source edits made on
 # any other machine only take effect here once these checkouts match
 # origin/main. Hard-reset rather than plain `pull`: on this machine the
-# working-tree copies of these files are treated as disposable (stats.html
-# is regenerated below; status.json is gitignored and untouched). If you
+# working-tree copies of tracked files are treated as disposable (status.json
+# and stats.json are gitignored and untouched by the reset). If you
 # hand-edit files directly on the server, this wipes those edits within one
 # interval — edit GitHub and let this script sync instead.
 set -e
@@ -15,6 +20,6 @@ for r in "$HOME/repos/timeshare-website" "$HOME/repos/mtplx-host"; do
     || git -C "$r" checkout --quiet -B main origin/main
   git -C "$r" reset --quiet --hard origin/main
 done
-# Regenerate the stats dashboard so its behaviour comes from the pulled
-# generator (generating last keeps the output consistent with the code).
+# Regenerate stats.json from the pulled generator (generator last: keeps the
+# served data consistent with the code that produced it).
 python3 "$HOME/repos/mtplx-host/generate_dashboard.py"
