@@ -984,12 +984,20 @@ buildHistogram('throughput-hist', """ + throughput_data_json + """, 16, 80, '#fb
 // Auto-height: report our real content height to the embedding page so the
 // dashboard scrolls with the host page instead of in a fixed-height window.
 (function() {
+  function contentHeight() {
+    var b = document.body;
+    if (!b) return 0;
+    // Use the <body> box: it tracks the real content height and shrinks
+    // when content shrinks. documentElement (the <html> root) stretches to
+    // the viewport, so including it lets the height ratchet up past the
+    // content and never come back down, leaving empty space below.
+    var h = Math.ceil(b.getBoundingClientRect().height);
+    if (!h || h < 1) h = b.scrollHeight || 0;
+    return h;
+  }
   function postHeight() {
-    var h = Math.max(
-      document.body.scrollHeight, document.documentElement.scrollHeight,
-      document.body.offsetHeight, document.documentElement.offsetHeight
-    );
-    if (window.parent !== window) {
+    var h = contentHeight();
+    if (window.parent !== window && h > 0) {
       parent.postMessage({ mtplxStatsHeight: h }, '*');
     }
   }
