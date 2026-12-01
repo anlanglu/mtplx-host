@@ -9,7 +9,9 @@
 #   status   print the live queue and per-model memory ledger
 #   check    verify every pack is fully downloaded
 #   usage    show usage statistics (last N days, per-user/model)
-#   key      manage remote API keys: key add NAME | key rm NAME | key list
+#   key      manage remote API keys: key add NAME [--classes
+#            unrestricted,testing] | key classes NAME --classes ... |
+#            key rm NAME | key list
 #   logs     follow ~/.mtplx/logs/mtplx-router.log
 #
 # The router itself listens on 127.0.0.1:8100 by default. OpenCode providers
@@ -18,7 +20,9 @@
 # For remote users, see README.md ("Remote access"). Short version: install
 # Tailscale on both machines, then
 #   tailscale serve --bg http://127.0.0.1:8100
-# and hand each person a named key from `mtplx-router.sh key add NAME`.
+# and hand each person a named key from `mtplx-router.sh key add NAME`
+# (add `--classes unrestricted` to exclude a person from testing or
+#  restricted models; default grant covers everything except restricted).
 set -euo pipefail
 
 DIR="$(cd "$(dirname "$0")" && pwd)"

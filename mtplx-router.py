@@ -33,8 +33,14 @@ Usage
     mtplx-router.py serve [--host 127.0.0.1] [--port 8100] [--dry-run]
     mtplx-router.py status
     mtplx-router.py models
+    mtplx-router.py model list|set <key> <class>   (per-model access class)
+    mtplx-router.py key add|rm|list|show|classes    (per-key class grants)
     mtplx-router.py estimate --model 27b --prompt-tokens 60000 --max-tokens 16000
     mtplx-router.py selftest
+
+Model access has three classes: unrestricted (every key), testing (every
+key except those granted fewer classes), and restricted (only keys
+explicitly granted it, i.e. Sean, Anlang, and the admin key).
 
 OpenCode should point each provider at http://127.0.0.1:8100/<provider>/v1,
 for example http://127.0.0.1:8100/mtplx-27b/v1. The router strips the provider
@@ -67,11 +73,25 @@ from pathlib import Path
 
 HOME = Path.home()
 SCRIPTS = HOME / "repos" / "mtplx-host"
+# One launcher for every model; per-model settings live in model-config/.
+LAUNCHER = SCRIPTS / "mtplx-serve.sh"
+MODEL_CONFIG_DIR = SCRIPTS / "model-config"
 RUN_DIR = HOME / ".mtplx" / "run"
 LOG_DIR = HOME / ".mtplx" / "logs"
 PID_FILE = RUN_DIR / "mtplx-router.pid"
 KEYS_FILE = HOME / ".mtplx" / "router-keys.json"
 ADMIN_KEY_FILE = HOME / ".mtplx" / "router.key"
+
+# Model access classes. Each model belongs to exactly one class, recorded
+# per spec key in MODEL_CLASSES_FILE; models missing from that file are
+# "unrestricted". Each key entry may carry a "classes" grant listing the
+# classes it may use; keys without a grant get DEFAULT_KEY_CLASSES, so a
+# fresh key can use unrestricted and testing models but not restricted
+# ones. The admin key and --no-auth bypass class gating entirely.
+MODEL_CLASSES_FILE = HOME / ".mtplx" / "model-classes.json"
+MODEL_CLASSES = ("unrestricted", "testing", "restricted")
+DEFAULT_MODEL_CLASS = "unrestricted"
+DEFAULT_KEY_CLASSES = ("unrestricted", "testing")
 KEY_PREFIX = "mtr_"
 # Forwarded upstream without these; client credentials stop at the router.
 STRIP_HEADERS = (
@@ -82,10 +102,17 @@ STRIP_HEADERS = (
 # ---------------------------------------------------------------------------
 # Model catalogue
 # ---------------------------------------------------------------------------
-# base_gb   resident weights + runtime overhead, no conversation KV
-# kv_kib    q8 KV cache per token, from config.json full-attention layers
-#           (27B: 16 layers x 2 x 4 kv heads x 256 head_dim x 1 byte = 32 KiB)
-# parallel  the launcher's default concurrent decode width
+# One Spec per model-config/<key>.conf, built by load_specs() below: the
+# router reads the same files the launcher sources, so each model's memory
+# estimate lives in exactly one place.
+#
+#   base_gb   resident weights + runtime overhead, no conversation KV
+#             (conf: BASE_GB)
+#   kv_kib    q8 KV cache per token, from config.json full-attention layers
+#             (27B: 16 layers x 2 x 4 kv heads x 256 head_dim x 1 byte
+#             = 32 KiB) (conf: KV_KIB)
+#   parallel  the launcher's default concurrent decode width
+#             (conf: PARALLEL)
 
 
 @dataclass(frozen=True)
@@ -93,7 +120,6 @@ class Spec:
     key: str
     provider: str
     port: int
-    script: str
     pack: str
     model_id: str
     base_gb: float
@@ -113,44 +139,74 @@ class Spec:
         return HOME / ".mtplx" / "models" / f"Youssofal--{self.pack}"
 
 
-SPECS: tuple[Spec, ...] = (
-    Spec(
-        "9b", "mtplx", 8000, "mtplx-9b.sh",
-        "Qwen3.5-9B-MTPLX-Optimized-Speed",
-        "mtplx-qwen35-9b-optimized-speed",
-        9.5, 16.0, 8, 65536, 16384,
-        "fast subagent fan-out",
-    ),
-    Spec(
-        "27b", "mtplx-27b", 8001, "mtplx-27b.sh",
-        "Qwen3.8-27B-MTPLX-Optimized-Speed",
-        "mtplx-qwen38-27b-optimized-speed",
-        22.0, 32.0, 4, 65536, 16384,
-        "main coding model",
-    ),
-    Spec(
-        "35b", "mtplx-35b", 8002, "mtplx-35b.sh",
-        "Qwen3.6-35B-A3B-MTPLX-Optimized-Balance",
-        "mtplx-qwen36-35b-a3b-optimized-balance",
-        30.5, 10.0, 8, 65536, 16384,
-        "MoE balance",
-    ),
-    Spec(
-        "inkling", "mtplx-inkling", 8003, "mtplx-inkling.sh",
-        "Inkling-2-Mini-MTPLX-Optimized-Quality",
-        "mtplx-inkling-2-mini-optimized-quality",
-        21.5, 48.0, 8, 65536, 16384,
-        "quality",
-    ),
-    Spec(
-        "flashnext", "mtplx-flashnext", 8004, "mtplx-flashnext.sh",
-        "Qwen3.8-Flash-Next-MTPLX-Bare-Speed",
-        "mtplx-flash-next-bare-speed",
-        80.0, 12.0, 4, 65536, 16384,
-        "125B-A6B; runs alone",
-        ("ngram-table.safetensors",),
-    ),
+def read_conf(path: Path) -> dict[str, str]:
+    """Parse one model-config/<key>.conf file.
+
+    Conf files are shell snippets sourced by mtplx-serve.sh; this reads
+    only plain top-level KEY=VALUE assignments and ignores comments, which
+    is all the router needs from them.
+    """
+    values: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, _, value = line.partition("=")
+        name = name.strip()
+        if not name.replace("_", "").isalnum():
+            continue  # shell syntax like `if [ "$X" = 1 ]; then`
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        values[name] = value
+    return values
+
+
+# Settings every conf file must declare for the router to schedule it.
+# A conf missing one fails loading loudly, same as in mtplx-serve.sh.
+SPEC_REQUIRED_KEYS = (
+    "NAME", "PACK", "PORT", "MODEL_ID", "PROVIDER", "CONTEXT_WINDOW",
+    "KV_QUANT", "PARALLEL", "BASE_GB", "KV_KIB", "MAX_OUTPUT",
 )
+
+
+def load_specs(
+    config_dir: Path = MODEL_CONFIG_DIR,
+) -> tuple[Spec, ...]:
+    """Build the model catalogue from model-config/<key>.conf files."""
+    confs = sorted(config_dir.glob("*.conf"))
+    if not confs:
+        raise SystemExit(f"no model configs in {config_dir}")
+    specs = []
+    for conf in confs:
+        c = read_conf(conf)
+        missing = [k for k in SPEC_REQUIRED_KEYS if k not in c]
+        if missing:
+            raise SystemExit(f"{conf.name} does not set {', '.join(missing)}")
+        specs.append(Spec(
+            key=conf.stem,
+            provider=c["PROVIDER"],
+            port=int(c["PORT"]),
+            pack=c["PACK"],
+            model_id=c["MODEL_ID"],
+            base_gb=float(c["BASE_GB"]),
+            kv_kib=float(c["KV_KIB"]),
+            parallel=int(c["PARALLEL"]),
+            context=int(c["CONTEXT_WINDOW"]),
+            output=int(c["MAX_OUTPUT"]),
+            note=c.get("NOTE", ""),
+            # CHECK_FILES lists every file the pack must ship before it
+            # can serve; a conf without it falls back to
+            # REQUIRED_MODEL_FILES in preflight().
+            extra_files=(
+                tuple(c["CHECK_FILES"].split()) if "CHECK_FILES" in c else ()
+            ),
+        ))
+    # Port order keeps the same catalogue order as the old hardcoded tuple.
+    return tuple(sorted(specs, key=lambda s: s.port))
+
+
+SPECS: tuple[Spec, ...] = load_specs()
 
 BY_KEY = {s.key: s for s in SPECS}
 BY_PROVIDER = {s.provider: s for s in SPECS}
@@ -551,6 +607,14 @@ class Router:
         self.lock = threading.Condition()
         self.pending: deque[Pending] = deque()
         self.inflight: dict[int, dict] = {}   # seq -> active-request info
+        # Per-conversation serialization.  A second turn for a session that
+        # is still generating must wait instead of reaching the engine's
+        # one-generation-per-session lock (HTTP 409 "already in flight").
+        # Locks are created on demand and kept: a Lock is tiny and session
+        # ids are bounded by the number of conversations the clients create.
+        self._session_locks: dict[str, threading.Lock] = {}
+        self.session_busy: dict[str, int] = {}
+        self.session_waiting: dict[str, int] = {}
         self.seq = 0
         self.used = 0
         self.running = True
@@ -597,12 +661,11 @@ class Router:
     # -- launcher control -------------------------------------------------
 
     def _run_launcher(self, spec: Spec, action: str) -> tuple[bool, str]:
-        script = SCRIPTS / spec.script
-        if not script.exists():
-            return False, f"missing launcher {script}"
+        if not LAUNCHER.exists():
+            return False, f"missing launcher {LAUNCHER}"
         try:
             p = subprocess.run(
-                [str(script), action],
+                [str(LAUNCHER), spec.key, action],
                 capture_output=True, text=True, timeout=300, check=False,
             )
             output = (p.stdout + p.stderr).strip()
@@ -776,6 +839,48 @@ class Router:
             req.cost = 0
             self.lock.notify_all()
         log.info("done #%d %s (used %.1f GB)", req.seq, req.key, self.used / 1e9)
+
+    # -- per-session serialization ---------------------------------------
+
+    def session_lock(self, session_id: str) -> threading.Lock:
+        """Return the lock guarding ``session_id``, creating it on demand."""
+        with self.lock:
+            lock = self._session_locks.get(session_id)
+            if lock is None:
+                lock = threading.Lock()
+                self._session_locks[session_id] = lock
+            return lock
+
+    def mark_session_busy(self, session_id: str) -> None:
+        with self.lock:
+            self.session_busy[session_id] = (
+                self.session_busy.get(session_id, 0) + 1
+            )
+
+    def mark_session_waiting(self, session_id: str) -> None:
+        with self.lock:
+            self.session_waiting[session_id] = (
+                self.session_waiting.get(session_id, 0) + 1
+            )
+
+    def mark_session_waiting_done(self, session_id: str) -> None:
+        with self.lock:
+            left = self.session_waiting.get(session_id, 1) - 1
+            if left > 0:
+                self.session_waiting[session_id] = left
+            else:
+                self.session_waiting.pop(session_id, None)
+
+    def release_session(self, session_id: str, lock: threading.Lock) -> None:
+        try:
+            with self.lock:
+                left = self.session_busy.get(session_id, 1) - 1
+                if left > 0:
+                    self.session_busy[session_id] = left
+                else:
+                    self.session_busy.pop(session_id, None)
+        finally:
+            lock.release()
 
     # -- scheduler --------------------------------------------------------
 
@@ -953,6 +1058,13 @@ class Router:
                 for e in sorted(self.inflight.values(),
                                 key=lambda e: e["started"])
             ]
+            sessions = {
+                sid: {
+                    "busy": self.session_busy.get(sid, 0),
+                    "waiting": self.session_waiting.get(sid, 0),
+                }
+                for sid in set(self.session_busy) | set(self.session_waiting)
+            }
             return {
                 "active": active,
                 "used_gb": round(self.used / 1e9, 2),
@@ -964,6 +1076,7 @@ class Router:
                 "idle_timeout_s": self.idle_s,
                 "max_queue": self.max_queue,
                 "queue": queue,
+                "sessions": sessions,
                 "models": models,
             }
 
@@ -1005,6 +1118,50 @@ def resolve_key(body: dict, provider: str | None) -> str | None:
         spec = BY_PROVIDER.get(provider)
         if spec:
             return spec.key
+    return None
+
+
+SESSION_HEADER_KEYS = (
+    "x-mtplx-session-id",
+    "x-session-affinity",
+    "x-session-id",
+    "x-claude-code-session-id",
+    "x-openwebui-chat-id",
+    "x-openwebui-user-id",
+)
+SESSION_METADATA_KEYS = ("session_id", "mtplx_session_id", "chat_id", "conversation_id")
+SESSION_SIDE_REQUEST_KINDS = frozenset({"title"})
+
+
+def session_key(headers: dict[str, str], body: dict) -> str | None:
+    """Identify the conversation a request belongs to.
+
+    Mirrors the engine's named-session resolution (headers first, then
+    metadata) so the router can serialize requests that would otherwise
+    race for the same engine session and collect a 409.  Title requests are
+    side requests: the engine answers them outside the conversation, so
+    they must not wait behind a long turn.  ``None`` means "do not
+    serialize this request".
+    """
+    lowered = {str(k).lower(): v for k, v in headers.items()}
+    kind = str(lowered.get("x-mtplx-request-kind") or "").strip().lower()
+    if kind in SESSION_SIDE_REQUEST_KINDS:
+        return None
+    for key in SESSION_HEADER_KEYS:
+        value = str(lowered.get(key) or "").strip()
+        if not value:
+            continue
+        if key == "x-claude-code-session-id":
+            agent = str(lowered.get("x-claude-code-agent-id") or "").strip()
+            if agent:
+                value = f"{value}:agent:{agent}"
+        return value
+    metadata = body.get("metadata")
+    if isinstance(metadata, dict):
+        for key in SESSION_METADATA_KEYS:
+            value = str(metadata.get(key) or "").strip()
+            if value:
+                return value
     return None
 
 
@@ -1061,6 +1218,9 @@ def all_models_payload() -> dict:
 #   router-keys.json   named remote keys, stored only as sha256 hashes, so the
 #                      file cannot be used to recover a key. `key add NAME`
 #                      prints the key once; `key rm NAME` revokes it.
+#                      An entry's optional ``classes`` list grants model
+#                      classes (unrestricted/testing/restricted); see
+#                      model-classes.json and ModelClassStore.
 #
 # A key is a bearer token: Authorization: Bearer <key> (x-api-key also works).
 
@@ -1111,12 +1271,67 @@ def save_keys(keys: dict[str, dict]) -> None:
     tmp.replace(KEYS_FILE)
 
 
+def load_model_classes() -> dict[str, str]:
+    """Spec key -> class name from MODEL_CLASSES_FILE; junk entries dropped."""
+    try:
+        data = json.loads(MODEL_CLASSES_FILE.read_text())
+    except (OSError, json.JSONDecodeError):
+        return {}
+    mapping = data.get("models") if isinstance(data, dict) else None
+    if not isinstance(mapping, dict):
+        return {}
+    return {k: v for k, v in mapping.items() if k in BY_KEY and v in MODEL_CLASSES}
+
+
+def save_model_classes(mapping: dict[str, str]) -> None:
+    MODEL_CLASSES_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = MODEL_CLASSES_FILE.with_name(MODEL_CLASSES_FILE.name + ".tmp")
+    tmp.write_text(json.dumps({"models": mapping}, indent=2, sort_keys=True) + "\n")
+    os.chmod(tmp, 0o600)
+    tmp.replace(MODEL_CLASSES_FILE)
+
+
+class ModelClassStore:
+    """Which class each model belongs to, re-read when the file changes."""
+
+    def __init__(self, loader=None) -> None:
+        self._load = loader or load_model_classes
+        self._mtime: float | None = None
+        self._map: dict[str, str] = {}
+        self._lock = threading.Lock()
+
+    def _reload(self) -> None:
+        try:
+            mtime = MODEL_CLASSES_FILE.stat().st_mtime
+        except OSError:
+            mtime = -1.0
+        if mtime == self._mtime:
+            return
+        self._map = self._load()
+        self._mtime = mtime
+
+    def class_of(self, key: str) -> str:
+        with self._lock:
+            self._reload()
+            return self._map.get(key, DEFAULT_MODEL_CLASS)
+
+    def allowed_keys(self, classes: set[str]) -> set[str]:
+        """Spec keys whose class the given class grant covers."""
+        with self._lock:
+            self._reload()
+            return {k for k in BY_KEY
+                    if self._map.get(k, DEFAULT_MODEL_CLASS) in classes}
+
+
 class KeyStore:
     """Named remote keys, re-read when the file changes (no restart needed)."""
 
-    def __init__(self, admin: str) -> None:
+    def __init__(self, admin: str, model_classes: ModelClassStore | None = None,
+                 loader=None) -> None:
         self.admin = admin
-        self._mtime = -1.0
+        self.model_classes = model_classes or ModelClassStore()
+        self._load = loader or load_keys
+        self._mtime: float | None = None
         self._keys: dict[str, dict] = {}
         self._lock = threading.Lock()
 
@@ -1127,7 +1342,7 @@ class KeyStore:
             mtime = -1.0
         if mtime == self._mtime:
             return
-        self._keys = load_keys()
+        self._keys = self._load()
         self._mtime = mtime
 
     def lookup(self, presented: str) -> str | None:
@@ -1149,6 +1364,26 @@ class KeyStore:
         with self._lock:
             self._reload()
             return dict(self._keys)
+
+    def allowed_models(self, name: str) -> set[str] | None:
+        """Model keys this key may use; None means every model is allowed.
+
+        A key entry may carry ``"classes": ["unrestricted", "testing"]``
+        — the model classes it may use (see MODEL_CLASSES). Entries
+        without that field get DEFAULT_KEY_CLASSES: everything except
+        ``restricted`` models. The admin and no-auth pseudo-keys are
+        never class-gated.
+        """
+        if name in ("admin", "no-auth"):
+            return None
+        with self._lock:
+            self._reload()
+            meta = self._keys.get(name)
+        if not meta:
+            return None
+        grant = meta.get("classes") or list(DEFAULT_KEY_CLASSES)
+        classes = {c for c in grant if c in MODEL_CLASSES}
+        return self.model_classes.allowed_keys(classes)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1227,9 +1462,25 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         provider, backend = split_provider(path)
+        allowed = self.key_store.allowed_models(self.client_key)
         if backend.rstrip("/") == "/v1/models":
             specs = [BY_PROVIDER[provider]] if provider else list(SPECS)
+            if allowed is not None:
+                specs = [s for s in specs if s.key in allowed]
             self._json(200, models_payload(specs))
+            return
+
+        if (
+            provider
+            and allowed is not None
+            and BY_PROVIDER[provider].key not in allowed
+        ):
+            self._error(
+                403,
+                f"key {self.client_key} is not allowed to use model "
+                f"{BY_PROVIDER[provider].model_id}",
+                "model_not_allowed",
+            )
             return
 
         self._forward("GET", provider, backend, b"")
@@ -1268,6 +1519,16 @@ class Handler(BaseHTTPRequestHandler):
             )
             return
 
+        allowed = self.key_store.allowed_models(self.client_key)
+        if allowed is not None and key not in allowed:
+            self._error(
+                403,
+                f"key {self.client_key} is not allowed to use model "
+                f"{BY_KEY[key].model_id}",
+                "model_not_allowed",
+            )
+            return
+
         if self.router.dry_run:
             self._error(503, "router is in dry-run mode", "dry_run")
             return
@@ -1284,71 +1545,119 @@ class Handler(BaseHTTPRequestHandler):
         tokens, prompt, output = estimate_tokens(parsed, spec)
         headers = {k: v for k, v in self.headers.items()}
         client = getattr(self, "client_key", "local")
-        req = self.router.enqueue(key, tokens, body, backend, headers, client,
-                                  provider=provider, model_id=spec.model_id)
-
-        # -- usage tracking: queued -----------------------------------------
-        self.router.usage.record(UsageEntry(
-            seq=req.seq, key=self.client_key, provider=provider,
-            model_id=spec.model_id, status="queued", client=client,
-            request_start=time.time(), prompt_tokens=tokens,
-        ))
-
-        log.info(
-            "request #%d %s prompt~%d out~%d total~%d from %s",
-            req.seq, key, prompt, output, tokens, client,
-        )
-
+        session_id = session_key(headers, parsed)
+        streaming = bool(parsed.get("stream"))
         deadline = time.time() + self.router.max_wait_s
 
         # Streaming clients get headers and keepalives immediately, so a long
-        # queue wait does not look like a dead connection to OpenCode.
-        if parsed.get("stream"):
+        # wait (queue or a previous turn in the same session) does not look
+        # like a dead connection to OpenCode.
+        if streaming:
             self._sse_start()
-            if not self._wait_streaming(req, deadline):
-                return
+
+        # OpenCode sends a second request for a conversation while the first
+        # provider stream is still open (a steer/follow-up).  The engine
+        # allows one generation per named session and answers HTTP 409
+        # otherwise, which OpenCode retries until it gives up.  Wait for the
+        # previous turn here instead; the wait is bounded by max_wait_s and
+        # the client sees keepalives rather than an error.
+        session_lease = None
+        if session_id is not None:
             try:
-                self._proxy_stream(req, spec)
-            finally:
-                self.router.release(req)
-            return
-
-        while True:
-            if req.event.wait(1.0):
-                break
-            with self.router.lock:
-                if req.admitted:
-                    break
-            if time.time() >= deadline:
-                self.router.cancel(req)
-                self.router.usage.record(UsageEntry(
-                    seq=req.seq, key=self.client_key, provider=req.provider,
-                    model_id=req.model_id, status="timeout",
-                    client=req.client, request_start=req.created,
-                    error=f"queue wait exceeded {int(self.router.max_wait_s)}s",
-                    prompt_tokens=req.tokens,
-                ))
-                self._error(
-                    503,
-                    f"queue wait exceeded {int(self.router.max_wait_s)}s for {spec.model_id}",
-                    "queue_timeout",
-                )
+                session_lease = self._wait_session(session_id, deadline, streaming)
+            except (BrokenPipeError, ConnectionResetError, OSError):
                 return
-
-        if req.error:
-            self.router.usage.record(UsageEntry(
-                seq=req.seq, key=self.client_key, provider=req.provider,
-                model_id=req.model_id, status="error",
-                client=req.client, request_start=req.created,
-                error=req.error, prompt_tokens=req.tokens,
-            ))
-            self._error(503, req.error, "model_start_failed")
-            return
+            if session_lease is None:
+                message = (
+                    f"session {session_id} was busy for "
+                    f"{int(self.router.max_wait_s)}s; retry shortly"
+                )
+                if streaming:
+                    self._sse({"error": {"message": message,
+                                         "type": "session_busy_timeout"}})
+                else:
+                    self._error(503, message, "session_busy_timeout")
+                return
 
         try:
-            self._forward("POST", provider, backend, req.body, req)
+            # Re-check after the session wait: the queue can fill while a
+            # turn waits for its predecessor.
+            if self.router.queue_full():
+                message = (
+                    f"queue is full ({self.router.max_queue} requests); "
+                    "retry shortly"
+                )
+                if streaming:
+                    self._sse({"error": {"message": message, "type": "queue_full"}})
+                else:
+                    self._error(429, message, "queue_full")
+                return
+
+            req = self.router.enqueue(key, tokens, body, backend, headers, client,
+                                      provider=provider, model_id=spec.model_id)
+
+            # -- usage tracking: queued -------------------------------------
+            self.router.usage.record(UsageEntry(
+                seq=req.seq, key=self.client_key, provider=provider,
+                model_id=spec.model_id, status="queued", client=client,
+                request_start=time.time(), prompt_tokens=tokens,
+            ))
+
+            log.info(
+                "request #%d %s prompt~%d out~%d total~%d from %s%s",
+                req.seq, key, prompt, output, tokens, client,
+                f" session={session_id}" if session_id else "",
+            )
+
+            if streaming:
+                if not self._wait_streaming(req, deadline):
+                    return
+                try:
+                    self._proxy_stream(req, spec, deadline)
+                finally:
+                    self.router.release(req)
+                return
+
+            while True:
+                if req.event.wait(1.0):
+                    break
+                with self.router.lock:
+                    if req.admitted:
+                        break
+                if time.time() >= deadline:
+                    self.router.cancel(req)
+                    self.router.usage.record(UsageEntry(
+                        seq=req.seq, key=self.client_key, provider=req.provider,
+                        model_id=req.model_id, status="timeout",
+                        client=req.client, request_start=req.created,
+                        error=f"queue wait exceeded {int(self.router.max_wait_s)}s",
+                        prompt_tokens=req.tokens,
+                    ))
+                    self._error(
+                        503,
+                        f"queue wait exceeded {int(self.router.max_wait_s)}s "
+                        f"for {spec.model_id}",
+                        "queue_timeout",
+                    )
+                    return
+
+            if req.error:
+                self.router.usage.record(UsageEntry(
+                    seq=req.seq, key=self.client_key, provider=req.provider,
+                    model_id=req.model_id, status="error",
+                    client=req.client, request_start=req.created,
+                    error=req.error, prompt_tokens=req.tokens,
+                ))
+                self._error(503, req.error, "model_start_failed")
+                return
+
+            try:
+                self._forward("POST", provider, backend, req.body, req)
+            finally:
+                self.router.release(req)
         finally:
-            self.router.release(req)
+            if session_lease is not None:
+                self.router.release_session(session_id, session_lease)
 
     # -- streaming helpers ------------------------------------------------
 
@@ -1363,6 +1672,45 @@ class Handler(BaseHTTPRequestHandler):
     def _sse(self, payload: dict) -> None:
         self.wfile.write(b"data: " + json.dumps(payload).encode() + b"\n\n")
         self.wfile.flush()
+
+    def _sse_comment(self, text: str) -> None:
+        self.wfile.write(b": " + text.encode() + b"\n\n")
+        self.wfile.flush()
+
+    def _wait_session(
+        self, session_id: str, deadline: float, streaming: bool,
+    ) -> threading.Lock | None:
+        """Wait until no other request for this conversation is in flight.
+
+        Returns the held lock, or ``None`` when the deadline expires.  For
+        streaming clients, send SSE comments while waiting so OpenCode's
+        stream does not look idle; comments are invisible to the model and
+        do not become assistant content.
+        """
+        lock = self.router.session_lock(session_id)
+        announced = False
+        try:
+            while True:
+                if lock.acquire(timeout=1.0):
+                    self.router.mark_session_busy(session_id)
+                    if announced:
+                        log.info("session %s is free; forwarding", session_id)
+                    return lock
+                if time.time() >= deadline:
+                    return None
+                if not announced:
+                    announced = True
+                    self.router.mark_session_waiting(session_id)
+                    log.info(
+                        "session %s has a turn in flight; waiting", session_id
+                    )
+                if streaming:
+                    self._sse_comment(
+                        "waiting for the previous turn in this session"
+                    )
+        finally:
+            if announced:
+                self.router.mark_session_waiting_done(session_id)
 
     def _wait_streaming(self, req: Pending, deadline: float) -> bool:
         # There is no side channel to tell OpenCode "queued": the only
@@ -1422,7 +1770,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.router.cancel(req)
                 return False
 
-    def _proxy_stream(self, req: Pending, spec: Spec) -> None:
+    def _proxy_stream(
+        self, req: Pending, spec: Spec, deadline: float | None = None,
+    ) -> None:
         headers = {
             k: v for k, v in req.headers.items()
             if k.lower() not in STRIP_HEADERS
@@ -1432,11 +1782,40 @@ class Handler(BaseHTTPRequestHandler):
         first_chunk = True
         output_tokens = 0
         try:
-            conn = http.client.HTTPConnection(
-                "127.0.0.1", spec.port, timeout=DEFAULT_TIMEOUT_S
-            )
-            conn.request("POST", req.backend_path, body=req.body, headers=headers)
-            resp = conn.getresponse()
+            # Even with the per-session gate above, the engine can still see
+            # the previous generation for a moment after its stream ends.
+            # A 409 there is safe to retry: the rejected request did not
+            # generate anything.
+            while True:
+                conn = http.client.HTTPConnection(
+                    "127.0.0.1", spec.port, timeout=DEFAULT_TIMEOUT_S
+                )
+                conn.request(
+                    "POST", req.backend_path, body=req.body, headers=headers
+                )
+                resp = conn.getresponse()
+                if (
+                    resp.status == 409
+                    and deadline is not None
+                    and time.time() < deadline
+                ):
+                    raw = resp.read()
+                    conn.close()
+                    conn = None
+                    try:
+                        detail = json.loads(raw)["error"]["message"]
+                    except Exception:
+                        detail = raw.decode(errors="replace")[:500]
+                    log.info(
+                        "upstream %s still busy for #%d (%s); waiting",
+                        spec.key, req.seq, detail,
+                    )
+                    self._sse_comment(
+                        "waiting for the previous turn in this session"
+                    )
+                    time.sleep(1.0)
+                    continue
+                break
             if resp.status >= 400:
                 raw = resp.read()
                 try:
@@ -1734,13 +2113,44 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 
 def cmd_models(_args: argparse.Namespace) -> int:
+    store = ModelClassStore()
     print(f"{'key':9s} {'provider':16s} {'port':>5s} {'base':>6s} {'kv/tok':>7s} "
-          f"{'ctx':>6s} {'par':>3s}  pack")
+          f"{'ctx':>6s} {'par':>3s}  {'class':13s} pack")
     for s in SPECS:
         print(
             f"{s.key:9s} {s.provider:16s} {s.port:5d} {s.base_gb:5.1f}G "
-            f"{s.kv_kib:6.1f}K {s.context:6d} {s.parallel:3d}  {s.pack}"
+            f"{s.kv_kib:6.1f}K {s.context:6d} {s.parallel:3d}  "
+            f"{store.class_of(s.key):13s} {s.pack}"
         )
+    return 0
+
+
+def cmd_model(args: argparse.Namespace) -> int:
+    """Show or change the per-model access class."""
+    if args.action == "list":
+        store = ModelClassStore()
+        print(f"{'key':9s} {'class':13s} model id")
+        for s in SPECS:
+            print(f"{s.key:9s} {store.class_of(s.key):13s} {s.model_id}")
+        print("\nClasses: unrestricted = every key holder; testing = every key "
+              "holder except\nkeys granted fewer classes; restricted = only "
+              "keys granted that class.\nModels missing from model-classes.json "
+              "are unrestricted. The router picks\nfile changes up live, but "
+              "change key grants with `key classes NAME`.")
+        return 0
+
+    spec = BY_KEY.get(args.key) or BY_MODEL_ID.get(args.key)
+    if not spec:
+        print(f"unknown model {args.key!r}", file=sys.stderr)
+        return 2
+    if args.klass not in MODEL_CLASSES:
+        print(f"unknown class {args.klass!r}; classes: "
+              + ", ".join(MODEL_CLASSES), file=sys.stderr)
+        return 2
+    mapping = load_model_classes()
+    mapping[spec.key] = args.klass
+    save_model_classes(mapping)
+    print(f"{spec.key} ({spec.model_id}) is now class {args.klass}")
     return 0
 
 
@@ -1876,7 +2286,7 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
 
     # an unfinished download is rejected before anything is evicted
     missing = Spec(
-        key="x", provider="x", port=9, script="x.sh", pack="No-Such-Pack",
+        key="x", provider="x", port=9, pack="No-Such-Pack",
         model_id="x", base_gb=1, kv_kib=1, parallel=1, context=1, output=1,
     )
     assert preflight(missing) is not None
@@ -1888,6 +2298,23 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     assert ks.lookup("") is None
     assert hash_key("x") == hashlib.sha256(b"x").hexdigest()
     assert new_key().startswith(KEY_PREFIX)
+
+    # model classes: models without an entry are unrestricted; a key's
+    # class grant gates which models it can use; admin/no-auth see all
+    mc = ModelClassStore(loader=lambda: {"9b": "testing",
+                                          "flashnext": "restricted"})
+    assert mc.class_of("9b") == "testing"
+    assert mc.class_of("27b") == "unrestricted"  # not in the mapping
+    ks2 = KeyStore("mtr_admin", mc, loader=lambda: {
+        "brady": {"hash": "", "classes": ["unrestricted"]},
+        "sean": {"hash": "", "classes": ["unrestricted", "testing", "restricted"]},
+        "alice": {"hash": ""},  # default grant: unrestricted + testing
+    })
+    assert ks2.allowed_models("brady") == {"27b", "35b", "inkling"}
+    assert ks2.allowed_models("sean") == set(BY_KEY)
+    assert ks2.allowed_models("alice") == {"9b", "27b", "35b", "inkling"}
+    assert ks2.allowed_models("admin") is None
+    assert ks2.allowed_models("no-auth") is None
 
     # usage logger: basic round-trip
     ul = UsageLogger()
@@ -1906,6 +2333,40 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     assert summary["total_requests"] >= 1
     assert "by_key" in summary
     assert "by_model" in summary
+
+    # session keys mirror the engine's named-session resolution
+    assert session_key({"X-Mtplx-Session-Id": "ses_1"}, {}) == "ses_1"
+    assert session_key({"x-session-affinity": "ses_2"}, {}) == "ses_2"
+    assert session_key(
+        {"x-session-affinity": "ses_2", "x-mtplx-request-kind": "title"}, {}
+    ) is None
+    assert session_key({}, {"metadata": {"session_id": "ses_3"}}) == "ses_3"
+    assert session_key({}, {}) is None
+    assert session_key(
+        {"x-claude-code-session-id": "cc", "x-claude-code-agent-id": "a1"}, {}
+    ) == "cc:agent:a1"
+
+    # per-session lock serializes a second turn until the first releases
+    r4 = Router(dry_run=True, adopt=False)
+    lock = r4.session_lock("ses_4")
+    assert lock.acquire(timeout=1)
+    r4.mark_session_busy("ses_4")
+    acquired: list[bool] = []
+
+    def _second_turn() -> None:
+        acquired.append(lock.acquire(timeout=5))
+        if acquired[-1]:
+            r4.mark_session_busy("ses_4")
+
+    t = threading.Thread(target=_second_turn)
+    t.start()
+    time.sleep(0.2)
+    assert acquired == []
+    r4.release_session("ses_4", lock)
+    t.join(timeout=2)
+    assert acquired == [True]
+    assert not t.is_alive()
+    r4.release_session("ses_4", lock)
 
     print("selftest ok")
     return 0
@@ -1976,10 +2437,12 @@ def cmd_key(args: argparse.Namespace) -> int:
         if not keys:
             print("no remote keys")
             return 0
-        print(f"\n{'name':20s} {'created':12s} label")
+        print(f"\n{'name':20s} {'created':12s} {'classes':28s} label")
         for name in sorted(keys):
             meta = keys[name]
-            print(f"{name:20s} {str(meta.get('created', '-')):12s} {meta.get('label', '')}")
+            grant = meta.get("classes")
+            ctxt = ",".join(grant) if grant else "default"
+            print(f"{name:20s} {str(meta.get('created', '-')):12s} {ctxt:28s} {meta.get('label', '')}")
         return 0
 
     if not args.name:
@@ -1995,21 +2458,64 @@ def cmd_key(args: argparse.Namespace) -> int:
         print(f"revoked {args.name}")
         return 0
 
+    # parse the class grant (used by both `add` and `classes`)
+    grant: list[str] = []
+    if args.classes:
+        for token in args.classes.split(","):
+            token = token.strip()
+            if not token:
+                continue
+            if token not in MODEL_CLASSES:
+                print(f"unknown model class {token!r}; classes: "
+                      + ", ".join(MODEL_CLASSES), file=sys.stderr)
+                return 2
+            if token not in grant:
+                grant.append(token)
+        if not grant:
+            print("--classes must name at least one class", file=sys.stderr)
+            return 2
+        grant = sorted(grant, key=MODEL_CLASSES.index)
+
+    if action == "classes":
+        if args.name not in keys:
+            print(f"no such key: {args.name}", file=sys.stderr)
+            return 1
+        if not grant:
+            keys[args.name].pop("classes", None)
+            save_keys(keys)
+            print(f"{args.name}: back to the default grant "
+                  f"({', '.join(DEFAULT_KEY_CLASSES)})")
+            return 0
+        keys[args.name]["classes"] = grant
+        save_keys(keys)
+        print(f"{args.name}: granted {', '.join(grant)}")
+        return 0
+
     # add
     if args.name in keys and not args.force:
         print(f"key {args.name} already exists; rm it first or pass --force", file=sys.stderr)
         return 1
+
     key = new_key()
-    keys[args.name] = {
+    entry = {
         "hash": hash_key(key),
         "created": time.strftime("%Y-%m-%d"),
         "label": args.label,
     }
+    if grant:
+        entry["classes"] = grant
+    keys[args.name] = entry
     save_keys(keys)
     print(f"key for {args.name} (shown once):\n\n  {key}\n")
+    effective = grant or list(DEFAULT_KEY_CLASSES)
+    allowed = ModelClassStore().allowed_keys(set(effective))
+    print("Allowed models: " + ", ".join(
+        f"{s.key} ({s.model_id})" for s in SPECS if s.key in allowed
+    ) + "\n")
     print("Remote OpenCode provider settings:\n")
     print(f'  "apiKey": "{key}"')
-    print('  "baseURL": "https://YOUR-HOST/mtplx-27b/v1"')
+    first = next((s for s in SPECS if s.key in allowed), BY_KEY["27b"])
+    print(f'  "baseURL": "https://YOUR-HOST/{first.provider}/v1"')
     print("\nThe key is stored only as a sha256 hash; revoke with:")
     print(f"  {Path(sys.argv[0]).name} key rm {args.name}")
     return 0
@@ -2046,6 +2552,12 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("models", help="print the model catalogue")
     s.set_defaults(func=cmd_models)
 
+    s = sub.add_parser("model", help="show or change model access classes")
+    s.add_argument("action", choices=("list", "set"), nargs="?", default="list")
+    s.add_argument("key", nargs="?", help="model key or id (for set)")
+    s.add_argument("klass", nargs="?", help="unrestricted|testing|restricted (for set)")
+    s.set_defaults(func=cmd_model)
+
     s = sub.add_parser("check", help="verify each pack is fully downloaded")
     s.set_defaults(func=cmd_check)
 
@@ -2070,9 +2582,13 @@ def main(argv: list[str] | None = None) -> int:
     s.set_defaults(func=cmd_usage)
 
     s = sub.add_parser("key", help="manage remote API keys")
-    s.add_argument("action", choices=("add", "rm", "list", "show"), nargs="?", default="list")
+    s.add_argument("action", choices=("add", "rm", "list", "show", "classes"), nargs="?", default="list")
     s.add_argument("name", nargs="?")
     s.add_argument("--label", default="")
+    s.add_argument("--classes", default="",
+                   help="comma-separated model classes this key may use "
+                        "(e.g. unrestricted,testing); default: all except "
+                        "restricted")
     s.add_argument("--force", action="store_true")
     s.set_defaults(func=cmd_key)
 

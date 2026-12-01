@@ -69,7 +69,8 @@ polls this service (multi-hour timeout).
 ## Host Setup (MacBook)
 
 The host runs the router and model downloads. See `mtplx-router.sh` and
-`mtplx-router.py` for the core.
+`mtplx-router.py` for the core, and `mtplx-serve.sh` plus `model-config/`
+for the model daemons (one launcher script, one config file per model).
 
 ### Router management
 
@@ -79,16 +80,63 @@ cd ~/repos/mtplx-host
 ./mtplx-router.sh stop     # stop the router
 ./mtplx-router.sh check    # verify all 5 endpoints
 ./mtplx-router.sh key add <name>   # create a key for a remote user
+                                 # (add --classes unrestricted,testing to
+                                 #  grant specific model classes; default:
+                                 #  all classes except restricted)
+./mtplx-router.sh key classes <name> --classes ...  # regrant an
+                                 # existing key without re-issuing it
 ./mtplx-router.sh key rm <name>    # revoke a user's key
-./mtplx-router.sh key list           # list all users
+./mtplx-router.sh key list           # list all users (with class grants)
 ./mtplx-router.sh key show <name>    # show a key (shown once at creation)
+./mtplx-router.sh model list         # per-model access class
+./mtplx-router.sh model set <key> <class>  # assign a model to
+                                 # unrestricted | testing | restricted
 ```
+
+Models belong to one of three access classes (`~/.mtplx/model-classes.json`;
+models missing from that file are `unrestricted`): `unrestricted` = every
+key holder may use it; `testing` = every key holder except those whose key
+is granted fewer classes (e.g. Brady, granted only `unrestricted`);
+`restricted` = only keys explicitly granted it (Sean, Anlang, and the
+admin key). All five current models are `unrestricted`; new models should
+be added to `testing` or `restricted` with `model set`. Key grants live
+in `~/.mtplx/router-keys.json` (`classes` per key entry; keys without a
+grant default to `unrestricted` + `testing`). The admin key and `--no-auth`
+bypass class gating.
+
+### Model daemons
+
+All five model launchers live in one script; per-model settings live in
+`model-config/<model>.conf`:
+
+```bash
+./mtplx-serve.sh 9b start          # start a model (args from its conf)
+./mtplx-serve.sh 27b status        # check one daemon
+./mtplx-serve.sh 35b parallel=off  # start with 1 decode (serial)
+./mtplx-serve.sh flashnext session-cache=16 parallel=agent
+```
+
+The router normally starts and stops models on its own; use these commands
+only to intervene manually. Each conf declares its memory estimate
+(`BASE_GB` for weights plus runtime overhead, `KV_KIB` per token, plus
+`PARALLEL`/`CONTEXT_WINDOW`); the router and the launcher both read those
+numbers instead of hardcoding any per-model rule. Flash-Next reserves
+80 GB against the router's 90 GB budget, so nothing else can co-load with
+it in practice — but that falls out of the estimates, and you stop the
+other daemons first only if memory gets tight.
 
 ### Key management
 
 Keys are stored as SHA-256 hashes in `~/.mtplx/router-keys.json`. They are shown
 **once** at creation time — not re-readable later. To re-issue a key, use
 `key rm` then `key add --force`.
+
+Each key entry may carry a `"classes"` grant listing the model access
+classes it may use (entries without one default to `unrestricted` and
+`testing`). The router rejects chat requests for models whose class the
+key does not hold with HTTP 403 `model_not_allowed`, and `/v1/models`
+only lists the allowed models. The admin key can use every model
+regardless of class.
 
 Current users: *(see `mtplx-router.sh key list` on the host)*
 

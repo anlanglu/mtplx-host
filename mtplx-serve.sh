@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
-# Start/stop Qwen3.8-Flash-Next-MTPLX-Bare-Speed (MTPLX Qwen3.8 Flash-Next Bare Speed) on port 8004.
+# Start/stop an MTPLX model daemon.
 #
-# Qwen 3.8 Flash-Next is 125B-A6B: ~74 GB resident weights plus a 32 GB
-# n-gram table streamed from SSD, peaking at ~78 GiB while serving. Run it
-# ALONE on this 128 GB machine; stop the other daemons first.
+# All five model launchers (9B, 27B, 35B, Inkling, Flash-Next) used to be
+# near-identical scripts that differed only in configuration. They now share
+# this one script; the per-model settings live in model-config/<model>.conf.
 #
-# Usage: mtplx-flashnext.sh [start|stop|status] [session-cache=off|on|<GB>]
-#                                  [parallel=off|agent|throughput]
+# Usage: mtplx-serve.sh <model> [start|stop|status]
+#                       [session-cache=off|on|<GB>]
+#                       [parallel=off|agent|throughput]
 #
+#   <model>             9b | 27b | 35b | inkling | flashnext
 #   session-cache=off   disable the on-disk KV prefix cache (default)
 #   session-cache=on    enable it with MTPLX's automatic disk budget
 #   session-cache=16    enable it capped at 16 GB (disk and RAM bank)
 #
-#   parallel=N          N concurrent decodes, 1-16 (default: 4)
+#   parallel=N          N concurrent decodes, 1-16 (default: per model)
 #   parallel=agent      alias for 4
 #   parallel=throughput alias for 8
 #   parallel=off        alias for 1; serialize, one decode at a time
@@ -20,46 +22,77 @@
 # A bare "session-cache=..." or "parallel=..." implies "start".
 set -euo pipefail
 
-NAME="MTPLX Qwen3.8 Flash-Next Bare Speed"
-PACK="Qwen3.8-Flash-Next-MTPLX-Bare-Speed"
-REPO="Youssofal/$PACK"
-PORT=8004
-MODEL_ID="mtplx-flash-next-bare-speed"
-MODEL="$HOME/.mtplx/models/Youssofal--$PACK"
-LOG="$HOME/.mtplx/logs/mtplx-flashnext.log"
-OPENCODE_MODEL="mtplx-flashnext/$MODEL_ID"
-DEFAULT_BANK="6G"
-
-# 64k at q8 keeps each concurrent session's KV cache bounded, matching the
-# other launchers. Raise both this and the matching limit.context in
-# opencode.jsonc together if you need more room.
-CONTEXT_WINDOW=65536
-KV_QUANT=q8
-
-CACHE_MODE=off
-CACHE_MAX=""
-BANK_MAX="$DEFAULT_BANK"
-
-PARALLEL=4
-SCHED_ARGS=(--scheduler-mode ar_batch --batching-preset agent \
-            --max-active-requests 4 --decode-batch-max 4)
-STATE_DIR="$HOME/.mtplx/run"
-STATE_FILE="$STATE_DIR/mtplx-flashnext.mode"
-
-is_up() { curl -fsS -m 2 "http://127.0.0.1:$PORT/v1/models" >/dev/null 2>&1; }
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+CONFIG_DIR="$SCRIPT_DIR/model-config"
 
 usage() {
-  echo "Usage: $(basename "$0") [start|stop|status] [session-cache=off|on|<GB>] [parallel=off|agent|throughput]" >&2
+  local models
+  models=$(ls "$CONFIG_DIR" 2>/dev/null | sed 's/\.conf$//' | tr '\n' ' ')
+  echo "Usage: $(basename "${BASH_SOURCE[0]}") <model> [start|stop|status] [session-cache=off|on|<GB>] [parallel=off|agent|throughput]" >&2
+  echo "  <model>             one of: $models" >&2
   echo "  session-cache=off   disable the on-disk KV prefix cache (default)" >&2
   echo "  session-cache=on    enable it with MTPLX's automatic disk budget" >&2
   echo "  session-cache=16    enable it capped at 16 GB (disk and RAM bank)" >&2
-  echo "  parallel=N          N concurrent decodes, 1-16 (default: 4)" >&2
+  echo "  parallel=N          N concurrent decodes, 1-16 (default: per model)" >&2
   echo "  parallel=agent      alias for 4" >&2
   echo "  parallel=throughput alias for 8" >&2
   echo "  parallel=off        alias for 1; serialize, one decode at a time" >&2
   echo "  A bare 'session-cache=...' or 'parallel=...' implies 'start'." >&2
 }
 
+# Settings a conf file must provide (see model-config/*.conf):
+#   NAME, PACK, PORT, MODEL_ID, PROVIDER, DEFAULT_BANK, CONTEXT_WINDOW,
+#   KV_QUANT, PARALLEL, SCHED_MODE, PROFILE, DEPTH
+# Optional settings, defaulted here so a conf file can omit them:
+#   CHAT_TEMPLATE   --chat-template-profile to pass to mtplx serve
+#   CHECK_FILES     space-separated files that must exist under MODEL_PATH
+#   CHECK_DOWNLOAD  1 = also refuse to start while *.incomplete shards exist
+CHAT_TEMPLATE=""
+CHECK_FILES=""
+CHECK_DOWNLOAD=0
+
+MODEL="${1:-}"
+shift || true
+
+if [ -z "$MODEL" ]; then
+  echo "Missing model name." >&2
+  usage
+  exit 2
+fi
+
+CONFIG="$CONFIG_DIR/$MODEL.conf"
+if [ ! -f "$CONFIG" ]; then
+  echo "Unknown model '$MODEL'." >&2
+  usage
+  exit 2
+fi
+# shellcheck source=/dev/null
+source "$CONFIG"
+
+# A new conf file that forgets a required setting should fail loudly rather
+# than start a half-configured daemon.
+for var in NAME PACK PORT MODEL_ID PROVIDER DEFAULT_BANK CONTEXT_WINDOW \
+           KV_QUANT PARALLEL SCHED_MODE PROFILE DEPTH; do
+  if [ -z "${!var:-}" ]; then
+    echo "Config $CONFIG does not set $var" >&2
+    exit 1
+  fi
+done
+
+REPO="Youssofal/$PACK"
+MODEL_PATH="$HOME/.mtplx/models/Youssofal--$PACK"
+LOG="$HOME/.mtplx/logs/mtplx-$MODEL.log"
+OPENCODE_MODEL="$PROVIDER/$MODEL_ID"
+STATE_DIR="$HOME/.mtplx/run"
+STATE_FILE="$STATE_DIR/mtplx-$MODEL.mode"
+
+CACHE_MODE=off
+CACHE_MAX=""
+BANK_MAX="$DEFAULT_BANK"
+
+# Session-cache handling is identical for every model: "off" disables the
+# on-disk KV prefix cache, "on" lets MTPLX pick the budget, and a number
+# caps it (which also caps the RAM bank).
 parse_cache() {
   local spec n
   spec=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
@@ -85,7 +118,9 @@ parse_cache() {
   esac
 }
 
-parse_parallel() {
+# Decode width follows the requested number; the scheduler mode comes from
+# the conf file, because not every architecture supports batched decoding.
+apply_parallel() {
   local spec n preset
   spec=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
   case "$spec" in
@@ -111,10 +146,13 @@ parse_parallel() {
     SCHED_ARGS=(--scheduler-mode serial --batching-preset solo)
   else
     if (( n <= 4 )); then preset=agent; else preset=throughput; fi
-    SCHED_ARGS=(--scheduler-mode ar_batch --batching-preset "$preset" \
+    SCHED_ARGS=(--scheduler-mode "$SCHED_MODE" --batching-preset "$preset" \
                 --max-active-requests "$n" --decode-batch-max "$n")
   fi
 }
+
+SCHED_ARGS=()
+apply_parallel "$PARALLEL"
 
 cache_label() {
   if [ "$CACHE_MODE" = "off" ]; then
@@ -139,10 +177,13 @@ show_cache() {
   fi
 }
 
+is_up() { curl -fsS -m 2 "http://127.0.0.1:$PORT/v1/models" >/dev/null 2>&1; }
+
 cmd="${1:-start}"
 shift || true
 
 cache_spec=""
+parallel_spec=""
 if [ "$cmd" != "${cmd#session-cache=}" ]; then
   cache_spec="${cmd#session-cache=}"
   cmd=start
@@ -158,13 +199,25 @@ for arg in "$@"; do
     *) echo "Unknown argument: $arg" >&2; usage; exit 2 ;;
   esac
 done
-[ -n "$cache_spec" ] && parse_cache "$cache_spec"
-[ -n "${parallel_spec:-}" ] && parse_parallel "$parallel_spec"
+if [ -n "$cache_spec" ]; then parse_cache "$cache_spec"; fi
+if [ -n "${parallel_spec:-}" ]; then apply_parallel "$parallel_spec"; fi
 
 CACHE_ARGS=(--ssd-session-cache "$CACHE_MODE")
 if [ -n "$CACHE_MAX" ]; then
   CACHE_ARGS+=(--ssd-session-cache-max-size "$CACHE_MAX")
 fi
+
+# The full command line for mtplx serve, assembled from the conf settings.
+SERVE_ARGS=(--host 127.0.0.1 --port "$PORT" --model "$MODEL_PATH"
+            --profile "$PROFILE" --depth "$DEPTH" --generation-mode mtp
+            --reasoning auto --reasoning-effort medium
+            --context-window "$CONTEXT_WINDOW"
+            --paged-kv-quantization "$KV_QUANT")
+if [ -n "$CHAT_TEMPLATE" ]; then
+  SERVE_ARGS+=(--chat-template-profile "$CHAT_TEMPLATE")
+fi
+SERVE_ARGS+=("${SCHED_ARGS[@]}" --retrieval-max-resident 2 "${CACHE_ARGS[@]}"
+             --no-stats-footer --yes)
 
 case "$cmd" in
   start)
@@ -172,18 +225,18 @@ case "$cmd" in
       echo "$NAME is already running on port $PORT."
       echo "  Model: $PACK"
       show_cache
-      echo "To change session-cache, stop it first: $(basename "$0") stop"
+      echo "To change session-cache, stop it first: $(basename "${BASH_SOURCE[0]}") $MODEL stop"
       exit 0
     fi
     command -v mtplx >/dev/null || { echo "mtplx not found in PATH" >&2; exit 1; }
-    [ -d "$MODEL" ] || { echo "Model not found: $MODEL" >&2; exit 1; }
-    for f in config.json tokenizer.json model.safetensors.index.json mtplx_runtime.json mtp.safetensors ngram-table.safetensors; do
-      [ -f "$MODEL/$f" ] || {
+    [ -d "$MODEL_PATH" ] || { echo "Model not found: $MODEL_PATH" >&2; exit 1; }
+    for f in $CHECK_FILES; do
+      [ -f "$MODEL_PATH/$f" ] || {
         echo "Model is incomplete: missing $f (download still running?)" >&2
         exit 1
       }
     done
-    if compgen -G "$MODEL/*.incomplete" >/dev/null; then
+    if [ "$CHECK_DOWNLOAD" = 1 ] && compgen -G "$MODEL_PATH/*.incomplete" >/dev/null; then
       echo "Model is incomplete: download shards are still being written" >&2
       exit 1
     fi
@@ -195,14 +248,7 @@ case "$cmd" in
     echo "Parallel: $PARALLEL concurrent"
     echo "$PARALLEL" > "$STATE_FILE"
     MTPLX_SESSION_BANK_MAX_BYTES="$BANK_MAX" nohup mtplx serve \
-      --host 127.0.0.1 --port "$PORT" --model "$MODEL" \
-      --profile turbo --depth 3 --generation-mode mtp \
-      --reasoning auto --reasoning-effort medium \
-      --context-window "$CONTEXT_WINDOW" \
-      --paged-kv-quantization "$KV_QUANT" \
-      "${SCHED_ARGS[@]}" \
-      --retrieval-max-resident 2 "${CACHE_ARGS[@]}" \
-      --no-stats-footer --yes >>"$LOG" 2>&1 &
+      "${SERVE_ARGS[@]}" >>"$LOG" 2>&1 &
     pid=$!
     for _ in $(seq 1 90); do
       if is_up; then
