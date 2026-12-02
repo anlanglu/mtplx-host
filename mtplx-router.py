@@ -221,7 +221,7 @@ BY_MODEL_ID = {s.model_id: s for s in SPECS}
 BY_MODEL_ID.update({f"{s.provider}/{s.model_id}": s for s in SPECS})
 
 DEFAULT_PORT = 8100
-DEFAULT_BUDGET_GB = 90.0     # MTPLX's own ceiling is 90 GiB on a 128 GB Mac
+DEFAULT_BUDGET_GB = 100.0    # was 90; raised so flash-next (80) can co-locate with the 9B
 DEFAULT_MARGIN_GB = 6.0      # headroom for macOS + OpenCode
 DEFAULT_IDLE_S = 900.0       # stop an idle daemon after 15 minutes
 DEFAULT_MAX_WAIT_S = 3600.0  # give up on a queued request after an hour

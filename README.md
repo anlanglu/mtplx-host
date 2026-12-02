@@ -121,7 +121,7 @@ only to intervene manually. Each conf declares its memory estimate
 (`BASE_GB` for weights plus runtime overhead, `KV_KIB` per token, plus
 `PARALLEL`/`CONTEXT_WINDOW`); the router and the launcher both read those
 numbers instead of hardcoding any per-model rule. Flash-Next reserves
-80 GB against the router's 90 GB budget, so nothing else can co-load with
+80 GB against the router's 100 GB budget, so only the 9B can co-load with
 it in practice — but that falls out of the estimates, and you stop the
 other daemons first only if memory gets tight.
 
