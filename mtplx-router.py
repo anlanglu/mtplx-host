@@ -2631,7 +2631,7 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
         {"type": "text", "text": "x"},
         {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}}]}]}
     assert count_images(img) == 1 and count_images({"messages": []}) == 0
-    assert not BY_KEY["sushi"].vision, "sushi is text-only (VISION=no)"
+    assert BY_KEY["sushi"].vision
     print("selftest ok")
     return 0
 

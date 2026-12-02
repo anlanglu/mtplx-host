@@ -273,8 +273,14 @@ case "$cmd" in
     echo "Parallel: $PARALLEL concurrent"
     echo "$PARALLEL" > "$STATE_FILE"
     if [ "$ENGINE" = sushi ]; then
+      # VISION=no in the conf serves text only (saves ~1 GB); otherwise load
+      # the vision tower (--vision is required on SSD-streamed loads).
+      case "${VISION:-yes}" in
+        no|false|0|off) SUSHI_VISION_FLAG=--no-vision ;;
+        *) SUSHI_VISION_FLAG=--vision ;;
+      esac
       nohup sushi serve --model "$MODEL_PATH" --host 127.0.0.1 --port "$PORT" \
-        --no-vision --ctx-size "$CONTEXT_WINDOW" --kv-quant 8 \
+        $SUSHI_VISION_FLAG --ctx-size "$CONTEXT_WINDOW" --kv-quant 8 \
         --max-concurrent "$PARALLEL" >>"$LOG" 2>&1 &
       tries=140   # loading ~60 GB of weights; stay under the router's 300 s
     else
