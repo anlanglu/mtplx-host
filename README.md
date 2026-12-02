@@ -40,7 +40,7 @@ There is a further capability, but it is **not** a router chat model:
 
 Jobs are serialised through one FIFO queue (the CLI reloads weights per
 call), so roughly 30 s per 1024² image plus any queue wait. It is exposed
-to the tailnet with `tailscale serve --bg --set-path /image
+to the tailnet with `tailscale funnel --bg --set-path /image
 http://127.0.0.1:8006` and managed by the launchd agent
 `com.anlanglu.mtplx-image` (installed from `launchd/`). Remote users do
 **not** install anything for it: their `mtplx-image-generation` OpenCode
@@ -64,7 +64,7 @@ competes with itself. H3-Video is *slow*: a 5 s clip takes roughly 9 min
 per sampling step and a 15 s clip about 1 h per step, so jobs need hours,
 and the service enforces a 6 h timeout per job. Canvas options are limited
 to `16x9 / 9x16 / 1x1 / 4x3 / 3x4` (H3 is trained for a 768-px short
-edge). Exposed with `tailscale serve --bg --set-path /video
+edge). Exposed with `tailscale funnel --bg --set-path /video
 http://127.0.0.1:8005`, managed by launchd agent `com.anlanglu.mtplx-video`,
 and covered by the same MiniMax Community License caveat as H3-Image.
 Like image generation, remote users install nothing extra — the
@@ -78,7 +78,7 @@ polls this service (multi-hour timeout).
 with the same job API as image/video on `127.0.0.1:8009`
 (`GET /v1/jobs/<id>/model` returns the GLB; `/health` reports `ready: false`
 plus the reason until the CLI exists). Launchd agent
-`com.anlanglu.mtplx-3d`; route `tailscale serve --bg --set-path /3d
+`com.anlanglu.mtplx-3d`; route `tailscale funnel --bg --set-path /3d
 http://127.0.0.1:8009`. Pipelines `512` / `1024` / `1024_cascade` lease
 24 / 27 / 30 GB. Original Microsoft TRELLIS (v1) is CUDA-only and is not
 served.
@@ -237,8 +237,16 @@ configured during Tailscale setup. Serve config routes:
 
 > **Never point `/` at the static server (8199).** The model API is served by
 > the router at 8100; the Python static server cannot handle POST, so every
-> model request will fail with HTTP 501. Add new static routes with
-> `tailscale serve --bg --set-path /<name> <target>` instead of re-mapping `/`.
+> model request will fail with HTTP 501. Add new routes with
+> `tailscale funnel --bg --set-path /<name> <target>` instead of re-mapping `/`.
+
+> **Use `funnel`, not `serve`, when adding routes.** The host is published with
+> Funnel (public internet: the luckysourdough.com status page and off-tailnet
+> clients depend on it). `tailscale serve --set-path ...` silently switches
+> Funnel **off** for the whole host, leaving it "tailnet only". After any
+> route change, check `tailscale serve status` says `(Funnel on)` and
+> `curl -s -o /dev/null -w '%{http_code}' https://<host>.ts.net/status/status.json`
+> returns 200.
 
 ### Status page
 
