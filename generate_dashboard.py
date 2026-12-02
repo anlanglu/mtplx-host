@@ -436,6 +436,127 @@ data["hourly"] = {"labels": sorted_hours, "values": [hourly_requests.get(h, 0) f
 
 data["duration"] = {"hist": hist(req_durations, 20, 40)}
 
+# ── context sizes per request (router usage.jsonl "done" lines) ─────────────
+# New lines carry real_prompt (engine-counted), est_prompt (router estimate),
+# ctx_limit, cold_start and so on; lines from before that was added have none
+# of them and are skipped here.
+
+CTX_EDGES = [(0, 2000, "<2k"), (2000, 8000, "2–8k"), (8000, 32000, "8–32k"),
+             (32000, 64000, "32–64k"), (64000, 128000, "64–128k"), (128000, 10**9, "128k+")]
+
+def ctx_of(r):
+    return safe_int(r, "real_prompt") or safe_int(r, "est_prompt")
+
+ctx_recs = [r for r in done_records if ctx_of(r) > 0 and safe_int(r, "ctx_limit") > 0]
+ctx_by_model = defaultdict(list)
+for r in ctx_recs:
+    ctx_by_model[record_provider(r)].append(r)
+
+def ctx_buckets(recs):
+    counts = [0] * len(CTX_EDGES)
+    for r in recs:
+        c = ctx_of(r)
+        for i, (lo, hi, _) in enumerate(CTX_EDGES):
+            if lo <= c < hi:
+                counts[i] += 1
+                break
+    return counts
+
+ctx_models = {}
+for m, recs in ctx_by_model.items():
+    sizes = [ctx_of(r) for r in recs]
+    limit = max(safe_int(r, "ctx_limit") for r in recs)
+    ratios = [safe_int(r, "real_prompt") / safe_int(r, "est_prompt") for r in recs
+              if safe_int(r, "real_prompt") > 0 and safe_int(r, "est_prompt") > 0]
+    cached = sum(safe_int(r, "real_cached") for r in recs)
+    real_total = sum(safe_int(r, "real_prompt") for r in recs)
+    ctx_models[m] = {
+        "n": len(recs), "limit": limit,
+        "p50": int(percentile(sizes, 50)), "p95": int(percentile(sizes, 95)), "max": max(sizes),
+        "over80": sum(1 for c in sizes if c >= 0.8 * limit),
+        "cachePct": round(100 * cached / real_total, 1) if real_total else None,
+        "estRatio": round(percentile(ratios, 50), 2) if ratios else None,
+        "buckets": ctx_buckets(recs),
+    }
+
+data["context"] = {
+    "since": epoch_to_str(min((safe_float(r, "request_start") for r in ctx_recs), default=0)),
+    "labels": [e[2] for e in CTX_EDGES],
+    "count": len(ctx_recs),
+    "buckets": ctx_buckets(ctx_recs),
+    "models": ctx_models,
+    "coldStarts": sum(1 for r in done_records if r.get("cold_start")),
+    "evictions": sum(len([x for x in str(r.get("evicted", "")).split(",") if x]) for r in done_records),
+    "withImages": sum(1 for r in done_records if safe_int(r, "images") > 0),
+}
+
+# ── host resource usage (mtplx-telemetry.py -> host-metrics.jsonl) ──────────
+
+def load_host_samples(days=7):
+    cutoff = datetime.now(timezone.utc).timestamp() - days * 86400
+    out, meta = [], {}
+    for fp in sorted(glob.glob(f"{LOG_DIR}/host-metrics.jsonl*")):
+        with open(fp) as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if r.get("type") == "meta":
+                    meta = r
+                elif r.get("ts", 0) >= cutoff:
+                    out.append(r)
+    return out, meta
+
+def dig(rec, path):
+    for k in path.split("."):
+        rec = rec.get(k) if isinstance(rec, dict) else None
+    return rec
+
+host_samples, host_meta = load_host_samples(7)
+if host_samples:
+    by_hour = defaultdict(list)
+    for r in host_samples:
+        by_hour[datetime.fromtimestamp(r["ts"], tz=timezone.utc).strftime("%Y-%m-%d %H:00")].append(r)
+    def series(path, fn):
+        vals = []
+        for h in sorted(by_hour):
+            xs = [x for x in (dig(r, path) for r in by_hour[h]) if isinstance(x, (int, float))]
+            vals.append(round(fn(xs), 1) if xs else 0)
+        return vals
+    busy_cpu = lambda rs: [100 - r["cpu"]["idle"] for r in rs if "idle" in r.get("cpu", {})]
+    cpu_hour = []
+    for h in sorted(by_hour):
+        xs = busy_cpu(by_hour[h])
+        cpu_hour.append(round(sum(xs) / len(xs), 1) if xs else 0)
+    allv = lambda path: [x for x in (dig(r, path) for r in host_samples) if isinstance(x, (int, float))]
+    ram = host_meta.get("ram_gb") or 0
+    data["host"] = {
+        "chip": host_meta.get("chip", ""), "ramGb": ram,
+        "samples": len(host_samples),
+        "since": epoch_to_str(host_samples[0]["ts"]),
+        "hours": sorted(by_hour),
+        "memUsedPeak": series("mem.used", max), "memUsedAvg": series("mem.used", lambda x: sum(x) / len(x)),
+        "gpuAvg": series("gpu.device", lambda x: sum(x) / len(x)), "gpuPeak": series("gpu.device", max),
+        "cpuAvg": cpu_hour,
+        "reservedPeak": series("router.used_gb", max),
+        "summary": {
+            "memUsedP95": round(percentile(allv("mem.used"), 95), 1),
+            "memUsedMax": round(max(allv("mem.used") or [0]), 1),
+            "gpuAllocMax": round(max(allv("gpu.alloc") or [0]), 1),
+            "swapMax": round(max(allv("mem.swap_used") or [0]), 1),
+            "reservedMax": round(max(allv("router.used_gb") or [0]), 1),
+            "budget": next((r["router"]["budget_gb"] for r in reversed(host_samples)
+                            if r.get("router", {}).get("budget_gb")), None),
+            "pressureSamples": sum(1 for r in host_samples if r["mem"].get("pressure", 1) > 1),
+            "swapoutSamples": sum(1 for r in host_samples if r["mem"].get("swapout_s", 0) > 0),
+            "throttledSamples": sum(1 for r in host_samples
+                                    if (r.get("therm") or {}).get("cpu_speed_limit", 100) < 100),
+            "busyPct": round(100 * sum(1 for r in host_samples if (r.get("router") or {}).get("active"))
+                             / len(host_samples), 1),
+        },
+    }
+
 # ── write stats.json into the served site directory ─────────────────────────
 
 os.makedirs(SITE_DIR, exist_ok=True)

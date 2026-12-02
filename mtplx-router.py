@@ -490,6 +490,24 @@ class Pending:
     client: str = "local"
     provider: str = ""
     model_id: str = ""
+    # Context/memory facts gathered along the way, copied into usage lines.
+    meta: dict = field(default_factory=dict)
+
+
+def usage_extra(req: "Pending", *names: str) -> dict:
+    """Subset of req.meta that UsageEntry knows, for **-expansion."""
+    return {n: req.meta[n] for n in names if n in req.meta}
+
+
+def take_usage(obj, tap: dict) -> None:
+    """Remember the engine's own token counts from a response/SSE object."""
+    u = obj.get("usage") if isinstance(obj, dict) else None
+    if not isinstance(u, dict):
+        return
+    tap["real_prompt"] = int(u.get("prompt_tokens") or 0)
+    tap["real_completion"] = int(u.get("completion_tokens") or 0)
+    d = u.get("prompt_tokens_details") or {}
+    tap["real_cached"] = int(d.get("cached_tokens") or u.get("cached_tokens") or 0)
 
 
 # A lease reserves a slice of the memory budget for a non-LLM job (image,
@@ -540,6 +558,19 @@ class UsageEntry:
     ttft_s: float = 0.0
     throughput: float = 0.0  # tokens/sec (output tokens / generation time)
     error: str = ""
+    # --- context and memory tracking (all optional; absent on old lines) ---
+    est_prompt: int = 0      # router's pre-flight prompt estimate (tokens)
+    est_output: int = 0      # output tokens reserved (max_tokens or default)
+    ctx_limit: int = 0       # the model's configured CONTEXT_WINDOW
+    images: int = 0          # image parts in the request
+    queue_depth: int = 0     # requests already waiting when this one arrived
+    reserve_gb: float = 0.0  # KV reservation granted at admission
+    used_gb: float = 0.0     # router's total reserved GB right after admission
+    cold_start: bool = False # this request made the router load its model
+    evicted: str = ""        # models stopped to make room for this request
+    real_prompt: int = 0     # prompt tokens as counted by the engine
+    real_completion: int = 0 # completion tokens as counted by the engine
+    real_cached: int = 0     # prompt tokens served from the prefix cache
 
 
 class UsageLogger:
@@ -835,6 +866,10 @@ class Router:
 
     # -- public request path ---------------------------------------------
 
+    def queue_len(self) -> int:
+        with self.lock:
+            return len(self.pending)
+
     def queue_full(self) -> bool:
         with self.lock:
             return len(self.pending) >= self.max_queue
@@ -1118,12 +1153,17 @@ class Router:
                                     model_id=head.model_id, status="admitted",
                                     client=head.client, request_start=head.created,
                                     admission_time=now, prompt_tokens=head.tokens,
+                                    reserve_gb=round(need / 1e9, 2),
+                                    used_gb=round(self.used / 1e9, 2),
+                                    **usage_extra(head, "cold_start", "evicted"),
                                 ))
                                 continue
                             stop_model = self._victim(exclude=head.key)
                             if stop_model is None:
                                 self.lock.wait(0.5)
                                 continue
+                            head.meta["evicted"] = ",".join(filter(None, [
+                                head.meta.get("evicted", ""), stop_model.spec.key]))
                         else:
                             # stopped: verify the pack, then reserve base
                             problem = preflight(spec)
@@ -1146,6 +1186,7 @@ class Router:
                                 self.lock.wait(0.5)
                                 continue
                             need = spec.base_bytes + kv_bytes(head.tokens, spec)
+                            head.meta["cold_start"] = True
                             if self._fits(need):
                                 start_key = head.key
                                 start_req = head
@@ -1154,6 +1195,8 @@ class Router:
                                 if stop_model is None:
                                     self.lock.wait(0.5)
                                     continue
+                                head.meta["evicted"] = ",".join(filter(None, [
+                                    head.meta.get("evicted", ""), stop_model.spec.key]))
 
                 # Blocking work happens outside the state lock so handlers
                 # can keep enqueuing while a 20 GB model loads.
@@ -1810,12 +1853,19 @@ class Handler(BaseHTTPRequestHandler):
 
             req = self.router.enqueue(key, tokens, body, backend, headers, client,
                                       provider=provider, model_id=spec.model_id)
+            req.meta.update(
+                est_prompt=prompt, est_output=output, ctx_limit=spec.context,
+                images=count_images(parsed),
+                queue_depth=max(0, self.router.queue_len() - 1),
+            )
 
             # -- usage tracking: queued -------------------------------------
             self.router.usage.record(UsageEntry(
                 seq=req.seq, key=self.client_key, provider=provider,
                 model_id=spec.model_id, status="queued", client=client,
                 request_start=time.time(), prompt_tokens=tokens,
+                **usage_extra(req, "est_prompt", "est_output", "ctx_limit",
+                              "images", "queue_depth"),
             ))
 
             log.info(
@@ -1996,6 +2046,7 @@ class Handler(BaseHTTPRequestHandler):
         conn = None
         first_chunk = True
         output_tokens = 0
+        tap: dict = {}
         try:
             # Even with the per-session gate above, the engine can still see
             # the previous generation for a moment after its stream ends.
@@ -2070,6 +2121,7 @@ class Handler(BaseHTTPRequestHandler):
                             continue
                         try:
                             obj = json.loads(data)
+                            take_usage(obj, tap)
                             # Some engines (Sushi) end the stream with a
                             # usage-only chunk whose "choices" is [].
                             choices = obj.get("choices") or [{}]
@@ -2104,6 +2156,8 @@ class Handler(BaseHTTPRequestHandler):
                 total_tokens=req.tokens + output_tokens,
                 duration_s=round(duration, 2),
                 throughput=round(throughput, 2),
+                **tap, **usage_extra(req, "est_prompt", "est_output", "ctx_limit",
+                                     "images", "queue_depth", "cold_start", "evicted"),
             ))
 
     # -- proxy ------------------------------------------------------------
@@ -2144,6 +2198,7 @@ class Handler(BaseHTTPRequestHandler):
         conn = None
         first_chunk = True
         output_tokens = 0
+        tap: dict = {}
         try:
             conn = http.client.HTTPConnection(
                 "127.0.0.1", spec.port, timeout=DEFAULT_TIMEOUT_S
@@ -2180,6 +2235,7 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     full_text = chunk.decode(errors="replace")
                     obj = json.loads(full_text)
+                    take_usage(obj, tap)
                     for choice in obj.get("choices", []):
                         msg = choice.get("message", {})
                         content = msg.get("content", "")
@@ -2212,6 +2268,8 @@ class Handler(BaseHTTPRequestHandler):
                     total_tokens=req.tokens + output_tokens,
                     duration_s=round(duration, 2),
                     throughput=round(throughput, 2),
+                    **tap, **usage_extra(req, "est_prompt", "est_output", "ctx_limit",
+                                         "images", "queue_depth", "cold_start", "evicted"),
                 ))
 
 

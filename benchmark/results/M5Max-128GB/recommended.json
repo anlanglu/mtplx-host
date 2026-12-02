@@ -1,0 +1,75 @@
+{
+ "27b": {
+  "idle_gb": 23.3,
+  "base_gb": 37.5,
+  "kv_kib": 85,
+  "kv_kib_raw": 92.7,
+  "context": 131072,
+  "full_reserve_gb": 50.3,
+  "limited_by": "cold prefill at 163840 would take 401s (> 300s)",
+  "tested_up_to": 250000,
+  "retrieval_ok_up_to": 247140,
+  "slowest_prefill_tok_s": 365.0
+ },
+ "35b": {
+  "idle_gb": 30.28,
+  "base_gb": 39.0,
+  "kv_kib": 56,
+  "kv_kib_raw": 61.5,
+  "context": 262144,
+  "full_reserve_gb": 55.8,
+  "limited_by": "ladder top",
+  "tested_up_to": 250000,
+  "retrieval_ok_up_to": 247140,
+  "slowest_prefill_tok_s": 1246.0
+ },
+ "9b": {
+  "idle_gb": 10.06,
+  "base_gb": 19.5,
+  "kv_kib": 73,
+  "kv_kib_raw": 79.9,
+  "context": 131072,
+  "full_reserve_gb": 30.5,
+  "limited_by": "retrieval failed above ~197234",
+  "tested_up_to": 250000,
+  "retrieval_ok_up_to": 197234,
+  "slowest_prefill_tok_s": 1174.0
+ },
+ "flashnext": {
+  "idle_gb": 75.55,
+  "base_gb": 93.5,
+  "kv_kib": 37,
+  "kv_kib_raw": 40.1,
+  "context": 98304,
+  "full_reserve_gb": 97.9,
+  "limited_by": "131072 would reserve 99.2 GB, more than the budget 100 less 1 GB",
+  "tested_up_to": 250000,
+  "retrieval_ok_up_to": 247140,
+  "slowest_prefill_tok_s": 1596.0
+ },
+ "inkling": {
+  "idle_gb": 21.74,
+  "base_gb": 33.0,
+  "kv_kib": 50,
+  "kv_kib_raw": 54.1,
+  "context": 196608,
+  "full_reserve_gb": 44.3,
+  "limited_by": "capped by caps.json: no documented context limit; stay below the largest size tested",
+  "tested_up_to": 250000,
+  "retrieval_ok_up_to": 246821,
+  "slowest_prefill_tok_s": 932.0
+ },
+ "sushi": {
+  "idle_gb": 67.01,
+  "base_gb": 71.5,
+  "kv_kib": 22,
+  "kv_kib_raw": 23.6,
+  "context": 262144,
+  "full_reserve_gb": 78.3,
+  "limited_by": "ladder top",
+  "tested_up_to": 250000,
+  "retrieval_ok_up_to": 247140,
+  "slowest_prefill_tok_s": 1314.0
+ },
+ "media": {}
+}

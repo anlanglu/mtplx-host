@@ -1,0 +1,5 @@
+{
+  "inkling": {"max_context": 196608, "reasoner": true,
+              "why": "no documented context limit; stay below the largest size tested"},
+  "35b":     {"reasoner": true}
+}

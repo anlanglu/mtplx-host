@@ -227,10 +227,85 @@ Findings:
 - Decode slows 7-31% with 30k tokens in the cache (27B: 77 to 53 tok/s).
 - Sushi memory is nearly flat: 67 GB idle, 76 GB at a 247k prompt.
 
-Re-run the benchmark (and refit the conf numbers) when models or the engine
-change: `benchmark/` has the harness (`driver.py` takes a router lease and runs
-`bench.py` per model; `cachetest.py` checks the prefix cache; copy the folder
-to `~/bench` on the host) and the raw results of this run.
+#### Re-running the benchmark (new host, new models, new engine)
+
+Everything is in `benchmark/` and is machine-independent: it reads the RAM
+size and chip from the machine, sizes its router lease from the router's own
+budget, and writes to `benchmark/results/<chip>-<RAM>GB/` (this host's
+numbers live in `M5Max-128GB/`), so a new computer never overwrites the old
+results.
+
+```bash
+benchmark/run.sh quick        # 1k-64k ladder on every conf: sanity check, ~1 h
+benchmark/run.sh              # the full ladder to ~250k tokens, all confs (hours)
+benchmark/run.sh 9b,27b       # only some confs
+benchmark/run.sh media        # image + 3D jobs: peak memory, time, lease size
+benchmark/run.sh fit          # recompute recommendations from stored results
+benchmark/run.sh apply        # ...and rewrite BASE_GB / KV_KIB / CONTEXT_WINDOW
+```
+
+`fit.py` documents its rules at the top of the file: `KV_KIB` is the fitted
+per-token slope, `BASE_GB` is the smallest base that keeps the router's
+reservation above every measured peak (+1.5 GB), and `CONTEXT_WINDOW` is the
+largest window that passed retrieval, fits the router budget, and prefills in
+under 5 minutes cold. Knobs: `--budget`, `--headroom`, `--max-cold-s`;
+per-model hard caps and reasoning-model handling are in `benchmark/caps.json`.
+The 2026-12-02 numbers above were hand-fitted before `fit.py` existed; running
+it on the stored results reproduces the same context windows and bases within
+about 2 GB (it is slightly more conservative for the 9B and Flash-Next).
+
+Checklist when moving to a new computer:
+
+1. Install the stack (`mtplx`, Sushi, the packs, launchd jobs from `launchd/`).
+2. Set the router budget for the new RAM (`MTPLX_ROUTER_BUDGET_GB`, or
+   `DEFAULT_BUDGET_GB` in `mtplx-router.py`) and `fit.py --budget` to match.
+3. `benchmark/run.sh quick`, then the full run for any model whose window you
+   want raised; `benchmark/run.sh media` for image/3D (and `media video` for
+   video, which takes about an hour or more per clip).
+4. `benchmark/run.sh apply`, read the diff, then update `CONTEXT` in
+   `mtplx-client-install.sh` / `.ps1`, restart the router when it is idle,
+   and re-release the client installers.
+5. Let the telemetry (below) run for a week to see real headroom.
+6. The benchmark's model list is the `model-config/*.conf` files, so a new
+   model needs only a conf to be benchmarked.
+
+### Host telemetry (capacity planning)
+
+`mtplx-telemetry.py` (launchd job `com.anlanglu.mtplx-telemetry`, kept alive)
+appends one JSON line every 15 s (every 5 s while a request is running) to
+`~/.mtplx/logs/host-metrics.jsonl`; rotated at 64 MB, four files kept (about
+a month). A `meta` line describing the hardware (chip, cores, RAM, GPU wired
+limit, swap size, macOS version) is written at start and daily, so a log
+stays interpretable after a migration. A sample has CPU user/sys/idle and
+load, GPU utilisation and GPU-allocated memory, memory (free, active, wired,
+compressed, "used" as Activity Monitor counts it, pressure level, swap, page
+and swap in/out rates), thermal limit, each model/service process's footprint
+and CPU, the router's reserved GB, queue and leases, and the biggest
+processes outside the stack. Not available without sudo: power draw and
+temperatures (`powermetrics`).
+
+```bash
+python3 mtplx-telemetry.py report 7     # text summary of the last 7 days
+```
+
+The report shows p50/p95/p99/max for memory, GPU and CPU, how long each model
+was resident, pressure/swap/throttle counts, and the least free memory seen.
+The router's `usage.jsonl` "queued/admitted/done" lines now also carry, per
+request: `est_prompt`, `est_output`, `real_prompt`, `real_completion`,
+`real_cached` (engine-counted), `ctx_limit`, `images`, `queue_depth`,
+`reserve_gb`, `used_gb` (router total after admission), `cold_start` and
+`evicted` (which models were stopped for this request). Together they say how
+big requests really are, how good the router's token estimate is
+(`real_prompt / est_prompt`), how often a model has to reload, and what each
+load costs. `generate_dashboard.py` summarises both logs into `stats.json`
+(`context` and `host` sections), shown on the Usage page as "How much each
+request carries", "Memory in use" and "GPU busy".
+
+Things to look at after a week: peak `mem.used` vs RAM (can the 100 GB budget
+rise?), `pressure`/`swapout_s` samples (is it already too high?), the
+`cold_start` and `evicted` counts (are models fighting for memory, i.e. would
+more RAM or a smaller `BASE_GB` help?), requests near `ctx_limit` (is a window
+too small?), and `real/est` token ratio (is the estimator wasteful?).
 
 ### Key management
 

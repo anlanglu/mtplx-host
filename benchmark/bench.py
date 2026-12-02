@@ -11,10 +11,38 @@ import argparse, json, os, random, re, subprocess, sys, threading, time, urllib.
 
 HOME = os.path.expanduser("~")
 os.environ["PATH"] = HOME + "/.mtplx/bin:/opt/homebrew/bin:" + os.environ.get("PATH", "")
-BENCH = os.path.join(HOME, "bench")
-OUT = os.path.join(BENCH, "results")
-REPO = os.path.join(HOME, "repos", "mtplx-host")
-ABORT_GB = 114.0          # stop climbing the ladder above this footprint
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(HERE)                       # the mtplx-host checkout
+BENCH = os.path.join(HERE, ".work")                # scratch launcher copy (git-ignored)
+sys.path.insert(0, REPO)
+
+
+def _sysctl(name):
+    return subprocess.run(["sysctl", "-n", name], capture_output=True, text=True).stdout.strip()
+
+
+RAM_GB = int(_sysctl("hw.memsize") or 0) / 1e9
+ABORT_GB = float(os.environ.get("ABORT_GB") or RAM_GB - 14)   # stop the ladder near the RAM ceiling
+
+
+def hardware():
+    """Hardware description stored with every result (see mtplx-telemetry.py)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("telemetry", os.path.join(REPO, "mtplx-telemetry.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.meta_record()
+
+
+def host_id(hw=None):
+    """Folder name for this machine's results, e.g. M5Max-128GB."""
+    hw = hw or hardware()
+    chip = "".join(c for c in (hw.get("chip") or "unknown").replace("Apple", "") if c.isalnum())
+    return f"{chip}-{hw.get('ram_gb')}GB"
+
+
+HW = hardware()
+OUT = os.path.join(HERE, "results", host_id(HW))
 
 
 def sh(cmd, timeout=900):
@@ -28,6 +56,17 @@ def read_conf(path):
         if m:
             out[m.group(1)] = m.group(2).strip().strip('"')
     return out
+
+
+def scratch_launcher(key, max_ctx):
+    """Copy of the launcher whose conf has CONTEXT_WINDOW raised for the test."""
+    sh(f"rm -rf '{BENCH}/run' && mkdir -p '{BENCH}/run' && cp '{REPO}/mtplx-serve.sh' '{BENCH}/run/' "
+       f"&& cp -R '{REPO}/model-config' '{BENCH}/run/'")
+    path = f"{BENCH}/run/model-config/{key}.conf"
+    text = open(path).read()
+    text = re.sub(r"(?m)^CONTEXT_WINDOW=.*$", f"CONTEXT_WINDOW={max_ctx}", text)
+    open(path, "w").write(text)
+    return path
 
 
 def listener_pid(port):
@@ -135,15 +174,13 @@ def main():
     key = a.key
     os.makedirs(OUT, exist_ok=True)
     # scratch launcher with a raised context window
-    sh(f"rm -rf {BENCH}/run && mkdir -p {BENCH}/run && cp {REPO}/mtplx-serve.sh {BENCH}/run/ && cp -R {REPO}/model-config {BENCH}/run/")
-    conf_path = f"{BENCH}/run/model-config/{key}.conf"
+    conf_path = scratch_launcher(key, a.max_ctx)
     conf = read_conf(conf_path)
-    sh(f"sed -i '' -E 's/^CONTEXT_WINDOW=.*/CONTEXT_WINDOW={a.max_ctx}/' {conf_path}")
     port, model = int(conf["PORT"]), conf["MODEL_ID"]
     parallel = int(conf.get("PARALLEL", 4))
     res = {"key": key, "model_id": model, "port": port, "parallel": parallel,
            "config": {k: conf.get(k) for k in ("CONTEXT_WINDOW", "KV_QUANT", "BASE_GB", "KV_KIB", "PARALLEL")},
-           "tested_ctx_window": a.max_ctx, "started": time.strftime("%F %T"), "rungs": []}
+           "hardware": HW, "tested_ctx_window": a.max_ctx, "started": time.strftime("%F %T"), "rungs": []}
 
     def save():
         json.dump(res, open(f"{OUT}/{key}{a.tag}.json", "w"), indent=1)
@@ -152,7 +189,7 @@ def main():
         sys.exit(f"port {port} already in use")
     swap0 = swap_gb()
     t0 = time.time()
-    r = sh(f"bash {BENCH}/run/mtplx-serve.sh {key} start", 900)
+    r = sh(f"bash '{BENCH}/run/mtplx-serve.sh' {key} start", 900)
     res["load_s"] = round(time.time() - t0, 1)
     res["start_rc"] = r.returncode
     if r.returncode != 0 or not listener_pid(port):
@@ -259,7 +296,7 @@ def main():
     res["footprint_end_gb"] = round(footprint_gb(pid), 2)
     res["phys_footprint_peak_gb"] = round(footprint_gb(pid, peak=True), 2)
     res["swap_start_gb"], res["swap_end_gb"] = round(swap0, 2), round(swap_gb(), 2)
-    sh(f"bash {BENCH}/run/mtplx-serve.sh {key} stop", 300)
+    sh(f"bash '{BENCH}/run/mtplx-serve.sh' {key} stop", 300)
     for _ in range(60):
         if not listener_pid(port):
             break
