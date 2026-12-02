@@ -44,6 +44,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from mtplx_access import may_use
 from mtplx_lease import MemoryLease
 
 log = logging.getLogger("mtplx-3d")
@@ -520,6 +521,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path != "/v1/jobs":
             self._error(404, "unknown path", "not_found")
+            return
+        if not may_use(self.client_key, "3d"):
+            self._error(403, "3D generation is restricted; ask the host admin "
+                        "to grant this key the 'restricted' class",
+                        "model_not_allowed")
             return
 
         problem = self.store.preflight()

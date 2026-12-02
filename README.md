@@ -115,6 +115,12 @@ host-wide MLX file lock and then asks the router for a **memory lease**
   crashed service cannot pin memory. After a router restart a running job
   re-registers its lease automatically.
 - If the router is unreachable the job runs anyway (file lock only).
+- Access: `image`, `video` and `3d` have classes like chat models
+  (`./mtplx-router.sh model set image|video|3d restricted`; stored in
+  `model-classes.json`, enforced by the services via `mtplx_access.py`, which
+  re-reads the files per request). A key needs the capability's class in its
+  grant (`key classes NAME --classes ...`); the admin key is never gated.
+  Currently all three are `restricted`.
 - API (admin key only): `POST /router/lease {name, gb}`,
   `GET|DELETE /router/lease/<id>`; active leases show in `/router/status`
   under `leases`.

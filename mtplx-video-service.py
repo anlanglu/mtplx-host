@@ -60,6 +60,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from mtplx_access import may_use
 from mtplx_lease import MemoryLease
 
 log = logging.getLogger("mtplx-video")
@@ -632,6 +633,11 @@ class Handler(BaseHTTPRequestHandler):
 
         if path != "/v1/jobs":
             self._error(404, "unknown path", "not_found")
+            return
+        if not may_use(self.client_key, "video"):
+            self._error(403, "video generation is restricted; ask the host admin "
+                        "to grant this key the 'restricted' class",
+                        "model_not_allowed")
             return
 
         body = self._read_body()

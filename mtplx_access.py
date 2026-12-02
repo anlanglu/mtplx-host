@@ -1,0 +1,41 @@
+"""Access classes for the host's non-chat capabilities (image, video, 3d).
+
+Same rules as chat models in the router: a capability has a class in
+~/.mtplx/model-classes.json (missing = unrestricted); a key may use it if
+the class is in the key's "classes" grant in ~/.mtplx/router-keys.json
+(missing grant = unrestricted + testing). The admin key is never gated.
+Both files are re-read on every check, so changes apply without a restart.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+CLASSES_FILE = Path.home() / ".mtplx" / "model-classes.json"
+KEYS_FILE = Path.home() / ".mtplx" / "router-keys.json"
+DEFAULT_GRANT = ("unrestricted", "testing")
+
+
+def _load(path: Path, field: str) -> dict:
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return {}
+    inner = data.get(field) if isinstance(data, dict) else None
+    return inner if isinstance(inner, dict) else {}
+
+
+def capability_class(capability: str) -> str:
+    return str(_load(CLASSES_FILE, "models").get(capability) or "unrestricted")
+
+
+def may_use(key_name: str, capability: str) -> bool:
+    if key_name in ("admin", "no-auth"):
+        return True
+    klass = capability_class(capability)
+    meta = _load(KEYS_FILE, "keys").get(key_name)
+    if not isinstance(meta, dict):
+        return False
+    grant = meta.get("classes") or list(DEFAULT_GRANT)
+    return klass in grant

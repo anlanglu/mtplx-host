@@ -220,6 +220,10 @@ BY_MODEL_ID = {s.model_id: s for s in SPECS}
 # The 9B provider is plain "mtplx"; accept a bare provider/model body too.
 BY_MODEL_ID.update({f"{s.provider}/{s.model_id}": s for s in SPECS})
 
+# Non-chat capabilities gated by the same classes; enforced by the job
+# services themselves via mtplx_access.py.
+MEDIA_CAPABILITIES = ("image", "video", "3d")
+
 DEFAULT_PORT = 8100
 DEFAULT_BUDGET_GB = 100.0    # was 90; raised so flash-next (80) can co-locate with the 9B
 DEFAULT_MARGIN_GB = 6.0      # headroom for macOS + OpenCode
@@ -2318,6 +2322,8 @@ def cmd_model(args: argparse.Namespace) -> int:
         print(f"{'key':9s} {'class':13s} model id")
         for s in SPECS:
             print(f"{s.key:9s} {store.class_of(s.key):13s} {s.model_id}")
+        for cap in MEDIA_CAPABILITIES:
+            print(f"{cap:9s} {store.class_of(cap):13s} (media service)")
         print("\nClasses: unrestricted = every key holder; testing = every key "
               "holder except\nkeys granted fewer classes; restricted = only "
               "keys granted that class.\nModels missing from model-classes.json "
@@ -2326,7 +2332,8 @@ def cmd_model(args: argparse.Namespace) -> int:
         return 0
 
     spec = BY_KEY.get(args.key) or BY_MODEL_ID.get(args.key)
-    if not spec:
+    capability = args.key if args.key in MEDIA_CAPABILITIES else None
+    if not spec and not capability:
         print(f"unknown model {args.key!r}", file=sys.stderr)
         return 2
     if args.klass not in MODEL_CLASSES:
@@ -2334,9 +2341,11 @@ def cmd_model(args: argparse.Namespace) -> int:
               + ", ".join(MODEL_CLASSES), file=sys.stderr)
         return 2
     mapping = load_model_classes()
-    mapping[spec.key] = args.klass
+    name = capability or spec.key
+    mapping[name] = args.klass
     save_model_classes(mapping)
-    print(f"{spec.key} ({spec.model_id}) is now class {args.klass}")
+    print(f"{name} ({capability and 'media service' or spec.model_id}) "
+          f"is now class {args.klass}")
     return 0
 
 
