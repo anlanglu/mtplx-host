@@ -134,6 +134,10 @@ class Spec:
     # but a raw checkpoint pulled from another publisher (e.g. yomie4343)
     # sets MODEL_ORG in its conf so the router finds the right directory.
     model_org: str = "Youssofal"
+    # False when the engine serves text only (conf: VISION=no). Requests
+    # carrying images are refused up front instead of failing in the engine
+    # with an error clients keep retrying.
+    vision: bool = True
 
     @property
     def base_bytes(self) -> int:
@@ -207,6 +211,8 @@ def load_specs(
                 tuple(c["CHECK_FILES"].split()) if "CHECK_FILES" in c else ()
             ),
             model_org=c.get("MODEL_ORG", "Youssofal"),
+            vision=c.get("VISION", "yes").strip().lower()
+            not in ("no", "false", "0", "off"),
         ))
     # Port order keeps the same catalogue order as the old hardcoded tuple.
     return tuple(sorted(specs, key=lambda s: s.port))
@@ -352,6 +358,15 @@ def _content_chars(content) -> tuple[int, int]:
             else:
                 chars += len(json.dumps(part, separators=(",", ":")))
     return chars, images
+
+
+def count_images(body: dict) -> int:
+    """Number of image parts across all chat messages in a request."""
+    return sum(
+        _content_chars(m.get("content"))[1]
+        for m in body.get("messages") or []
+        if isinstance(m, dict)
+    )
 
 
 def estimate_tokens(body: dict, spec: Spec) -> tuple[int, int, int]:
@@ -1729,6 +1744,17 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         spec = BY_KEY[key]
+        if not spec.vision and count_images(parsed):
+            self._error(
+                400,
+                f"{spec.model_id} is text-only and cannot read images. Do "
+                "not attach or read image files with this model; switch to a "
+                "vision-capable model, or describe the image in text. "
+                "(Tools such as generate_3d take an image file path and do "
+                "not need the model to see the image.)",
+                "image_input_not_supported",
+            )
+            return
         tokens, prompt, output = estimate_tokens(parsed, spec)
         headers = {k: v for k, v in self.headers.items()}
         client = getattr(self, "client_key", "local")
@@ -2601,6 +2627,11 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     finally:
         system_available_bytes, pressure_level = real_avail, real_press
 
+    img = {"messages": [{"role": "user", "content": [
+        {"type": "text", "text": "x"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}}]}]}
+    assert count_images(img) == 1 and count_images({"messages": []}) == 0
+    assert not BY_KEY["sushi"].vision, "sushi is text-only (VISION=no)"
     print("selftest ok")
     return 0
 
