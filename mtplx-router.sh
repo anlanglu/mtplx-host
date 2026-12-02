@@ -93,7 +93,7 @@ case "$cmd" in
   status)
     python3 "$PY" status --port "$PORT"
     ;;
-  check|models|opencode|estimate|selftest|usage|key)
+  check|models|model|opencode|estimate|selftest|usage|key)
     python3 "$PY" "$cmd" "$@"
     ;;
   logs)
@@ -101,7 +101,7 @@ case "$cmd" in
     ;;
   *)
     echo "Usage: $(basename "$0") [start|stop|restart|status|check|logs] [router args]" >&2
-    echo "       $(basename "$0") check|models|opencode|estimate|selftest|usage|key ..." >&2
+    echo "       $(basename "$0") check|models|model|opencode|estimate|selftest|usage|key ..." >&2
     exit 2
     ;;
 esac
