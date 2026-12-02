@@ -1420,7 +1420,8 @@ def load_model_classes() -> dict[str, str]:
     mapping = data.get("models") if isinstance(data, dict) else None
     if not isinstance(mapping, dict):
         return {}
-    return {k: v for k, v in mapping.items() if k in BY_KEY and v in MODEL_CLASSES}
+    return {k: v for k, v in mapping.items() if (k in BY_KEY or k in MEDIA_CAPABILITIES)
+            and v in MODEL_CLASSES}
 
 
 def save_model_classes(mapping: dict[str, str]) -> None:
