@@ -188,7 +188,7 @@ def main():
             if r.get("status") != "done":
                 print(f"  {r['case']:<14} {r.get('status')}: {r.get('error')}")
                 continue
-            peak = max(r["tree_peak_gb"], r["system_rise_gb"])
+            peak = max(r["tree_peak_gb"], r["system_rise_gb"], r.get("gpu_alloc_rise_gb", 0))
             rec = math.ceil(peak + a.headroom + 0.5)
             media.setdefault(m["service"], {})[r["case"]] = {"peak_gb": peak, "recommended_lease_gb": rec,
                                                               "configured_lease_gb": r.get("configured_lease_gb"), "wall_s": r["wall_s"]}

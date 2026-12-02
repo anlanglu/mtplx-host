@@ -51,6 +51,13 @@ def tree_pids(root):
     return seen
 
 
+def gpu_alloc_gb():
+    """Metal-allocated memory (ioreg), where mmap'd/wired model weights show up."""
+    out = bench.sh("ioreg -r -d 1 -c AGXAccelerator").stdout
+    m = re.search(r'"Alloc system memory"=(\d+)', out)
+    return int(m.group(1)) / 1e9 if m else 0.0
+
+
 def system_used_gb():
     out = bench.sh("vm_stat").stdout
     ps = int(re.search(r"page size of (\d+)", out).group(1))
@@ -63,12 +70,15 @@ class Sampler(threading.Thread):
         super().__init__(daemon=True)
         self.root, self.stop_ev = root_pid, threading.Event()
         self.base = system_used_gb()
-        self.tree_peak = self.sys_peak = 0.0
+        self.tree_peak = self.sys_peak = self.gpu_peak = 0.0
+        self.gpu_min = gpu_alloc_gb()
         self.lease = None
 
     def run(self):
         while not self.stop_ev.is_set():
             self.sys_peak = max(self.sys_peak, system_used_gb())
+            g = gpu_alloc_gb()
+            self.gpu_peak, self.gpu_min = max(self.gpu_peak, g), min(self.gpu_min, g)
             total = sum(bench.footprint_gb(p) for p in tree_pids(self.root))
             self.tree_peak = max(self.tree_peak, total)
             try:
@@ -83,6 +93,8 @@ class Sampler(threading.Thread):
         self.stop_ev.set(); self.join(15)
         return {"tree_peak_gb": round(self.tree_peak, 2),
                 "system_rise_gb": round(max(0.0, self.sys_peak - self.base), 2),
+                "gpu_alloc_peak_gb": round(self.gpu_peak, 2),
+                "gpu_alloc_rise_gb": round(max(0.0, self.gpu_peak - self.gpu_min), 2),
                 "router_lease_gb": self.lease}
 
 
