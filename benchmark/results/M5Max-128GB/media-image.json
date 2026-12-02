@@ -1,0 +1,47 @@
+{
+ "service": "image",
+ "hardware": {
+  "type": "meta",
+  "ts": 1796237303.734592,
+  "chip": "Apple M5 Max",
+  "model": "Mac17,10",
+  "cores_total": "18 (6 Super and 12 Performance)",
+  "gpu_cores": "40",
+  "ram_gb": 128,
+  "macos": "27.3",
+  "gpu_wired_limit_mb": 0,
+  "swap_total_gb": 2.0,
+  "disk_free_gb": 7242,
+  "sampler": {
+   "slow_s": 15.0,
+   "fast_s": 5.0
+  }
+ },
+ "finished": "2026-12-02 10:49:09",
+ "runs": [
+  {
+   "status": "done",
+   "wall_s": 18.1,
+   "error": null,
+   "tree_peak_gb": 1.91,
+   "system_rise_gb": 1.88,
+   "gpu_alloc_peak_gb": 3.99,
+   "gpu_alloc_rise_gb": 0.91,
+   "router_lease_gb": 52.0,
+   "case": "512x512",
+   "configured_lease_gb": 52.0
+  },
+  {
+   "status": "done",
+   "wall_s": 21.1,
+   "error": null,
+   "tree_peak_gb": 2.69,
+   "system_rise_gb": 2.63,
+   "gpu_alloc_peak_gb": 3.83,
+   "gpu_alloc_rise_gb": 0.75,
+   "router_lease_gb": 52.0,
+   "case": "1024x1024",
+   "configured_lease_gb": 52.0
+  }
+ ]
+}
