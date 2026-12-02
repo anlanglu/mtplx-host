@@ -1,0 +1,165 @@
+{
+ "key": "flashnext",
+ "model_id": "mtplx-flash-next-bare-speed",
+ "port": 8004,
+ "parallel": 4,
+ "config": {
+  "CONTEXT_WINDOW": "65536",
+  "KV_QUANT": "q8",
+  "BASE_GB": "80",
+  "KV_KIB": "12",
+  "PARALLEL": "4"
+ },
+ "tested_ctx_window": 262144,
+ "started": "2026-12-02 08:17:28",
+ "rungs": [
+  {
+   "target": 1000,
+   "answer": "9TZJPF",
+   "prompt_tokens": 939,
+   "ttft_s": 0.57,
+   "prefill_tok_s": 1649.0,
+   "decode_tok_s": null,
+   "needle_ok": true,
+   "peak_gb": 78.42,
+   "settled_gb": 76.36,
+   "swap_gb": 0.83
+  },
+  {
+   "target": 8000,
+   "answer": "ADY69R",
+   "prompt_tokens": 7871,
+   "ttft_s": 4.23,
+   "prefill_tok_s": 1861.0,
+   "decode_tok_s": null,
+   "needle_ok": true,
+   "peak_gb": 85.3,
+   "settled_gb": 77.5,
+   "swap_gb": 0.83
+  },
+  {
+   "target": 32000,
+   "answer": "VQXX8G",
+   "prompt_tokens": 31488,
+   "ttft_s": 16.81,
+   "prefill_tok_s": 1873.0,
+   "decode_tok_s": null,
+   "needle_ok": true,
+   "peak_gb": 89.01,
+   "settled_gb": 80.06,
+   "swap_gb": 0.83
+  },
+  {
+   "target": 64000,
+   "answer": "BL6ASX",
+   "prompt_tokens": 63062,
+   "ttft_s": 34.29,
+   "prefill_tok_s": 1839.0,
+   "decode_tok_s": null,
+   "needle_ok": true,
+   "peak_gb": 92.62,
+   "settled_gb": 82.39,
+   "swap_gb": 0.83
+  },
+  {
+   "target": 100000,
+   "answer": "A9HG9B",
+   "prompt_tokens": 98744,
+   "ttft_s": 55.79,
+   "prefill_tok_s": 1770.0,
+   "decode_tok_s": null,
+   "needle_ok": true,
+   "peak_gb": 95.89,
+   "settled_gb": 79.76,
+   "swap_gb": 0.83
+  },
+  {
+   "target": 128000,
+   "answer": "PMN6TR",
+   "prompt_tokens": 126346,
+   "ttft_s": 76.49,
+   "prefill_tok_s": 1652.0,
+   "decode_tok_s": null,
+   "needle_ok": true,
+   "peak_gb": 96.3,
+   "settled_gb": 80.58,
+   "swap_gb": 0.83
+  },
+  {
+   "target": 200000,
+   "answer": "HJMME3",
+   "prompt_tokens": 197234,
+   "ttft_s": 123.25,
+   "prefill_tok_s": 1600.0,
+   "decode_tok_s": 19.6,
+   "needle_ok": true,
+   "peak_gb": 97.53,
+   "settled_gb": 82.91,
+   "swap_gb": 0.83
+  },
+  {
+   "target": 250000,
+   "answer": "D3P6GE",
+   "prompt_tokens": 247140,
+   "ttft_s": 154.89,
+   "prefill_tok_s": 1596.0,
+   "decode_tok_s": null,
+   "needle_ok": true,
+   "peak_gb": 99.12,
+   "settled_gb": 84.57,
+   "swap_gb": 0.83
+  }
+ ],
+ "load_s": 12.2,
+ "start_rc": 0,
+ "footprint_loaded_gb": 75.0,
+ "chars_per_token": 4.97,
+ "footprint_warm_gb": 75.55,
+ "decode_short": {
+  "completion_tokens": 320,
+  "decode_tok_s": 128.6,
+  "ttft_s": 0.14
+ },
+ "decode_after_30k": {
+  "prompt_tokens": 29702,
+  "completion_tokens": 320,
+  "decode_tok_s": 109.2,
+  "prefill_tok_s": 1734.0
+ },
+ "concurrency": [
+  {
+   "label": "short",
+   "n": 4,
+   "prompt_tokens_each": 500,
+   "wall_s": 3.1,
+   "agg_completion_tok_s": 33.0,
+   "per_req_decode_tok_s": [
+    14.8,
+    6.9,
+    56.7,
+    26.4
+   ],
+   "peak_gb": 79.54,
+   "errors": []
+  },
+  {
+   "label": "long",
+   "n": 3,
+   "prompt_tokens_each": 32000,
+   "wall_s": 58.1,
+   "agg_completion_tok_s": 3.1,
+   "per_req_decode_tok_s": [
+    3.1,
+    1.7,
+    73.5
+   ],
+   "peak_gb": 94.83,
+   "errors": []
+  }
+ ],
+ "footprint_end_gb": 83.25,
+ "phys_footprint_peak_gb": 99.12,
+ "swap_start_gb": 0.83,
+ "swap_end_gb": 0.83,
+ "finished": "2026-12-02 08:27:18"
+}

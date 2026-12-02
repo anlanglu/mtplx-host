@@ -15,7 +15,7 @@ so only prompts and token streams cross the wire (~1.2 MB/s upload).
 | `mtplx-35b` | Qwen3.6 35B-A3B | 6 GB |
 | `mtplx-inkling` | Inkling 2 Mini | 6 GB |
 | `mtplx-flashnext` | Qwen3.8 Flash-Next 125B-A6B | 6 GB |
-| `mtplx-sushi` | Qwen3.8 Flash-Next Uncensored 125B-A6B *(restricted; not yet loadable, see below)* | 6 GB |
+| `mtplx-sushi` | Qwen3.8 Flash-Next Uncensored 125B-A6B *(restricted; see below)* | 6 GB |
 
 **Sushi:** `yomie4343`'s uncensored checkpoint is a Sushi-native affine pack
 (`qwen4_exp`) that mtplx 2.13.3 cannot load, so `sushi.conf` sets
@@ -23,8 +23,8 @@ so only prompts and token streams cross the wire (~1.2 MB/s upload).
 (`brew install beamivalice/tap/sushi`, verified on 1.8.1; ~2 min load, ~61 GB,
 with the vision tower, port 8007; `VISION=no` in the conf serves text only).
 
-Flash-Next loads ~99 GB and evicts other models — the first request triggers a
-brief 503 on the other models. That's expected.
+Flash-Next (and Sushi) take most of the memory budget and evict other models —
+the first request triggers a brief 503 on the other models. That's expected.
 
 ### Image generation (host-side job service)
 
@@ -181,10 +181,56 @@ The router normally starts and stops models on its own; use these commands
 only to intervene manually. Each conf declares its memory estimate
 (`BASE_GB` for weights plus runtime overhead, `KV_KIB` per token, plus
 `PARALLEL`/`CONTEXT_WINDOW`); the router and the launcher both read those
-numbers instead of hardcoding any per-model rule. Flash-Next reserves
-80 GB against the router's 100 GB budget, so only the 9B can co-load with
-it in practice — but that falls out of the estimates, and you stop the
-other daemons first only if memory gets tight.
+numbers instead of hardcoding any per-model rule. The figures come from the
+benchmark below, so Flash-Next reserves 87 GB (+ KV) against the router's
+100 GB budget and nothing else fits beside it; that falls out of the
+estimates, and you stop the other daemons first only if memory gets tight.
+The router never lowers a model's configured base to its idle footprint: the
+conf value is the footprint under load.
+
+### Benchmarks and context windows (2026-12-02)
+
+Method: one request per context size (about 1k to 250k tokens of random
+words, q8 KV, prefix cache cold), each with a "secret code" planted at the
+start that the model must repeat; peak process footprint (`footprint`
+`phys_footprint`) sampled during the request plus the process peak. Models
+were started directly from a scratch copy of the launcher with
+`CONTEXT_WINDOW=262144` while a router lease kept real traffic out.
+
+| Model | Idle GB | Peak GB at 8k / 64k / 250k | Prefill tok/s (8k / 128k) | Decode tok/s (short / after 30k) | Retrieval | Context now |
+|---|---|---|---|---|---|---|
+| `mtplx` Qwen3.5 9B | 10.1 | 14 / 22 / 34 | 2999 / 1642 | 160.2 / 124.1 | ok to 197k, failed at 247k | 128k |
+| `mtplx-27b` Qwen3.8 27B | 23.3 | 32 / 42 / 60 | 806 / 495 | 76.8 / 52.9 | ok to 247k | 128k |
+| `mtplx-35b` Qwen3.6 35B-A3B | 30.3 | 35 / 39 / 50 | 4410 / 1953 | 176 / 131.3 | ok to 247k | 256k |
+| `mtplx-inkling` Inkling 2 Mini | 21.7 | 30 / 36 / 45 | 2322 / 1817 | n/a (output is buffered) | ok to 247k (reasons first, needs ~800 answer tokens) | 192k |
+| `mtplx-flashnext` Flash-Next | 75.5 | 85 / 93 / 99 | 1861 / 1652 | 128.6 / 109.2 | ok to 247k | 96k |
+| `mtplx-sushi` Sushi | 67.0 | 70 / 71 / 76 | 2422 / 1913 | 146 / 135.3 | ok to 247k | 256k |
+
+Findings:
+
+- Memory grows with prompt length much faster than the theoretical q8 KV
+  size (16-48 KiB/token); the old estimates were 2-5x too low at long
+  context. The curve is concave: a jump of 3-10 GB within the first ~8k tokens
+  (prefill working memory), then roughly 40-100 KiB per token. `BASE_GB` now
+  includes that working memory and `KV_KIB` is the fitted per-token growth;
+  both stay above every measured peak. Three concurrent 32k requests peak
+  well below three times one request (the prefill working memory is shared).
+- The prefix cache works: a follow-up turn on a ~30k-token conversation starts
+  in 0.2-0.5 s, a cold 30k prompt takes 13 s (9B), 15 s (Sushi), 42 s (27B).
+  The 27B keeps only its latest conversation hot, so going back to an earlier
+  one re-prefills (~40 s per 30k tokens); the 9B and Sushi kept it.
+- The 27B is a dense model: prefill is 365-800 tok/s, so a cold 128k prompt takes
+  about 4 minutes and 250k about 11. It stays at 128k. Flash-Next is capped at
+  96k because the measured peak reaches 96 GB at 126k and a larger window
+  would reserve more than the whole 100 GB budget for one request. The
+  9B lost the planted code at 247k, so it stops at 128k.
+- Decode slows 7-31% with 30k tokens in the cache (27B: 77 to 53 tok/s).
+- Sushi memory is nearly flat: 67 GB idle, 76 GB at a 247k prompt.
+
+Re-run the benchmark (and refit the conf numbers) when models or the engine
+change: `benchmark/` has the harness (`driver.py` takes a router lease and runs
+`bench.py` per model; `cachetest.py` checks the prefix cache; copy the folder
+to `~/bench` on the host) and the raw results of this run.
 
 ### Key management
 

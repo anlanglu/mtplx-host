@@ -684,7 +684,9 @@ class Router:
         for st in self.models.values():
             if port_is_up(st.spec.port):
                 measured = process_footprint(st.spec.port)
-                base = measured if measured >= st.spec.base_bytes * 0.5 else st.spec.base_bytes
+                # The conf's BASE_GB is the measured footprint under load (idle
+                # weights + prefill scratch); the idle footprint must not lower it.
+                base = max(measured, st.spec.base_bytes)
                 st.status = "ready"
                 st.base_bytes = base
                 st.last_used = time.time()
@@ -749,7 +751,7 @@ class Router:
 
         with self.lock:
             if ok:
-                if measured and measured >= spec.base_bytes * 0.5:
+                if measured and measured > spec.base_bytes:
                     st.base_bytes = measured
                     self.used += measured - spec.base_bytes
                 st.status = "ready"
@@ -2425,9 +2427,11 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     assert total == BY_KEY["27b"].context, total
     assert out == 16384, out
 
-    # 27B q8 KV is 32 KiB/token, so 76k tokens is a bit over 2.4 GB
+    # kv_bytes follows the conf's measured KV_KIB: 76k tokens at 92 KiB/token
+    # (x1.1 plus the fixed per-request overhead) is just under 8.2 GB
     kv = kv_bytes(76_000, BY_KEY["27b"])
-    assert 2.4e9 < kv < 3.2e9, kv
+    expect = 76_000 * BY_KEY["27b"].kv_kib * 1024 * 1.10 + 256 * 1024 * 1024
+    assert abs(kv - expect) < 1e6 and 5e9 < kv < 12e9, kv
 
     # lookup paths
     assert resolve_key({"model": "mtplx-qwen38-27b-optimized-speed"}, None) == "27b"
@@ -2463,9 +2467,9 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
         st.status = "ready"
         st.base_bytes = BY_KEY["27b"].base_bytes
         r.used = st.base_bytes
-        assert not r._fits(BY_KEY["flashnext"].base_bytes)  # 22 + 80 > 90
+        assert not r._fits(BY_KEY["flashnext"].base_bytes)  # 27b + flashnext > budget
         r.used = 0
-        assert r._fits(BY_KEY["flashnext"].base_bytes)      # 80 < 90
+        assert r._fits(BY_KEY["flashnext"].base_bytes)      # flashnext alone fits
     finally:
         system_available_bytes, pressure_level = real_avail, real_press
 
