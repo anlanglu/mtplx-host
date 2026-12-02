@@ -29,6 +29,53 @@ def fetch_status() -> dict:
         return json.loads(resp.read())
 
 
+# Media job services shown next to the chat models: port, health URL.
+MEDIA = {
+    "image": 8006,
+    "video": 8005,
+    "3d": 8009,
+}
+
+
+def fetch_media(leases: list[dict]) -> dict:
+    """Snapshot of the image/video/3D services for the status page.
+
+    Combines each service's open /health with the router's memory leases
+    (name, GB reserved, queued or granted). No keys or job ids are published.
+    """
+    by_name = {}
+    for lease in leases or []:
+        by_name.setdefault(lease.get("name"), lease)
+    out = {}
+    for name, port in MEDIA.items():
+        entry = {"port": port, "state": "offline", "queue": 0, "reserved_gb": 0.0}
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5) as resp:
+                h = json.loads(resp.read())
+            entry["queue"] = int(h.get("queue") or 0)
+            if h.get("ready") is False:
+                entry["state"] = "not set up"
+            elif h.get("running") and h.get("weights") == "downloading":
+                entry["state"] = "downloading weights"
+            elif h.get("running"):
+                entry["state"] = "generating"
+            elif entry["queue"]:
+                entry["state"] = "queued"
+            else:
+                entry["state"] = "idle"
+        except Exception:  # noqa: BLE001
+            pass
+        lease = by_name.get(name)
+        if lease:
+            if lease.get("status") == "granted":
+                entry["reserved_gb"] = lease.get("gb", 0.0)
+                entry["held_s"] = lease.get("held_s", 0)
+            elif entry["state"] in ("idle", "queued", "generating"):
+                entry["state"] = "waiting for memory"
+        out[name] = entry
+    return out
+
+
 def abbreviate(name: str) -> str:
     """Show users as initials on the public page."""
     if not name:
@@ -55,6 +102,7 @@ def main() -> int:
         for item in status.get("active", []):
             if item.get("client"):
                 item["client"] = abbreviate(item["client"])
+        status["media"] = fetch_media(status.pop("leases", []))
         payload = {"ok": True, "updated_at": datetime.now(timezone.utc).isoformat(),
                    **status}
     tmp = OUT.with_suffix(".json.tmp")
