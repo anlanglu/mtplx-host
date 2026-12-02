@@ -67,6 +67,18 @@ TEXTURE_SIZES = (512, 1024, 2048)
 # lease adds headroom for the Python/Metal runtime and the GLB export.
 LEASE_GB = {"512": 24.0, "1024": 27.0, "1024_cascade": 30.0}
 
+# Hugging Face weights trellis-silicon loads, fetched BEFORE a job takes the
+# MLX lock and memory lease, so a multi-hour first download never holds 24+ GB
+# of the router's budget while the machine is only waiting on the network.
+# (repo, include patterns); the gated ones need `hf auth login` on the host.
+PREFETCH = (
+    ("microsoft/TRELLIS.2-4B", ()),
+    ("microsoft/TRELLIS-image-large", ("ckpts/ss_dec_conv3d_16l8_fp16*",)),
+    ("facebook/dinov3-vitl16-pretrain-lvd1689m", ()),
+    ("ZhengPeng7/BiRefNet", ()),
+)
+PREFETCH_TIMEOUT_S = 24 * 3600
+
 MLX_LOCK_FILE = HOME / ".mtplx" / "mlx-generation.lock"
 LOCK_WAIT_TIMEOUT_S = 10 * 3600
 
@@ -160,6 +172,53 @@ class JobStore:
         self.lock = threading.Condition()
         self.queue: list[str] = []
         self.running_id: str | None = None
+        self._weights_lock = threading.Lock()
+        self._weights_ok = False
+        self.weights_error: str | None = None
+
+    @property
+    def weights_downloading(self) -> bool:
+        return self._weights_lock.locked()
+
+    def ensure_weights(self) -> str | None:
+        """Download/verify the model weights; None on success, else a reason.
+
+        Resumable and idempotent (`hf download` skips what is cached). Runs
+        outside the MLX lock and memory lease; one download at a time.
+        """
+        with self._weights_lock:
+            if self._weights_ok:
+                return None
+            hf = self.repo / ".venv" / "bin" / "hf"
+            if not hf.exists():
+                self.weights_error = f"hf CLI not found at {hf}"
+                return self.weights_error
+            for repo, includes in PREFETCH:
+                cmd = [str(hf), "download", repo]
+                for pat in includes:
+                    cmd += ["--include", pat]
+                log.info("fetching weights: %s", repo)
+                try:
+                    proc = subprocess.run(
+                        cmd, env={**os.environ}, capture_output=True,
+                        text=True, timeout=PREFETCH_TIMEOUT_S)
+                except subprocess.TimeoutExpired:
+                    self.weights_error = f"downloading {repo} timed out"
+                    return self.weights_error
+                except OSError as exc:
+                    self.weights_error = f"could not run hf: {exc}"
+                    return self.weights_error
+                if proc.returncode != 0:
+                    tail = (proc.stderr or proc.stdout or "").strip()[-600:]
+                    self.weights_error = (
+                        f"downloading {repo} failed (gated model not accepted "
+                        f"or host not logged in with `hf auth login`?): {tail}")
+                    log.warning(self.weights_error)
+                    return self.weights_error
+            self._weights_ok = True
+            self.weights_error = None
+            log.info("model weights ready")
+            return None
 
     @property
     def cli(self) -> Path:
@@ -295,6 +354,13 @@ class JobStore:
         problem = self.preflight()
         if problem:
             fail(problem)
+            return
+
+        # Weights first (possibly hours on a slow link) -- before the lock and
+        # the memory lease, so nothing else is blocked while we only download.
+        wproblem = self.ensure_weights()
+        if wproblem:
+            fail(wproblem)
             return
 
         args = [str(self.cli), str(d / data["image_file"]),
@@ -457,6 +523,10 @@ class Handler(BaseHTTPRequestHandler):
                     "status": "ok",
                     "ready": problem is None,
                     "problem": problem,
+                    "weights": ("downloading" if self.store.weights_downloading
+                                else "ready" if self.store._weights_ok
+                                else "pending"),
+                    "weights_error": self.store.weights_error,
                     "queue": len(self.store.queue),
                     "running": self.store.running_id,
                 })
@@ -502,6 +572,9 @@ class Handler(BaseHTTPRequestHandler):
                 pos = self.store.position(job_id)
                 if pos is not None:
                     out["position"] = pos
+                if (data.get("status") == "running"
+                        and self.store.weights_downloading):
+                    out["phase"] = "downloading_weights"
             if data.get("error"):
                 out["error"] = data["error"]
             self._json(200, out)
@@ -665,6 +738,9 @@ def cmd_serve(args: argparse.Namespace) -> int:
     Handler.store = store
 
     store.adopt()
+    if problem is None:
+        threading.Thread(target=store.ensure_weights, daemon=True,
+                         name="t3-weights").start()
     threading.Thread(target=store.worker, daemon=True, name="t3-worker").start()
 
     httpd = ThreeDHTTPServer((args.host, args.port), Handler)
