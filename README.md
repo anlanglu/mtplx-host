@@ -17,14 +17,11 @@ so only prompts and token streams cross the wire (~1.2 MB/s upload).
 | `mtplx-flashnext` | Qwen3.8 Flash-Next 125B-A6B | 6 GB |
 | `mtplx-sushi` | Qwen3.8 Flash-Next Uncensored 125B-A6B *(restricted; not yet loadable, see below)* | 6 GB |
 
-**Sushi status:** `yomie4343`'s uncensored checkpoint is a Sushi-native
-affine pack (`qwen4_exp` architecture) that mtplx 2.13.3 cannot load
-(`ValueError: Received 66 parameters not in model`); generic mlx-lm is not
-qualified for it either. The checkpoint's card says it needs the Sushi
-engine (`brew install beamivalice/tap/sushi`, `sushi serve`, OpenAI-compatible
-API, port 8007 here). Until the launcher is switched to that engine, a request
-for `sushi` will evict other models and then fail to start (the router retries
-after 30 s).
+**Sushi:** `yomie4343`'s uncensored checkpoint is a Sushi-native affine pack
+(`qwen4_exp`) that mtplx 2.13.3 cannot load, so `sushi.conf` sets
+`ENGINE=sushi` and `mtplx-serve.sh` launches it with the Sushi engine
+(`brew install beamivalice/tap/sushi`, verified on 1.8.1; ~2 min load, ~61 GB,
+text only, port 8007).
 
 Flash-Next loads ~99 GB and evicts other models — the first request triggers a
 brief 503 on the other models. That's expected.
@@ -73,6 +70,54 @@ and covered by the same MiniMax Community License caveat as H3-Image.
 Like image generation, remote users install nothing extra — the
 `mtplx-image-generation` plugin also ships a `generate_video` tool that
 polls this service (multi-hour timeout).
+
+### Image-to-3D generation (host-side job service)
+
+`mtplx-3d-service.py` serves **Microsoft TRELLIS.2-4B** (Apple Silicon port
+[`sanchez-kim/trellis-silicon`](https://github.com/sanchez-kim/trellis-silicon))
+with the same job API as image/video on `127.0.0.1:8009`
+(`GET /v1/jobs/<id>/model` returns the GLB; `/health` reports `ready: false`
+plus the reason until the CLI exists). Launchd agent
+`com.anlanglu.mtplx-3d`; route `tailscale serve --bg --set-path /3d
+http://127.0.0.1:8009`. Pipelines `512` / `1024` / `1024_cascade` lease
+24 / 27 / 30 GB. Original Microsoft TRELLIS (v1) is CUDA-only and is not
+served.
+
+One-time install on the host (needs Python 3.11+, Xcode Metal toolchain:
+`xcodebuild -downloadComponent MetalToolchain`):
+
+```bash
+git clone https://github.com/sanchez-kim/trellis-silicon.git ~/.mtplx/trellis-silicon
+cd ~/.mtplx/trellis-silicon && bash setup.sh
+source .venv/bin/activate && hf auth login
+```
+
+Accept the gated licenses on Hugging Face first, with the account whose token
+is on the host:
+[`facebook/dinov3-vitl16-pretrain-lvd1689m`](https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m),
+[`microsoft/TRELLIS.2-4B`](https://huggingface.co/microsoft/TRELLIS.2-4B)
+(and [`briaai/RMBG-2.0`](https://huggingface.co/briaai/RMBG-2.0) only if you set
+`REMBG_MODEL=briaai/RMBG-2.0`; the default remover is the ungated BiRefNet).
+The first run downloads ~15 GB of weights.
+
+### Memory leases (image, video and 3D)
+
+Those three services are not router models, but their working sets are huge
+(image ~46 GB, video ~85 GB, 3D ~20-25 GB). Before each job a service takes the
+host-wide MLX file lock and then asks the router for a **memory lease**
+(`mtplx_lease.py`; image 52 GB, video 92 GB, 3D 24-30 GB):
+
+- The router evicts idle chat models to make room, then counts the lease in
+  its used-memory ledger, so chat requests cannot start models into that
+  memory while a job runs. A chat request that needs memory waits until the
+  lease is released (a video job can take hours).
+- Leases are kept alive by polling and expire after 120 s without it, so a
+  crashed service cannot pin memory. After a router restart a running job
+  re-registers its lease automatically.
+- If the router is unreachable the job runs anyway (file lock only).
+- API (admin key only): `POST /router/lease {name, gb}`,
+  `GET|DELETE /router/lease/<id>`; active leases show in `/router/status`
+  under `leases`.
 
 ---
 
@@ -181,6 +226,8 @@ configured during Tailscale setup. Serve config routes:
   "Image generation" above)
 - `/video` → `http://127.0.0.1:8005` (video job service; see
   "Video generation" above)
+- `/3d` → `http://127.0.0.1:8009` (image-to-3D job service; see
+  "Image-to-3D generation" above)
 
 > **Never point `/` at the static server (8199).** The model API is served by
 > the router at 8100; the Python static server cannot handle POST, so every
