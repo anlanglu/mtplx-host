@@ -320,11 +320,27 @@ data = {
 }
 data["total_tokens"] = data["total_prompt"] + data["total_output"]
 
+# stats.json is public (the status page fetches it over Funnel), so people are
+# published as initials, never by name. "admin" stays "Admin"; collisions get
+# a number (A, A2). The same alias is used everywhere below.
+def make_aliases(names):
+    seen, out = {}, {}
+    for n in names:
+        if n == "admin":
+            a = "Admin"
+        else:
+            a = "".join(w[0].upper() for w in n.replace("(", " ").replace(")", " ").split()) or "?"
+        seen[a] = seen.get(a, 0) + 1
+        out[n] = a if seen[a] == 1 else f"{a}{seen[a]}"
+    return out
+
+user_alias = make_aliases(sorted(user_stats, key=lambda u: -user_stats[u]["total_requests"]))
+
 # Users, ordered by request volume (the table + bar charts iterate in this order)
 for uname in sorted(user_stats, key=lambda u: -user_stats[u]["total_requests"]):
     us = user_stats[uname]
-    data["users"][uname] = {
-        "label": disp_name(uname),
+    data["users"][user_alias[uname]] = {
+        "label": user_alias[uname],
         "requests": us["total_requests"],
         "out": fmt_tokens(us["total_output_tokens"]),
         "prompt": fmt_tokens(us["total_prompt_tokens"]),
@@ -382,7 +398,7 @@ data["overview"] = {
 top_user_key = max(user_stats, key=lambda u: user_stats[u]["total_requests"]) if user_stats else None
 
 data["who"] = {
-    "topUser": disp_name(top_user_key) if top_user_key else "—",
+    "topUser": user_alias[top_user_key] if top_user_key else "—",
     "topReqs": user_stats[top_user_key]["total_requests"] if top_user_key else 0,
     "topOut": fmt_tokens(user_stats[top_user_key]["total_output_tokens"]) if top_user_key else "0",
     "topPct": f"{user_stats[top_user_key]['total_requests'] / len(done_records) * 100:.0f}"
