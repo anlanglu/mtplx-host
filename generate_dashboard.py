@@ -236,7 +236,10 @@ time_span_days = time_span_hours / 24
 # ── hourly request volume ────────────────────────────────────────────────────
 
 hourly_requests = defaultdict(int)
-for r in usage_records:
+# One count per request: usage.jsonl has several lines per request (queued,
+# admitted, ttft, done), so count only the final "done" line, the same basis
+# as total_requests.
+for r in done_records:
     rs = safe_float(r, "request_start")
     if rs > 0:
         dt = datetime.fromtimestamp(rs, tz=timezone.utc)
