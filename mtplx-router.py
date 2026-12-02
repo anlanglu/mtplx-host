@@ -1866,11 +1866,15 @@ class Handler(BaseHTTPRequestHandler):
                             continue
                         try:
                             obj = json.loads(data)
-                            delta = obj.get("choices", [{}])[0].get("delta", {})
+                            # Some engines (Sushi) end the stream with a
+                            # usage-only chunk whose "choices" is [].
+                            choices = obj.get("choices") or [{}]
+                            delta = choices[0].get("delta") or {}
                             content = delta.get("content", "")
                             if content:
                                 output_tokens += len(content.split())
-                        except json.JSONDecodeError:
+                        except (json.JSONDecodeError, AttributeError,
+                                IndexError, TypeError):
                             pass
         except (BrokenPipeError, ConnectionResetError):
             log.info("client disconnected from %s", spec.key)
