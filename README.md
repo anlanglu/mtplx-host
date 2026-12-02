@@ -2,7 +2,7 @@
 
 ## Overview
 
-Five local MTPLX models run on a 128 GB MacBook via a FIFO RAM queue/router
+Six local MTPLX models run on a 128 GB MacBook via a FIFO RAM queue/router
 (port 8100), exposed over Tailscale. Each remote user runs their own OpenCode
 so only prompts and token streams cross the wire (~1.2 MB/s upload).
 
@@ -15,13 +15,23 @@ so only prompts and token streams cross the wire (~1.2 MB/s upload).
 | `mtplx-35b` | Qwen3.6 35B-A3B | 6 GB |
 | `mtplx-inkling` | Inkling 2 Mini | 6 GB |
 | `mtplx-flashnext` | Qwen3.8 Flash-Next 125B-A6B | 6 GB |
+| `mtplx-sushi` | Qwen3.8 Flash-Next Uncensored 125B-A6B *(restricted; not yet loadable, see below)* | 6 GB |
+
+**Sushi status:** `yomie4343`'s uncensored checkpoint is a Sushi-native
+affine pack (`qwen4_exp` architecture) that mtplx 2.13.3 cannot load
+(`ValueError: Received 66 parameters not in model`); generic mlx-lm is not
+qualified for it either. The checkpoint's card says it needs the Sushi
+engine (`brew install beamivalice/tap/sushi`, `sushi serve`, OpenAI-compatible
+API, port 8007 here). Until the launcher is switched to that engine, a request
+for `sushi` will evict other models and then fail to start (the router retries
+after 30 s).
 
 Flash-Next loads ~99 GB and evicts other models — the first request triggers a
 brief 503 on the other models. That's expected.
 
 ### Image generation (host-side job service)
 
-There is a sixth capability, but it is **not** a router chat model:
+There is a further capability, but it is **not** a router chat model:
 `mtplx-image-service.py` runs MiniMax H3-Image via MLX (`h3-image-mlx`)
 **on this host** and serves a small JSON job API from `127.0.0.1:8006`:
 
@@ -78,7 +88,7 @@ for the model daemons (one launcher script, one config file per model).
 cd ~/repos/mtplx-host
 ./mtplx-router.sh start    # start the router
 ./mtplx-router.sh stop     # stop the router
-./mtplx-router.sh check    # verify all 5 endpoints
+./mtplx-router.sh check    # verify all 6 endpoints
 ./mtplx-router.sh key add <name>   # create a key for a remote user
                                  # (add --classes unrestricted,testing to
                                  #  grant specific model classes; default:
@@ -98,7 +108,7 @@ models missing from that file are `unrestricted`): `unrestricted` = every
 key holder may use it; `testing` = every key holder except those whose key
 is granted fewer classes (e.g. Brady, granted only `unrestricted`);
 `restricted` = only keys explicitly granted it (Sean, Anlang, and the
-admin key). All five current models are `unrestricted`; new models should
+admin key). Five of the six models are `unrestricted`; `sushi` is `restricted`; new models should
 be added to `testing` or `restricted` with `model set`. Key grants live
 in `~/.mtplx/router-keys.json` (`classes` per key entry; keys without a
 grant default to `unrestricted` + `testing`). The admin key and `--no-auth`
@@ -106,7 +116,7 @@ bypass class gating.
 
 ### Model daemons
 
-All five model launchers live in one script; per-model settings live in
+All six model launchers live in one script; per-model settings live in
 `model-config/<model>.conf`:
 
 ```bash

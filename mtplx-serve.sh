@@ -50,6 +50,9 @@ usage() {
 CHAT_TEMPLATE=""
 CHECK_FILES=""
 CHECK_DOWNLOAD=0
+#   ENGINE          mtplx (default) or sushi (the beamivalice/sushi server,
+#                   needed by Sushi-native checkpoints mtplx cannot load)
+ENGINE=mtplx
 
 MODEL="${1:-}"
 shift || true
@@ -181,7 +184,18 @@ show_cache() {
   fi
 }
 
-is_up() { curl -fsS -m 2 "http://127.0.0.1:$PORT/v1/models" >/dev/null 2>&1; }
+# Sushi lists its model on /v1/models while it is still loading weights, so
+# for that engine "up" means the model state is "ready".
+is_up() {
+  if [ "$ENGINE" = sushi ]; then
+    curl -fsS -m 2 "http://127.0.0.1:$PORT/v1/models" 2>/dev/null \
+      | grep -q '"state":"ready"'
+  else
+    curl -fsS -m 2 "http://127.0.0.1:$PORT/v1/models" >/dev/null 2>&1
+  fi
+}
+
+port_pid() { lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -t 2>/dev/null | head -1 || true; }
 
 cmd="${1:-start}"
 shift || true
@@ -232,7 +246,14 @@ case "$cmd" in
       echo "To change session-cache, stop it first: $(basename "${BASH_SOURCE[0]}") $MODEL stop"
       exit 0
     fi
-    command -v mtplx >/dev/null || { echo "mtplx not found in PATH" >&2; exit 1; }
+    if [ "$ENGINE" = sushi ]; then
+      export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+      command -v sushi >/dev/null || { echo "sushi not found in PATH (brew install beamivalice/tap/sushi)" >&2; exit 1; }
+      # Something (e.g. a half-loaded earlier start) already owns the port.
+      [ -z "$(port_pid)" ] || { echo "Port $PORT is busy but $NAME is not ready (still loading?)" >&2; exit 1; }
+    else
+      command -v mtplx >/dev/null || { echo "mtplx not found in PATH" >&2; exit 1; }
+    fi
     [ -d "$MODEL_PATH" ] || { echo "Model not found: $MODEL_PATH" >&2; exit 1; }
     for f in $CHECK_FILES; do
       [ -f "$MODEL_PATH/$f" ] || {
@@ -251,10 +272,18 @@ case "$cmd" in
     echo "Session cache: $(cache_label)"
     echo "Parallel: $PARALLEL concurrent"
     echo "$PARALLEL" > "$STATE_FILE"
-    MTPLX_SESSION_BANK_MAX_BYTES="$BANK_MAX" nohup mtplx serve \
-      "${SERVE_ARGS[@]}" >>"$LOG" 2>&1 &
+    if [ "$ENGINE" = sushi ]; then
+      nohup sushi serve --model "$MODEL_PATH" --host 127.0.0.1 --port "$PORT" \
+        --no-vision --ctx-size "$CONTEXT_WINDOW" --kv-quant 8 \
+        --max-concurrent "$PARALLEL" >>"$LOG" 2>&1 &
+      tries=140   # loading ~60 GB of weights; stay under the router's 300 s
+    else
+      MTPLX_SESSION_BANK_MAX_BYTES="$BANK_MAX" nohup mtplx serve \
+        "${SERVE_ARGS[@]}" >>"$LOG" 2>&1 &
+      tries=90
+    fi
     pid=$!
-    for _ in $(seq 1 90); do
+    for _ in $(seq 1 "$tries"); do
       if is_up; then
         echo "Ready: http://127.0.0.1:$PORT/v1"
         echo "OpenCode: $OPENCODE_MODEL"
@@ -271,7 +300,17 @@ case "$cmd" in
     exit 1
     ;;
   stop)
-    if is_up; then
+    if [ "$ENGINE" = sushi ]; then
+      pid=$(port_pid)
+      if [ -n "$pid" ]; then
+        kill "$pid"
+        for _ in $(seq 1 30); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+        kill -0 "$pid" 2>/dev/null && kill -9 "$pid"
+        echo "Stopped the Sushi server on port $PORT (pid $pid)."
+      else
+        echo "$NAME is not running."
+      fi
+    elif is_up; then
       mtplx stop --port "$PORT"
     else
       echo "$NAME is not running."
@@ -290,7 +329,7 @@ case "$cmd" in
         fp=$(footprint -p "$pid" 2>/dev/null | awk '/phys_footprint:/ {print $2" "$3; exit}')
         echo "  pid $pid, RSS $rss${fp:+, footprint $fp}"
       fi
-      show_cache
+      [ "$ENGINE" = sushi ] || show_cache
       echo "  Parallel: $(cat "$STATE_FILE" 2>/dev/null || echo "unknown (started outside this script)") concurrent"
       echo "  OpenCode: $OPENCODE_MODEL"
     else
