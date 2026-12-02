@@ -129,6 +129,11 @@ class Spec:
     output: int
     note: str = ""
     extra_files: tuple[str, ...] = ()
+    # Org the weights live under on disk; the path is
+    # ~/.mtplx/models/{model_org}--{pack}. Defaults to the Youssofal packs,
+    # but a raw checkpoint pulled from another publisher (e.g. yomie4343)
+    # sets MODEL_ORG in its conf so the router finds the right directory.
+    model_org: str = "Youssofal"
 
     @property
     def base_bytes(self) -> int:
@@ -136,7 +141,7 @@ class Spec:
 
     @property
     def path(self) -> Path:
-        return HOME / ".mtplx" / "models" / f"Youssofal--{self.pack}"
+        return HOME / ".mtplx" / "models" / f"{self.model_org}--{self.pack}"
 
 
 def read_conf(path: Path) -> dict[str, str]:
@@ -201,6 +206,7 @@ def load_specs(
             extra_files=(
                 tuple(c["CHECK_FILES"].split()) if "CHECK_FILES" in c else ()
             ),
+            model_org=c.get("MODEL_ORG", "Youssofal"),
         ))
     # Port order keeps the same catalogue order as the old hardcoded tuple.
     return tuple(sorted(specs, key=lambda s: s.port))
@@ -413,8 +419,13 @@ def preflight(spec: Spec) -> str | None:
     path = spec.path
     if not path.is_dir():
         return f"model directory missing: {path}"
+    # A conf that lists CHECK_FILES decides exactly what must exist; a
+    # raw checkpoint (e.g. yomie4343's Sushi build) lists only the files it
+    # actually ships, so it can omit the MTPLX pack files. Without
+    # CHECK_FILES we assume a Youssofal pack and require all of them.
+    required = spec.extra_files or REQUIRED_MODEL_FILES
     missing = [
-        f for f in REQUIRED_MODEL_FILES + spec.extra_files
+        f for f in required
         if not (path / f).is_file()
     ]
     if missing:

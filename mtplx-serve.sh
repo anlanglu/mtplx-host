@@ -79,8 +79,12 @@ for var in NAME PACK PORT MODEL_ID PROVIDER DEFAULT_BANK CONTEXT_WINDOW \
   fi
 done
 
-REPO="Youssofal/$PACK"
-MODEL_PATH="$HOME/.mtplx/models/Youssofal--$PACK"
+# Default org is the Youssofal MTPLX packs. A conf that points at a raw
+# checkpoint from another publisher sets MODEL_ORG to that org, so Repo and
+# the on-disk dir reflect it (e.g. yomie4343's Flash-Next Sushi build).
+MODEL_ORG="${MODEL_ORG:-Youssofal}"
+REPO="$MODEL_ORG/$PACK"
+MODEL_PATH="$HOME/.mtplx/models/$MODEL_ORG--$PACK"
 LOG="$HOME/.mtplx/logs/mtplx-$MODEL.log"
 OPENCODE_MODEL="$PROVIDER/$MODEL_ID"
 STATE_DIR="$HOME/.mtplx/run"
