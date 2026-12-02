@@ -21,7 +21,7 @@ so only prompts and token streams cross the wire (~1.2 MB/s upload).
 (`qwen4_exp`) that mtplx 2.13.3 cannot load, so `sushi.conf` sets
 `ENGINE=sushi` and `mtplx-serve.sh` launches it with the Sushi engine
 (`brew install beamivalice/tap/sushi`, verified on 1.8.1; ~2 min load, ~61 GB,
-text only, port 8007).
+with the vision tower, port 8007; `VISION=no` in the conf serves text only).
 
 Flash-Next loads ~99 GB and evicts other models — the first request triggers a
 brief 503 on the other models. That's expected.
