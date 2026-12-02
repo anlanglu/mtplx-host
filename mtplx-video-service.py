@@ -60,6 +60,8 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from mtplx_lease import MemoryLease
+
 log = logging.getLogger("mtplx-video")
 
 HOME = Path.home()
@@ -81,6 +83,8 @@ LOCK_WAIT_TIMEOUT_S = 10 * 3600
 JOB_ID_PREFIX = "h3vjob_"
 MIN_DURATION, MAX_DURATION = 5, 15        # seconds; 5 is the shortest clip
 MIN_STEPS, MAX_STEPS = 4, 12              # keep worst-case wall-clock bounded
+# Memory the router reserves for one video job (weights ~85 GB + working set).
+LEASE_GB = 92.0
 GENERATION_TIMEOUT_S = 6 * 3600           # infeasible configs are rejected
                                           # at submit; see estimated_runtime_s
 # Canvas options keyed as "<w>x<h>" and passed straight to the CLI's
@@ -393,6 +397,14 @@ class JobStore:
                  f"held it for over {LOCK_WAIT_TIMEOUT_S // 3600} h)")
             return
 
+        lease = MemoryLease("video", LEASE_GB)
+        if not lease.acquire():
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            lock.close()
+            fail("timed out waiting for the router to free memory for video "
+                 "generation")
+            return
+
         env = {**os.environ}
         log.info("job %s: running generation (%s, %s s, %s steps%s)",
                  job_id, data.get("canvas", "16x9"), data.get("duration", 5),
@@ -411,6 +423,7 @@ class JobStore:
             fail(f"could not run generate.py: {exc}")
             return
         finally:
+            lease.release()
             try:
                 fcntl.flock(lock, fcntl.LOCK_UN)
                 lock.close()

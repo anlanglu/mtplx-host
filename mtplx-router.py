@@ -473,6 +473,28 @@ class Pending:
     model_id: str = ""
 
 
+# A lease reserves a slice of the memory budget for a non-LLM job (image,
+# video, 3D generation). Those services are not router models, but their
+# working sets are far larger than a chat model's, so they ask the router
+# for memory first; the router evicts idle chat models to make room, and
+# chat requests wait while a lease holds the memory. Leases expire unless
+# the holder keeps polling, so a crashed service cannot pin memory.
+LEASE_TTL_S = 120.0
+MAX_LEASE_GB = 120.0
+
+
+@dataclass
+class Lease:
+    id: str
+    name: str
+    need: int
+    client: str
+    created: float = field(default_factory=time.time)
+    last_seen: float = field(default_factory=time.time)
+    granted_at: float = 0.0
+    status: str = "queued"          # queued | granted
+
+
 # ---------------------------------------------------------------------------
 # Usage tracking
 # ---------------------------------------------------------------------------
@@ -628,6 +650,8 @@ class Router:
         self.session_waiting: dict[str, int] = {}
         self.seq = 0
         self.used = 0
+        self.leases: dict[str, Lease] = {}
+        self.lease_queue: deque[Lease] = deque()
         self.running = True
         self._thread: threading.Thread | None = None
         self.usage = UsageLogger()
@@ -851,6 +875,85 @@ class Router:
             self.lock.notify_all()
         log.info("done #%d %s (used %.1f GB)", req.seq, req.key, self.used / 1e9)
 
+    # -- memory leases for non-LLM jobs ------------------------------------
+
+    def lease_request(self, name: str, gb: float, client: str,
+                      held: bool = False) -> Lease:
+        """Queue a lease. ``held`` re-registers memory the caller already
+        occupies (e.g. after a router restart): granted at once, no eviction."""
+        if not (0 < gb <= MAX_LEASE_GB) or gb * 1_000_000_000 > self.budget:
+            raise ValueError(
+                f"lease of {gb} GB is outside the 0-{self.budget / 1e9:.0f} GB budget")
+        with self.lock:
+            lease = Lease(id="lease_" + secrets.token_urlsafe(9), name=name,
+                          need=int(gb * 1_000_000_000), client=client)
+            if held:
+                self._grant_lease(lease)
+            else:
+                self.lease_queue.append(lease)
+            log.info("lease %s %s %.1f GB %s (queue %d)", lease.id, name, gb,
+                     lease.status, len(self.lease_queue))
+            self.lock.notify_all()
+            return lease
+
+    def _grant_lease(self, lease: Lease) -> None:
+        lease.status = "granted"
+        lease.granted_at = lease.last_seen = time.time()
+        self.leases[lease.id] = lease
+        self.used += lease.need
+
+    def lease_poll(self, lease_id: str) -> dict | None:
+        """Report (and keep alive) a lease; None if unknown or expired."""
+        with self.lock:
+            lease = self.leases.get(lease_id)
+            if lease is None:
+                lease = next((l for l in self.lease_queue if l.id == lease_id), None)
+            if lease is None:
+                return None
+            lease.last_seen = time.time()
+            out = {"lease_id": lease.id, "status": lease.status,
+                   "gb": round(lease.need / 1e9, 1)}
+            if lease.status == "queued":
+                out["position"] = list(self.lease_queue).index(lease)
+            return out
+
+    def lease_release(self, lease_id: str) -> bool:
+        with self.lock:
+            lease = self.leases.pop(lease_id, None)
+            if lease is not None:
+                self.used = max(0, self.used - lease.need)
+            else:
+                lease = next((l for l in self.lease_queue if l.id == lease_id), None)
+                if lease is None:
+                    return False
+                self.lease_queue.remove(lease)
+            self.lock.notify_all()
+        log.info("lease %s %s released (used %.1f GB)", lease.id, lease.name,
+                 self.used / 1e9)
+        return True
+
+    def _reap_leases(self, now: float) -> None:
+        """Caller holds self.lock. Drop leases whose holder stopped polling."""
+        for lease in [l for l in self.leases.values()
+                      if now - l.last_seen > LEASE_TTL_S]:
+            del self.leases[lease.id]
+            self.used = max(0, self.used - lease.need)
+            log.warning("lease %s %s expired; freed %.1f GB",
+                        lease.id, lease.name, lease.need / 1e9)
+        for lease in [l for l in self.lease_queue
+                      if now - l.last_seen > LEASE_TTL_S]:
+            self.lease_queue.remove(lease)
+            log.warning("queued lease %s %s abandoned", lease.id, lease.name)
+
+    def _lease_due(self) -> Lease | None:
+        """Head lease if it should go before the head chat request (FIFO)."""
+        if not self.lease_queue:
+            return None
+        head = self.lease_queue[0]
+        if self.pending and self.pending[0].created < head.created:
+            return None
+        return head
+
     # -- per-session serialization ---------------------------------------
 
     def session_lock(self, session_id: str) -> threading.Lock:
@@ -934,6 +1037,22 @@ class Router:
                             ):
                                 stop_model = st
                                 break
+
+                    self._reap_leases(now)
+                    if stop_model is None:
+                        due = self._lease_due()
+                        if due is not None:
+                            if self._fits(due.need):
+                                self.lease_queue.popleft()
+                                self._grant_lease(due)
+                                self.lock.notify_all()
+                                log.info("lease %s %s granted (used %.1f GB)",
+                                         due.id, due.name, self.used / 1e9)
+                                continue
+                            stop_model = self._victim(exclude="")
+                            if stop_model is None:
+                                self.lock.wait(0.5)
+                                continue
 
                     if stop_model is None:
                         if not self.pending:
@@ -1089,6 +1208,12 @@ class Router:
                 "queue": queue,
                 "sessions": sessions,
                 "models": models,
+                "leases": [
+                    {"id": l.id, "name": l.name, "gb": round(l.need / 1e9, 1),
+                     "client": l.client, "status": l.status,
+                     "held_s": round(now - (l.granted_at or l.created))}
+                    for l in [*self.leases.values(), *self.lease_queue]
+                ],
             }
 
     def shutdown(self) -> None:
@@ -1471,6 +1596,15 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/router/status", "/status"):
             self._json(200, self.router.status())
             return
+        if path.startswith("/router/lease/"):
+            if not self._lease_authorized():
+                return
+            info = self.router.lease_poll(path.rsplit("/", 1)[-1])
+            if info is None:
+                self._error(404, "unknown or expired lease", "not_found")
+            else:
+                self._json(200, info)
+            return
 
         provider, backend = split_provider(path)
         allowed = self.key_store.allowed_models(self.client_key)
@@ -1496,6 +1630,27 @@ class Handler(BaseHTTPRequestHandler):
 
         self._forward("GET", provider, backend, b"")
 
+    def _lease_authorized(self) -> bool:
+        """Leases are for the host's own job services: admin key only."""
+        if self.client_key in ("admin", "no-auth"):
+            return True
+        self._error(403, "leases need the admin key", "forbidden")
+        return False
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        path = urllib.parse.urlparse(self.path).path
+        if not self._authorize():
+            return
+        if path.startswith("/router/lease/"):
+            if not self._lease_authorized():
+                return
+            if self.router.lease_release(path.rsplit("/", 1)[-1]):
+                self._json(200, {"released": True})
+            else:
+                self._error(404, "unknown or expired lease", "not_found")
+            return
+        self._error(404, "unknown path", "not_found")
+
     def do_POST(self) -> None:  # noqa: N802
         path = urllib.parse.urlparse(self.path).path
         provider, backend = split_provider(path)
@@ -1518,6 +1673,22 @@ class Handler(BaseHTTPRequestHandler):
             parsed = json.loads(body) if body else {}
         except json.JSONDecodeError:
             self._error(400, "request body is not valid JSON", "invalid_request_error")
+            return
+
+        if path == "/router/lease":
+            if not self._lease_authorized():
+                return
+            try:
+                lease = self.router.lease_request(
+                    str(parsed.get("name") or "job")[:40],
+                    float(parsed.get("gb", 0)),
+                    str(parsed.get("client") or self.client_key)[:40],
+                    held=bool(parsed.get("held")),
+                )
+            except (ValueError, TypeError) as exc:
+                self._error(400, str(exc), "invalid_request_error")
+                return
+            self._json(202, self.router.lease_poll(lease.id) or {})
             return
 
         key = resolve_key(parsed, provider)
@@ -2317,7 +2488,8 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     # model classes: models without an entry are unrestricted; a key's
     # class grant gates which models it can use; admin/no-auth see all
     mc = ModelClassStore(loader=lambda: {"9b": "testing",
-                                          "flashnext": "restricted"})
+                                          "flashnext": "restricted",
+                                          "sushi": "restricted"})
     assert mc.class_of("9b") == "testing"
     assert mc.class_of("27b") == "unrestricted"  # not in the mapping
     ks2 = KeyStore("mtr_admin", mc, loader=lambda: {
@@ -2382,6 +2554,42 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     assert acquired == [True]
     assert not t.is_alive()
     r4.release_session("ses_4", lock)
+
+    # memory leases: a big job evicts idle chat models, then holds the memory
+    # until released; chat requests wait meanwhile; an abandoned lease expires.
+    system_available_bytes = lambda: 120_000_000_000  # noqa: E731
+    pressure_level = lambda: 1  # noqa: E731
+    try:
+        r5 = Router(dry_run=True, adopt=False)
+        m = r5.models["flashnext"]
+        m.status = "ready"
+        m.base_bytes = BY_KEY["flashnext"].base_bytes
+        r5.used = m.base_bytes
+        r5.start()
+        lease = r5.lease_request("video", 85.0, "admin")
+        for _ in range(40):
+            if r5.lease_poll(lease.id)["status"] == "granted":
+                break
+            time.sleep(0.1)
+        assert r5.lease_poll(lease.id)["status"] == "granted"
+        assert m.status == "stopped", m.status           # evicted for the job
+        assert abs(r5.used - 85e9) < 1, r5.used
+        r5.lease_release(lease.id)
+        assert r5.used == 0 and r5.lease_poll(lease.id) is None
+        held = r5.lease_request("image", 46.0, "admin", held=True)
+        assert held.status == "granted" and r5.used == 46e9
+        held.last_seen -= LEASE_TTL_S + 1                # holder went away
+        with r5.lock:
+            r5._reap_leases(time.time())
+        assert r5.used == 0 and not r5.leases
+        try:
+            r5.lease_request("huge", 500.0, "admin")
+            raise AssertionError("oversized lease accepted")
+        except ValueError:
+            pass
+        r5.shutdown()
+    finally:
+        system_available_bytes, pressure_level = real_avail, real_press
 
     print("selftest ok")
     return 0

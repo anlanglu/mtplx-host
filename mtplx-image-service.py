@@ -46,6 +46,8 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from mtplx_lease import MemoryLease
+
 log = logging.getLogger("mtplx-image")
 
 HOME = Path.home()
@@ -69,6 +71,8 @@ GENERATION_TIMEOUT_S = 1800
 # mtplx-video-service.py takes the same lock file.
 MLX_LOCK_FILE = HOME / ".mtplx" / "mlx-generation.lock"
 LOCK_WAIT_TIMEOUT_S = 10 * 3600
+# Memory the router reserves for one image job (weights ~46 GB + working set).
+LEASE_GB = 52.0
 
 
 # ---------------------------------------------------------------------------
@@ -341,6 +345,14 @@ class JobStore:
                  f"held it for over {LOCK_WAIT_TIMEOUT_S // 3600} h)")
             return
 
+        lease = MemoryLease("image", LEASE_GB)
+        if not lease.acquire():
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            lock.close()
+            fail("timed out waiting for the router to free memory for image "
+                 "generation")
+            return
+
         env = {**os.environ, "H3_ASYNC": "1", "H3_PREFETCH": "1"}
         log.info("job %s: running generation (%sx%s, %d refs)",
                  job_id, data["width"], data["height"],
@@ -358,6 +370,7 @@ class JobStore:
                 fail(f"could not run h3-image-mlx: {exc}")
                 return
         finally:
+            lease.release()
             try:
                 fcntl.flock(lock, fcntl.LOCK_UN)
                 lock.close()
