@@ -101,6 +101,15 @@ MODEL_ID_TO_PROVIDER = {
     "mtplx-flash-next-bare-speed": "mtplx-flashnext",
 }
 
+# Requests that arrive without a provider prefix carry only the model id; map
+# every conf's MODEL_ID to its PROVIDER so they are not lumped under "unknown".
+import re as _re
+for _p in glob.glob(os.path.join(os.path.dirname(os.path.abspath(__file__)), "model-config", "*.conf")):
+    _t = open(_p).read()
+    _m, _pr = _re.search(r'(?m)^MODEL_ID="?([^"\n]+)"?', _t), _re.search(r'(?m)^PROVIDER="?([^"\n]+)"?', _t)
+    if _m and _pr:
+        MODEL_ID_TO_PROVIDER.setdefault(_m.group(1), _pr.group(1))
+
 def record_provider(r):
     """Provider name for a usage record, tolerant of early logs."""
     p = r.get("provider")
