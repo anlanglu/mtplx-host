@@ -210,12 +210,30 @@ loras dir). A qwen job may pass `style` (plain catalog name) and optional
 `style_strength` (0–2); the style implies the qwen model, resolves to
 `--lora` at run time (fixing the catalog fixes queued jobs), and the job
 result echoes which style ran. `/v1/capabilities` serves the catalog's
-use-when texts so plugins can present the choice. Installed: **consistency**
-(Qwen Image 2.1 consistency LoRA, sha256-pinned from `ausboss` on
-Hugging Face; pixel-stable edits with `reference_mode: edit` — no trigger
-word, skip for big removals/new poses; do not stack with outfit-swap
-variants). Validate any new LoRA with the package's
-`h3_image_mlx.qwen.lora.inspect_adapter` before cataloguing it.
+use-when texts so plugins can present the choice. Every LoRA is
+sha256-pinned (`.sha256` sidecar next to the file) and was validated with
+the package's `h3_image_mlx.qwen.lora.inspect_adapter` before cataloguing
+it; validate any new LoRA the same way, and never catalogue speed/turbo
+LoRAs (the turbo sampler is already 4-step) or NSFW entries. Qwen-Image
+weights themselves carry the Qwen RESEARCH LICENSE (non-commercial);
+`anime` is apache-2.0 on top of them.
+
+Current catalog (all trained for Qwen-Image 2.1; spot-checked with real
+jobs 2026-12-03):
+
+| style | kind | notes |
+|---|---|---|
+| `consistency` | edit helper | pixel-stable edits with `reference_mode: edit`; no trigger word; skip for big removals/new poses; do not stack with outfit-swap variants |
+| `anime` | t2i style | Japanese anime/illustration; trigger "Anime"; recommended `negative_prompt: NSFW` |
+| `clay-sculpture` | style | claymation look; keep the trigger phrase in the prompt |
+| `voxel` | style | isometric voxel art |
+| `outrun` | style | synthwave/neon 80s |
+| `dot-film` | style | direct-flash 35 mm point-and-shoot film look, hard flash + coarse grain |
+| `natural-exposure` | edit | rebalance a reference photo's exposure to neutral |
+| `multiple-angles` | edit | re-shoot the subject from a named camera position; prompt grammar `<view description>`, e.g. `<mva> front-right quarter view, eye-level shot`; drop scale toward 0.8 if it copies the reference; do not stack with `consistency` |
+| `anyangle` | edit | transfer a camera angle from a second coarse reference (Blender/gaussian-splat render); needs two references; shot-planning niche |
+| `outpaint-v2` | edit | extend past the edges: pad the reference on a gray-filled larger canvas first; keeps the original pixels registered |
+| `object-remover` | edit | remove an object highlighted with a red overlay drawn on the reference, at full quality |
 
 
 
