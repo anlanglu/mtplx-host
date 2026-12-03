@@ -38,11 +38,15 @@ drafts and edits; low seed-to-seed variety):
 - `POST /v1/jobs` — submit a job (returns a job id + queue position, plus
   the effective `seed`, `model` and any clamp `notes` — see below). Optional
   fields: `model` (`"h3"` default or `"qwen"`), `precision` (per-model; both
-  are int8-only today), `seed`; and **qwen-only** `negative_prompt`, `steps`
+  are int8-only today), `seed`, `style` + `style_strength` (qwen; see
+  "Styles" below); and **qwen-only** `negative_prompt`, `steps`
   (≤ 64), `memory_mode` (`resident|prefetch|micro-fast|micro`, default
   `prefetch`), `lora` + `lora_scale`, `reference_mode` (`edit|variation`),
   `strength`, `transparent`. Qwen-only fields on an h3 job are a 400 — the
   CLI refuses them, so the API says so first.
+- `POST /v1/jobs {"operation":"upscale","image_base64":…,"scale":2|4}` —
+  queue a Real-ESRGAN upscale (see "Upscaling" below). Same queue, auth,
+  cancel and `/v1/jobs/<id>/image` routes as generation.
 - `GET /v1/jobs/<id>` — poll status (`queued` reports queue position;
   responses echo `seed`, `model`, clamped `width`/`height`, `notes`, and the
   qwen fields when set)
@@ -65,8 +69,8 @@ finished job's output is reproducible from its `GET` metadata. `done` and
 
 Jobs are serialised through one FIFO queue (the CLI reloads weights per
 call), so roughly 30 s per 1024² H3 image (Qwen turbo: seconds per image
-once loaded) plus any queue wait. It is exposed
-to the tailnet with `tailscale funnel --bg --set-path /image
+once loaded) plus any queue wait. It is
+exposed to the tailnet with `tailscale funnel --bg --set-path /image
 http://127.0.0.1:8006` and managed by the launchd agent
 `com.anlanglu.mtplx-image` (installed from `launchd/`). Remote users do
 **not** install anything for it: their `mtplx-image-generation` OpenCode
@@ -75,8 +79,8 @@ even cheap computers and Windows boxes get in-band image generation. The H3
 weights are gated behind the MiniMax Community License (unusable in
 US/EU/UK/South Korea, and cannot be used to improve other AI models); the
 Qwen weights carry a non-commercial RESEARCH LICENSE — both are fine for
-this personal/friends setup, but keep the caveats in mind when sharing this
-setup. The venv lives in `~/.mtplx/h3-image-mlx/.venv` (Qwen also needs the
+this personal/friends setup, but keep both caveats in mind when sharing
+this setup. The venv lives in `~/.mtplx/h3-image-mlx/.venv` (Qwen also needs the
 native extra: `pip install "h3-image-mlx[qwen]"` — it ships the
 `h3-image-mlx-qwen-runtime` worker and requires macOS 26.2+). Weights are
 **two separate dirs**: ~46 GB of H3 in `~/.mtplx/h3-image-mlx/models` and
@@ -86,7 +90,133 @@ Nothing is committed. Fetch with
 `h3-image-mlx fetch --model <cli> --precision int8 --models <dir>` (always
 the model's own dir) and confirm with `h3-image-mlx verify`.
 
-### Video generation (host-side job service)
+#### Upscaling (Real-ESRGAN, MLX)
+
+`POST /v1/jobs {"operation":"upscale","image_base64":…,"scale":2|4}` runs a
+tiled Real-ESRGAN 2x/4x on any PNG/JPEG up to 32 MiB and 16 M input pixels
+(output capped at 64 M pixels). It queues like a generation job (same
+auth, MLX lock, cancel, per-key depth) and serves the result on the normal
+`/image` route; alpha is preserved (RGB through Real-ESRGAN, alpha via
+lanczos). Unlike the image models it has its **own** venv and weights, all
+under `~/.mtplx/upscaler/` (nothing committed):
+
+```bash
+python3.12 -m venv ~/.mtplx/upscaler/.venv
+~/.mtplx/upscaler/.venv/bin/pip install "git+https://github.com/xocialize/realesrgan-mlx.git"
+# weight packs (BSD-3; dir names must match the hf_name the package resolves):
+mkdir -p ~/.mtplx/upscaler/models/Real-ESRGAN-x4plus ~/.mtplx/upscaler/models/Real-ESRGAN-x2plus
+curl -sL -o ~/.mtplx/upscaler/models/Real-ESRGAN-x4plus/config.json  https://huggingface.co/mlx-community/Real-ESRGAN-x4plus/resolve/main/config.json
+curl -sL -o ~/.mtplx/upscaler/models/Real-ESRGAN-x4plus/model.safetensors https://huggingface.co/mlx-community/Real-ESRGAN-x4plus/resolve/main/model.safetensors
+curl -sL -o ~/.mtplx/upscaler/models/Real-ESRGAN-x2plus/config.json  https://huggingface.co/mlx-community/Real-ESRGAN-x2plus/resolve/main/config.json
+curl -sL -o ~/.mtplx/upscaler/models/Real-ESRGAN-x2plus/model.safetensors https://huggingface.co/mlx-community/Real-ESRGAN-x2plus/resolve/main/model.safetensors
+```
+
+(`Real-ESRGAN-x4plus` and `Real-ESRGAN-x2plus` on `mlx-community` are the
+public repos; `upscaler.py` in `~/.mtplx/upscaler/` is the worker the
+service spawns — tiled at 256 px so memory stays flat, `--weights` picks
+the pack (default `RealESRGAN_x2plus` for scale 2, `RealESRGAN_x4plus` for
+scale 4), pinned copy below for recovery. `realesrgan-mlx` is not on PyPI
+— install from GitHub.) The service fail-fasts with a clear
+error until `~/.mtplx/upscaler/upscaler.py` exists. Measured on the host
+(2026-12-03, 1024² input): 2x → ~7 s, 4x → ~11 s; at the size cap
+(2000²→8000²) 4x takes ~27 s. Peak footprint (mx peak + RSS) ≈ 2.8 GB for
+2x and 4.6 GB for 4x, flat in tile size — the router lease is 4/6 GB.
+Pinned copy of the worker script (the host copy is authoritative; this is
+for recovery):
+
+<details>
+<summary><code>~/.mtplx/upscaler/upscaler.py</code></summary>
+
+```python
+#!/usr/bin/env python3
+"""Tiled Real-ESRGAN upscaler for the MTPLX image service (Phase 3).
+
+Writes an upscaled PNG to --output; the original is untouched. Weights live
+in ~/.mtplx/upscaler/models/<hf-name> (fetched from mlx-community on
+Hugging Face, BSD-3), discovered via REALESRGAN_MLX_WEIGHTS_DIR. Alpha is
+preserved by upscaling the RGB with Real-ESRGAN and the alpha channel with
+a lanczos resize.
+"""
+import argparse
+import os
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "py"))
+
+import numpy as np
+from PIL import Image
+from realesrgan_mlx.config import VARIANTS
+from realesrgan_mlx.pipeline_mlx import make_upsampler, upscale_image
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--input", required=True)
+    ap.add_argument("--output", required=True)
+    ap.add_argument("--scale", type=int, default=2, choices=(2, 4))
+    ap.add_argument("--weights", default="RealESRGAN_x4plus",
+                    choices=sorted(VARIANTS))
+    ap.add_argument("--weights-dir", default=str(HERE / "models"),
+                    help="parent dir holding <hf-name> subdirs")
+    ap.add_argument("--tile", type=int, default=256,
+                    help="tile size px; caps peak memory on big images")
+    a = ap.parse_args()
+
+    if a.weights not in VARIANTS:
+        print(f"unknown weights '{a.weights}'; known: "
+              + ", ".join(sorted(VARIANTS)), file=sys.stderr)
+        return 3
+    pack = Path(a.weights_dir) / VARIANTS[a.weights].hf_name
+    if not (pack / "model.safetensors").is_file():
+        print(f"upscaler weights not found: {pack}/model.safetensors",
+              file=sys.stderr)
+        return 3
+    os.environ["REALESRGAN_MLX_WEIGHTS_DIR"] = str(Path(a.weights_dir))
+
+    img = Image.open(a.input)
+    alpha = None
+    if img.mode in ("RGBA", "LA", "PA"):
+        alpha = img.convert("RGBA").getchannel("A")
+        img = img.convert("RGB")
+    elif img.mode != "RGB":
+        img = img.convert("RGB")
+
+    up = make_upsampler(a.weights, tile=a.tile)
+    out = upscale_image(a.input, up, outscale=float(a.scale))
+    out_img = Image.fromarray(out)
+
+    if alpha is not None:
+        out_img.putalpha(alpha.resize(out_img.size, Image.LANCZOS))
+    Path(a.output).parent.mkdir(parents=True, exist_ok=True)
+    out_img.save(a.output)
+    print(f"upscaled {a.input} -> {a.output} ({out_img.size[0]}x{out_img.size[1]})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+```
+
+</details>
+
+#### Styles (curated LoRAs)
+
+`~/.mtplx/h3-image-mlx/loras/catalog.json` maps a style name to
+`{file, default_scale, when, trigger_words}` (`file` is relative to the
+loras dir). A qwen job may pass `style` (plain catalog name) and optional
+`style_strength` (0–2); the style implies the qwen model, resolves to
+`--lora` at run time (fixing the catalog fixes queued jobs), and the job
+result echoes which style ran. `/v1/capabilities` serves the catalog's
+use-when texts so plugins can present the choice. Installed: **consistency**
+(Qwen Image 2.1 consistency LoRA, sha256-pinned from `ausboss` on
+Hugging Face; pixel-stable edits with `reference_mode: edit` — no trigger
+word, skip for big removals/new poses; do not stack with outfit-swap
+variants). Validate any new LoRA with the package's
+`h3_image_mlx.qwen.lora.inspect_adapter` before cataloguing it.
+
+
 
 Same story for video: `mtplx-video-service.py` runs MiniMax H3-Video via
 MLX (`minimax-h3-mlx` port under `~/.mtplx/h3-video-mlx`) and serves the

@@ -101,7 +101,11 @@ class Sampler(threading.Thread):
 def configured_lease(name):
     src = open(os.path.join(REPO, f"mtplx-{name}-service.py")).read()
     m = re.search(r"(?m)^LEASE_GB\s*=\s*(.+)$", src)
-    return eval(m.group(1), {}) if m else None            # a float or a {pipeline: GB} dict
+    lease = eval(m.group(1), {}) if m else None            # a float or a {pipeline: GB} dict
+    mu = re.search(r"(?m)^LEASE_GB_UPSCALE\s*=\s*(.+)$", src)
+    if mu and isinstance(lease, dict):  # upscale is a separate dict + label
+        lease["upscale"] = eval(mu.group(1), {})
+    return lease
 
 
 def run_job(name, body, timeout_s):
@@ -168,6 +172,14 @@ def main():
                      ("qwen-1024x1024", {"model": "qwen", "prompt": teapot, "width": 1024, "height": 1024}, "qwen"),
                      ("qwen-1024x1024-resident", {"model": "qwen", "prompt": teapot, "width": 1024, "height": 1024,
                                                   "memory_mode": "resident"}, "qwen")]
+            # Upscale cases run last so they can feed the first generated
+            # (1024²) image; a callable body is resolved when the case starts.
+            cases += [
+                ("upscale-2x", lambda: {"operation": "upscale", "scale": 2,
+                                        "image_base64": base64.b64encode(first_image or tiny_png()).decode()}),
+                ("upscale-4x", lambda: {"operation": "upscale", "scale": 4,
+                                        "image_base64": base64.b64encode(first_image or tiny_png()).decode()}),
+            ]
             timeout = 1800
         elif name == "3d":
             img = first_image or tiny_png()
@@ -180,6 +192,8 @@ def main():
             cases = [(f"{dur}s_{steps}steps", {"prompt": "a paper boat drifting on a pond", "duration": dur, "steps": steps})]
             timeout = 4 * 3600
         for label, body, *_ in cases:
+            if callable(body):
+                body = body()
             print(f"[{name}] {label} ...", flush=True)
             r = run_job(name, body, timeout)
             blob = r.pop("_output", None)
@@ -189,7 +203,10 @@ def main():
             lease = configured_lease(name)
             if isinstance(lease, dict):
                 key = label.split("-")[0] if name == "image" else label
-                r["configured_lease_gb"] = lease.get(key)
+                val = lease.get(key)
+                if isinstance(val, dict):  # upscale: keyed by scale
+                    val = val.get(int(label.split("-")[1][0]))
+                r["configured_lease_gb"] = val
             else:
                 r["configured_lease_gb"] = lease
             runs.append(r)

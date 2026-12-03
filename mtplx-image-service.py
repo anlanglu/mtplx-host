@@ -110,7 +110,11 @@ LEASE_GB = {"h3": 52.0, "qwen": 11.0}  # qwen measured 2026-12-03: worst
 # Upscale jobs (Phase 3) lease under the "image" kind too, per scale; the
 # interim numbers wait for the first bench measurement, same rule: never
 # lower a lease on a single measurement, and never raise it on one noise hit.
-LEASE_GB_UPSCALE = {2: 6.0, 4: 10.0}
+# Measured 2026-12-03 on the host (M5 Max): Real-ESRGAN MLX, tiled 256 px.
+# Worst observed footprint = mx.get_peak_memory + process RSS at the API's
+# size caps: scale 2 at 2048² out ≈ 1.56 + 1.17 GB; scale 4 at 8000² out ≈
+# 3.41 + 1.21 GB (27 s). Leases round those up with ~40 % headroom.
+LEASE_GB_UPSCALE = {2: 4.0, 4: 6.0}
 
 # Models served through the h3-image-mlx CLI. "cli" is the --model value;
 # "extra_fields" are accepted for that model only — the CLI rejects Qwen
