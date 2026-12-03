@@ -1920,6 +1920,7 @@ class Handler(BaseHTTPRequestHandler):
                         client=req.client, request_start=req.created,
                         error=f"queue wait exceeded {int(self.router.max_wait_s)}s",
                         prompt_tokens=req.tokens,
+                        **usage_extra(req, "purpose"),
                     ))
                     self._error(
                         503,
@@ -2136,6 +2137,7 @@ class Handler(BaseHTTPRequestHandler):
                         model_id=req.model_id, status="ttft",
                         client=req.client, request_start=req.created,
                         ttft_time=time.time(), prompt_tokens=req.tokens,
+                        **usage_extra(req, "purpose"),
                     ))
                 self.wfile.write(chunk)
                 self.wfile.flush()
@@ -2256,6 +2258,7 @@ class Handler(BaseHTTPRequestHandler):
                             model_id=req.model_id, status="ttft",
                             client=req.client, request_start=req.created,
                             ttft_time=time.time(), prompt_tokens=req.tokens,
+                            **usage_extra(req, "purpose"),
                         ))
                 self.wfile.write(chunk)
                 self.wfile.flush()
