@@ -629,6 +629,23 @@ class Handler(BaseHTTPRequestHandler):
                     "running": self.store.running_id,
                 })
             return
+        if path == "/v1/capabilities":
+            # Open, like /health: clients probe this to discover limits and
+            # whether the service supports cancel (old services 404 here).
+            self._json(200, {
+                "models": ["h3"],
+                "precisions": ["int8"],
+                "min_dim": MIN_DIM,
+                "max_dim": MAX_DIM,
+                "dim_step": DIM_STEP,
+                "default_size": {"width": 1024, "height": 1024},
+                "max_prompt_chars": 4000,
+                "max_reference_images": MAX_REFERENCE_IMAGES,
+                "max_reference_bytes": MAX_REFERENCE_BYTES,
+                "max_queue": self.store.max_queue,
+                "cancel": True,
+            })
+            return
         if not self._authorize():
             return
 
@@ -680,22 +697,6 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, out)
             return
 
-        if path == "/v1/capabilities":
-            self._json(200, {
-                "models": ["h3"],
-                "precisions": ["int8"],
-                "min_dim": MIN_DIM,
-                "max_dim": MAX_DIM,
-                "dim_step": DIM_STEP,
-                "default_size": {"width": 1024, "height": 1024},
-                "max_prompt_chars": 4000,
-                "max_reference_images": MAX_REFERENCE_IMAGES,
-                "max_reference_bytes": MAX_REFERENCE_BYTES,
-                "max_queue": self.store.max_queue,
-                "cancel": True,
-            })
-            return
-
         if path == "/v1/queue":
             with self.store.lock:
                 self._json(200, {
@@ -714,7 +715,7 @@ class Handler(BaseHTTPRequestHandler):
 
         # POST /v1/jobs/<id>/cancel — stop a queued or running job. Owner
         # (or admin) only; cancelling twice is fine, cancelling a finished
-        # job is a 409.
+        # job returns it unchanged.
         parts = path.split("/")
         if (len(parts) == 5 and parts[1] == "v1" and parts[2] == "jobs"
                 and parts[4] == "cancel"):
