@@ -16,6 +16,7 @@ timeout.
     POST /v1/jobs                 -> {job_id, status, position}
     GET  /v1/jobs/<id>            -> status (and position while queued)
     GET  /v1/jobs/<id>/video      -> video/mp4 when done
+    GET  /v1/jobs/<id>/frame      -> first-frame PNG when done (if extracted)
     GET  /health                  -> {status: "ok", ready: bool, queue: N,
                                       running: id|null}
 
@@ -490,6 +491,25 @@ class JobStore:
         if not out_path.exists():
             fail("generate.py finished without writing a file")
             return
+        # First-frame still PNG so a vision-capable chat model can check a
+        # clip cheaply instead of the whole MP4. Best-effort: a missing
+        # frame never fails the job.
+        frame_ok = False
+        ffmpeg = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
+        try:
+            fr = subprocess.run(
+                [ffmpeg, "-y", "-loglevel", "error", "-i", str(out_path),
+                 "-frames:v", "1", str(d / "frame.png")],
+                capture_output=True, timeout=60,
+            )
+            frame_ok = fr.returncode == 0 and (d / "frame.png").exists()
+            if not frame_ok:
+                log.info("job %s: first-frame extraction failed: %s",
+                         job_id, (fr.stderr or b"")[-200:])
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            log.info("job %s: first-frame extraction skipped: %s",
+                     job_id, exc)
+        data["frame"] = frame_ok
         data["status"] = "done"
         data.pop("error", None)
         self.store(data)
@@ -663,6 +683,29 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 return
 
+            if len(parts) == 5 and parts[4] == "frame":
+                raw, why = (vault.read_artifact(
+                    self.store.job_dir(job_id), "frame.png", self._bearer())
+                    if data.get("status") == "done" else (None, "missing"))
+                if why == "denied":
+                    self._error(403, "this result is sealed to the key that "
+                                "created it; only that key can open it",
+                                "forbidden")
+                    return
+                if raw is None:
+                    self._error(409, "no first-frame PNG for this job")
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(raw)
+                # The frame is a convenience copy; downloading it does not
+                # count as the video being fetched for retention purposes.
+                self.close_connection = True
+                return
+
             out = {
                 "job_id": job_id,
                 "status": data.get("status"),
@@ -672,6 +715,8 @@ class Handler(BaseHTTPRequestHandler):
                 "canvas": data.get("canvas"),
                 "seed": data.get("seed"),
             }
+            if data.get("status") == "done" and data.get("frame"):
+                out["frame"] = True
             if data.get("status") in ("queued", "running"):
                 pos = self.store.position(job_id)
                 if pos is not None:

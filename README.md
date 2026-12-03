@@ -222,14 +222,16 @@ variants). Validate any new LoRA with the package's
 Same story for video: `mtplx-video-service.py` runs MiniMax H3-Video via
 MLX (`minimax-h3-mlx` port under `~/.mtplx/h3-video-mlx`) and serves the
 same JSON job API from `127.0.0.1:8005` (`GET /v1/jobs/<id>/video` returns
-the finished MP4; health reports `ready: false` until the ~115 GB weights
-are downloaded). Jobs still run **serially** — image and video share one
-host-wide MLX lock (`~/.mtplx/mlx-generation.lock`) so generation never
-competes with itself. H3-Video is *slow*: a 5 s clip takes roughly 9 min
-per sampling step and a 15 s clip about 1 h per step, so jobs need hours,
-and the service enforces a 6 h timeout per job. Canvas options are limited
-to `16x9 / 9x16 / 1x1 / 4x3 / 3x4` (H3 is trained for a 768-px short
-edge). Exposed with `tailscale funnel --bg --set-path /video
+the finished MP4; `GET /v1/jobs/<id>/frame` returns a first-frame PNG the
+worker extracts with ffmpeg so a vision chat model can check a clip cheaply
+— best-effort, jobs never fail over it; health reports `ready: false` until
+the ~115 GB weights are downloaded). Jobs still run **serially** — image and
+video share one host-wide MLX lock (`~/.mtplx/mlx-generation.lock`) so
+generation never competes with itself. H3-Video is *slow*: a 5 s clip takes
+roughly 9 min per sampling step and a 15 s clip about 1 h per step, so jobs
+need hours, and the service enforces a 6 h timeout per job. Canvas options
+are limited to `16x9 / 9x16 / 1x1 / 4x3 / 3x4` (H3 is trained for a 768-px
+short edge). Exposed with `tailscale funnel --bg --set-path /video
 http://127.0.0.1:8005`, managed by launchd agent `com.anlanglu.mtplx-video`,
 and covered by the same MiniMax Community License caveat as H3-Image.
 Like image generation, remote users install nothing extra — the
