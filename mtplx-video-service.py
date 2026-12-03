@@ -617,10 +617,22 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/v1/queue":
             with self.store.lock:
+                now = time.time()
+                ids = ([self.store.running_id] if self.store.running_id else []) \
+                    + list(self.store.queue)
+                jobs = []
+                for jid in ids:
+                    d = self.store.load(jid) or {}
+                    jobs.append({
+                        "status": "running" if jid == self.store.running_id else "queued",
+                        "key": d.get("key") if self.client_key == "admin" else None,
+                        "age_s": round(now - float(d.get("created", now))),
+                    })
                 self._json(200, {
                     "queue": len(self.store.queue),
                     "running": self.store.running_id,
                     "max_queue": self.store.max_queue,
+                    "jobs": jobs,
                 })
             return
 

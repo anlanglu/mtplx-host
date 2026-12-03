@@ -37,6 +37,24 @@ MEDIA = {
 }
 
 
+def fetch_jobs(port: int) -> list[dict]:
+    """Running + queued jobs of a media service, owners shown as initials.
+
+    Uses the admin key (the services only name job owners to the admin), and
+    publishes initials only, like the chat queue.
+    """
+    try:
+        key = KEY_FILE.read_text().strip()
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/queue",
+                                     headers={"Authorization": f"Bearer {key}"})
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            jobs = json.loads(resp.read()).get("jobs") or []
+    except Exception:  # noqa: BLE001 — older service or offline: no job list
+        return []
+    return [{"status": j.get("status"), "client": abbreviate(j.get("key") or ""),
+             "age_s": j.get("age_s", 0)} for j in jobs][:20]
+
+
 def fetch_media(leases: list[dict]) -> dict:
     """Snapshot of the image/video/3D services for the status page.
 
@@ -65,6 +83,7 @@ def fetch_media(leases: list[dict]) -> dict:
                 entry["state"] = "idle"
         except Exception:  # noqa: BLE001
             pass
+        entry["jobs"] = fetch_jobs(port)
         lease = by_name.get(name)
         if lease:
             if lease.get("status") == "granted":

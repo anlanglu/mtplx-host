@@ -224,6 +224,12 @@ class JobStore:
         self.lock = threading.Condition()
         self.queue: list[str] = []          # job ids awaiting a worker slot
         self.running_id: str | None = None
+        # Fair ordering across keys: the job whose key was served longest ago
+        # goes next, so one key's backlog never makes everyone else wait for
+        # all of it (queue order breaks ties, so one key alone stays FIFO).
+        self._served: dict[str, int] = {}
+        self._serve_n = 0
+        self._keys: dict[str, str] = {}     # job id -> key name (cache)
         self.proc: subprocess.Popen | None = None  # live CLI process (guard: lock)
 
     # -- persistence -------------------------------------------------------
@@ -314,10 +320,31 @@ class JobStore:
 
     # -- queue state -------------------------------------------------------
 
+    def _key_of(self, job_id: str) -> str:
+        k = self._keys.get(job_id)
+        if k is None:
+            k = str((self.load(job_id) or {}).get("key") or "")
+            self._keys[job_id] = k
+        return k
+
+    def order(self) -> list[str]:
+        """Queued job ids in the order they will run (caller holds lock)."""
+        pending = list(self.queue)
+        served = dict(self._served)
+        n = self._serve_n
+        out: list[str] = []
+        while pending:
+            best = min(pending, key=lambda j: served.get(self._key_of(j), 0))
+            pending.remove(best)
+            n += 1
+            served[self._key_of(best)] = n
+            out.append(best)
+        return out
+
     def position(self, job_id: str) -> int | None:
         with self.lock:
             if job_id in self.queue:
-                return self.queue.index(job_id)
+                return self.order().index(job_id)
             if self.running_id == job_id:
                 return 0
             return None
@@ -337,7 +364,12 @@ class JobStore:
         with self.lock:
             while True:
                 while self.queue and self.running_id is None:
-                    self.running_id = self.queue.pop(0)
+                    nxt = self.order()[0]
+                    self.queue.remove(nxt)
+                    self._serve_n += 1
+                    self._served[self._key_of(nxt)] = self._serve_n
+                    self._keys.pop(nxt, None)
+                    self.running_id = nxt
                     return self.running_id
                 if self.running_id is None:
                     self.lock.wait(2.0)
@@ -769,10 +801,23 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/v1/queue":
             with self.store.lock:
+                jobs = []
+                now = time.time()
+                ids = ([self.store.running_id] if self.store.running_id else []) \
+                    + self.store.order()
+                for i, jid in enumerate(ids):
+                    d = self.store.load(jid) or {}
+                    jobs.append({
+                        "status": "running" if i == 0 and jid == self.store.running_id else "queued",
+                        "key": d.get("key") if self.client_key == "admin" else None,
+                        "model": d.get("model"),
+                        "age_s": round(now - float(d.get("created", now))),
+                    })
                 self._json(200, {
                     "queue": len(self.store.queue),
                     "running": self.store.running_id,
                     "max_queue": self.store.max_queue,
+                    "jobs": jobs,
                 })
             return
 
