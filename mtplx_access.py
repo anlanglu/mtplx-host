@@ -4,6 +4,8 @@ Same rules as chat models in the router: a capability has a class in
 ~/.mtplx/model-classes.json (missing = unrestricted); a key may use it if
 the class is in the key's "classes" grant in ~/.mtplx/router-keys.json
 (missing grant = unrestricted + testing). The admin key is never gated.
+The "deprecated" class is admin-only: no named key may use it, whatever its
+grant says.
 Both files are re-read on every check, so changes apply without a restart.
 """
 
@@ -15,6 +17,7 @@ from pathlib import Path
 CLASSES_FILE = Path.home() / ".mtplx" / "model-classes.json"
 KEYS_FILE = Path.home() / ".mtplx" / "router-keys.json"
 DEFAULT_GRANT = ("unrestricted", "testing")
+ADMIN_ONLY_CLASSES = ("deprecated",)
 
 
 def _load(path: Path, field: str) -> dict:
@@ -34,6 +37,8 @@ def may_use(key_name: str, capability: str) -> bool:
     if key_name in ("admin", "no-auth"):
         return True
     klass = capability_class(capability)
+    if klass in ADMIN_ONLY_CLASSES:
+        return False
     meta = _load(KEYS_FILE, "keys").get(key_name)
     if not isinstance(meta, dict):
         return False

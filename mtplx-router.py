@@ -38,9 +38,11 @@ Usage
     mtplx-router.py estimate --model 27b --prompt-tokens 60000 --max-tokens 16000
     mtplx-router.py selftest
 
-Model access has three classes: unrestricted (every key), testing (every
-key except those granted fewer classes), and restricted (only keys
-explicitly granted it, i.e. Sean, Anlang, and the admin key).
+Model access has four classes: unrestricted (every key), testing (every
+key except those granted fewer classes), restricted (only keys
+explicitly granted it, i.e. Sean, Anlang, and the admin key), and
+deprecated (models on their way out: the admin key only; it can never be
+granted to a named key).
 
 OpenCode should point each provider at http://127.0.0.1:8100/<provider>/v1,
 for example http://127.0.0.1:8100/mtplx-27b/v1. The router strips the provider
@@ -72,7 +74,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HOME = Path.home()
-SCRIPTS = HOME / "repos" / "mtplx-host"
+# Where the launcher and model-config live: next to this file, so the checkout
+# can sit anywhere (on the host it is ~/repos/mtplx-host).
+SCRIPTS = Path(__file__).resolve().parent
 # One launcher for every model; per-model settings live in model-config/.
 LAUNCHER = SCRIPTS / "mtplx-serve.sh"
 MODEL_CONFIG_DIR = SCRIPTS / "model-config"
@@ -89,7 +93,10 @@ ADMIN_KEY_FILE = HOME / ".mtplx" / "router.key"
 # fresh key can use unrestricted and testing models but not restricted
 # ones. The admin key and --no-auth bypass class gating entirely.
 MODEL_CLASSES_FILE = HOME / ".mtplx" / "model-classes.json"
-MODEL_CLASSES = ("unrestricted", "testing", "restricted")
+MODEL_CLASSES = ("unrestricted", "testing", "restricted", "deprecated")
+# Classes only the admin key may use: never grantable to a named key, and
+# ignored if one shows up in a key's grant (e.g. a hand-edited keys file).
+ADMIN_ONLY_CLASSES = ("deprecated",)
 DEFAULT_MODEL_CLASS = "unrestricted"
 DEFAULT_KEY_CLASSES = ("unrestricted", "testing")
 KEY_PREFIX = "mtr_"
@@ -1583,7 +1590,8 @@ class KeyStore:
         if not meta:
             return None
         grant = meta.get("classes") or list(DEFAULT_KEY_CLASSES)
-        classes = {c for c in grant if c in MODEL_CLASSES}
+        classes = {c for c in grant
+                   if c in MODEL_CLASSES and c not in ADMIN_ONLY_CLASSES}
         return self.model_classes.allowed_keys(classes)
 
 
@@ -2413,7 +2421,8 @@ def cmd_model(args: argparse.Namespace) -> int:
             print(f"{cap:9s} {store.class_of(cap):13s} (media service)")
         print("\nClasses: unrestricted = every key holder; testing = every key "
               "holder except\nkeys granted fewer classes; restricted = only "
-              "keys granted that class.\nModels missing from model-classes.json "
+              "keys granted that class;\ndeprecated = the admin key only (never "
+              "grantable to a key).\nModels missing from model-classes.json "
               "are unrestricted. The router picks\nfile changes up live, but "
               "change key grants with `key classes NAME`.")
         return 0
@@ -2600,6 +2609,16 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     assert ks2.allowed_models("alice") == {"9b", "27b", "35b", "inkling"}
     assert ks2.allowed_models("admin") is None
     assert ks2.allowed_models("no-auth") is None
+
+    # deprecated models: admin only, even if a key's grant names the class
+    mc3 = ModelClassStore(loader=lambda: {"27b": "deprecated", "35b": "deprecated"})
+    ks3 = KeyStore("mtr_admin", mc3, loader=lambda: {
+        "plain": {"hash": ""},
+        "everything": {"hash": "", "classes": list(MODEL_CLASSES)},
+    })
+    assert ks3.allowed_models("plain") == set(BY_KEY) - {"27b", "35b"}
+    assert ks3.allowed_models("everything") == set(BY_KEY) - {"27b", "35b"}
+    assert ks3.allowed_models("admin") is None
 
     # usage logger: basic round-trip
     ul = UsageLogger()
@@ -2794,6 +2813,10 @@ def cmd_key(args: argparse.Namespace) -> int:
             if token not in MODEL_CLASSES:
                 print(f"unknown model class {token!r}; classes: "
                       + ", ".join(MODEL_CLASSES), file=sys.stderr)
+                return 2
+            if token in ADMIN_ONLY_CLASSES:
+                print(f"class {token!r} is admin-only and cannot be granted "
+                      "to a key", file=sys.stderr)
                 return 2
             if token not in grant:
                 grant.append(token)

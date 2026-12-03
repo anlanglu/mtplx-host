@@ -184,19 +184,22 @@ cd ~/repos/mtplx-host
 ./mtplx-router.sh key show <name>    # show a key (shown once at creation)
 ./mtplx-router.sh model list         # per-model access class
 ./mtplx-router.sh model set <key> <class>  # assign a model to
-                                 # unrestricted | testing | restricted
+                                 # unrestricted | testing | restricted | deprecated
 ```
 
-Models belong to one of three access classes (`~/.mtplx/model-classes.json`;
+Models belong to one of four access classes (`~/.mtplx/model-classes.json`;
 models missing from that file are `unrestricted`): `unrestricted` = every
 key holder may use it; `testing` = every key holder except those whose key
 is granted fewer classes (e.g. Brady, granted only `unrestricted`);
 `restricted` = only keys explicitly granted it (Sean, Anlang, and the
-admin key). Five of the six models are `unrestricted`; `sushi` is `restricted`; new models should
-be added to `testing` or `restricted` with `model set`. Key grants live
+admin key); `deprecated` = models on their way out, usable by the **admin key
+only**: it cannot be granted to a named key (`key add/classes --classes
+deprecated` is refused, and a hand-edited grant containing it is ignored).
+New models should be added to `testing` or `restricted` with `model set`. Key grants live
 in `~/.mtplx/router-keys.json` (`classes` per key entry; keys without a
 grant default to `unrestricted` + `testing`). The admin key and `--no-auth`
-bypass class gating.
+bypass class gating. Run `./mtplx-router.sh model list` for the current
+assignment (the live `~/.mtplx/model-classes.json` is not in git).
 
 ### Model daemons
 
