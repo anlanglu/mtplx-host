@@ -73,6 +73,9 @@ DEFAULT_MODELS = HOME / ".mtplx" / "h3-image-mlx" / "models"
 # Qwen keeps its own models dir: its pinned vae/config.json collides with
 # H3's in a shared dir (upstream expects a dedicated --models directory).
 DEFAULT_QWEN_MODELS = HOME / ".mtplx" / "h3-image-mlx" / "qwen-models"
+# Phase 4 will serve curated LoRAs from a catalog here (name -> file, scale,
+# use-when text); --lora itself takes any file path, which API users keep.
+DEFAULT_LORA_DIR = HOME / ".mtplx" / "h3-image-mlx" / "loras"
 DEFAULT_OUT = HOME / ".mtplx" / "h3-image-mlx" / "service-out"
 KEYS_FILE = HOME / ".mtplx" / "router-keys.json"
 ADMIN_KEY_FILE = HOME / ".mtplx" / "router.key"
@@ -104,6 +107,10 @@ LOCK_WAIT_TIMEOUT_S = 10 * 3600
 LEASE_GB = {"h3": 52.0, "qwen": 11.0}  # qwen measured 2026-12-03: worst
 # clean rise 8.3 GB (resident mode) + fit.py headroom; rerun media bench in
 # a fully idle window before lowering further.
+# Upscale jobs (Phase 3) lease under the "image" kind too, per scale; the
+# interim numbers wait for the first bench measurement, same rule: never
+# lower a lease on a single measurement, and never raise it on one noise hit.
+LEASE_GB_UPSCALE = {2: 6.0, 4: 10.0}
 
 # Models served through the h3-image-mlx CLI. "cli" is the --model value;
 # "extra_fields" are accepted for that model only — the CLI rejects Qwen
@@ -118,7 +125,7 @@ MODEL_SPECS = {
         "precisions": ("int8",),
         "extra_fields": ("negative_prompt", "steps", "memory_mode",
                          "lora", "lora_scale", "reference_mode", "strength",
-                         "transparent"),
+                         "transparent", "style", "style_strength"),
     },
 }
 QWEN_MEMORY_MODES = ("resident", "prefetch", "micro-fast", "micro")
@@ -127,7 +134,30 @@ QWEN_MAX_STEPS = 64
 QWEN_EXTRA_FIELDS = MODEL_SPECS["qwen"]["extra_fields"]
 QWEN_REFERENCE_MODES = ("edit", "variation")
 MAX_NEGATIVE_PROMPT_CHARS = 2000
+# LoRA ids: names and sub-paths only — no ".."; Phase 4's catalog additionally
+# rejects path-like names for catalogued styles.
 LORA_ID_RE = re.compile(r"[A-Za-z0-9._:/-]{1,120}")
+
+
+# ---------------------------------------------------------------------------
+# Upscaling (Phase 3): POST {"operation":"upscale", ...} runs one tiled
+# Real-ESRGAN pass through UPSCALE_SCRIPT (an out-of-repo script under
+# ~/.mtplx/upscaler with its own venv and weights — the image venv only has
+# mlx for the generation packages, so the upscaler keeps its deps separate).
+# Same job API, auth, MLX lock and cancel semantics as generation; the
+# result PNG is served from the normal /image route.
+# ---------------------------------------------------------------------------
+UPSCALE_SCRIPT = Path(os.environ.get("MTPLX_UPSCALE_SCRIPT",
+                                     str(HOME / ".mtplx" / "upscaler" / "upscaler.py")))
+# The upscaler keeps its own venv (realesrgan-mlx); only the script override
+# is testable against the fake. Default weight pack per scale: x2 uses the
+# native x2 pack (sharper than half-sampling the x4 output).
+UPSCALE_VENV_PY = HOME / ".mtplx" / "upscaler" / ".venv" / "bin" / "python"
+UPSCALE_DEFAULT_WEIGHTS = {2: "RealESRGAN_x2plus", 4: "RealESRGAN_x4plus"}
+MAX_UPSCALE_INPUT_BYTES = 32 * 1024 * 1024   # encoded input PNG/JPEG
+MAX_UPSCALE_INPUT_PIXELS = 16_000_000        # ~4000x4000 source ceiling
+MAX_UPSCALE_OUTPUT_PIXELS = 64_000_000       # output-pixel ceiling
+UPSCALE_SCALES = (2, 4)
 
 
 # ---------------------------------------------------------------------------
@@ -219,6 +249,7 @@ class JobStore:
         venv: Path,
         models: Path,
         qwen_models: Path,
+        lora_dir: Path,
         max_queue: int,
         retention_h: float,
         adopt_fresh_h: float,
@@ -227,6 +258,7 @@ class JobStore:
         self.venv = venv
         self.models = models
         self.qwen_models = qwen_models
+        self.lora_dir = lora_dir
         self.max_queue = max_queue
         self.retention_s = retention_h * 3600
         self.adopt_fresh_s = adopt_fresh_h * 3600
@@ -443,6 +475,33 @@ class JobStore:
     def model_dir_hint(self) -> Path:
         return self.models
 
+    def style_catalog(self) -> dict:
+        """Curated LoRA styles served from /v1/capabilities (Phase 4).
+
+        catalog.json maps name -> {file, default_scale, when, trigger_words};
+        file is relative to the loras dir. Absent or unreadable file = no
+        styles; a broken entry is skipped, not fatal.
+        """
+        try:
+            raw = json.loads((self.lora_dir / "catalog.json").read_text())
+        except (OSError, ValueError):
+            return {}
+        out: dict = {}
+        if not isinstance(raw, dict):
+            return {}
+        for name, entry in raw.items():
+            if not LORA_ID_RE.fullmatch(str(name)) or ".." in str(name) \
+                    or not isinstance(entry, dict) or not entry.get("file"):
+                continue
+            if not (self.lora_dir / str(entry["file"])).exists():
+                continue
+            out[str(name)] = {
+                "when": str(entry.get("when", ""))[:300],
+                "default_scale": entry.get("default_scale", 1.0),
+                "trigger_words": str(entry.get("trigger_words", ""))[:200],
+            }
+        return out
+
     def _acquire_mlx_lock(self, job_id: str) -> object | None:
         """Take the host-wide MLX lock, waiting up to LOCK_WAIT_TIMEOUT_S.
 
@@ -465,8 +524,154 @@ class JobStore:
     def _reference_dir(self, job_id: str) -> Path:
         return self.job_dir(job_id) / "refs"
 
+    def _spawn_reap_wait(self, job_id: str, args: list, *, timeout_s: int,
+                         env: dict, fail) -> bool:
+        """Spawn, register the proc, honour cancels, wait out the timeout.
+
+        Returns True when the process exited 0; fails the job (via fail) and
+        returns False on every other path. Shared by generation and upscale.
+        """
+        try:
+            proc = subprocess.Popen(
+                args, env=env, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, text=True,
+            )
+        except OSError as exc:
+            fail(f"could not run {Path(args[0]).name}: {exc}")
+            return False
+        with self.lock:
+            self.proc = proc
+            # Closing the race where a cancel lands between the pre-spawn
+            # check and Popen: kill here so nobody leaves an orphan on the
+            # MLX lock.
+            cancelled_now = (self.load(job_id) or {}).get(
+                "status") == "cancelled"
+        if cancelled_now:
+            proc.kill()
+            try:
+                proc.communicate(timeout=30)
+            except subprocess.TimeoutExpired:
+                pass
+            with self.lock:
+                self.proc = None
+            log.info("job %s: cancelled as the process started; stopped",
+                     job_id)
+            return False
+        try:
+            try:
+                stdout, stderr = proc.communicate(timeout=timeout_s)
+            except subprocess.TimeoutExpired:
+                # Popen does not kill the child on timeout; do it here,
+                # then reap so the slot frees even on a stubborn MLX run.
+                proc.kill()
+                try:
+                    proc.communicate(timeout=30)
+                except subprocess.TimeoutExpired:
+                    pass
+                fail(f"generation timed out after {timeout_s}s")
+                return False
+        finally:
+            with self.lock:
+                self.proc = None
+        if proc.returncode != 0:
+            tail = (stderr or stdout or "no output").strip()
+            fail(f"{Path(args[0]).name} exited {proc.returncode}: "
+                 f"{tail[-1500:]}")
+            return
+        return True
+
+    def run_upscale(self, data: dict) -> None:
+        """One tiled Real-ESRGAN pass; same slot/lock/lease discipline as
+        generation, smaller lease, and a plain python worker script."""
+        job_id = data["job_id"]
+        d = self.job_dir(job_id)
+        out_path = d / "output.png"
+
+        def fail(msg: str) -> None:
+            cur = self.load(job_id) or data
+            if cur.get("status") == "cancelled":
+                log.info("job %s: cancelled (late failure ignored: %s)",
+                         job_id, msg[:200])
+                return
+            log.warning("job %s failed: %s", job_id, msg)
+            cur["status"] = "failed"
+            cur["error"] = msg[-2000:]
+            self.store(cur)
+
+        if not UPSCALE_SCRIPT.exists():
+            fail(f"upscaler not installed at {UPSCALE_SCRIPT}; see the host "
+                 "README (Phase 3)")
+            return
+        src = self._reference_dir(job_id) / (data.get("source_file")
+                                            or "source.png")
+        if not src.exists():
+            fail("upscale source image missing from the job dir")
+            return
+        lock = self._acquire_mlx_lock(job_id)
+        if lock is None:
+            fail("timed out waiting for the MLX lock (another generation "
+                 f"held it for over {LOCK_WAIT_TIMEOUT_S // 3600} h)")
+            return
+
+        def drop_lock() -> None:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+                lock.close()
+            except OSError:
+                pass
+
+        if (self.load(job_id) or {}).get("status") == "cancelled":
+            drop_lock()
+            log.info("job %s: cancelled before upscaling started", job_id)
+            return
+        scale = int(data.get("scale", 2))
+        lease = MemoryLease("image", LEASE_GB_UPSCALE.get(scale, 10.0))
+        if not lease.acquire():
+            drop_lock()
+            fail("timed out waiting for the router to free memory for "
+                 "upscaling")
+            return
+        env = {**os.environ, "H3_ASYNC": "1", "H3_PREFETCH": "1"}
+        interpreter = str(UPSCALE_VENV_PY) if UPSCALE_VENV_PY.exists()             else sys.executable
+        weights = (UPSCALE_DEFAULT_WEIGHTS.get(scale, "RealESRGAN_x4plus"))
+        args = [interpreter, str(UPSCALE_SCRIPT),
+                "--input", str(src), "--output", str(out_path),
+                "--scale", str(scale), "--weights", weights]
+        log.info("job %s: upscaling %sx", job_id, scale)
+        ok = False
+        try:
+            ok = self._spawn_reap_wait(job_id, args,
+                                       timeout_s=GENERATION_TIMEOUT_S,
+                                       env=env, fail=fail)
+        finally:
+            lease.release()
+            drop_lock()
+        if not ok:
+            return
+        if not out_path.exists():
+            fail("upscaler finished without writing a file")
+            return
+        if (self.load(job_id) or data).get("status") == "cancelled":
+            log.info("job %s: cancelled as the upscale finished; output "
+                     "kept only until the dir is pruned", job_id)
+            return
+        data["status"] = "done"
+        data.pop("error", None)
+        self.store(data)
+        log.info("job %s: done (%s, %.1fs)", job_id, out_path,
+                 time.time() - float(data.get("created", time.time())))
+
     def run(self, data: dict) -> None:
-        """Run one generation in a serialised worker; caller owns the slot."""
+        """Run one generation in a serialised worker; caller owns the slot.
+
+        Always work from the stored record: the worker hands us just the
+        job id, and adoption after a restart likewise; callers pass a dict
+        that may not hold the fields below.
+        """
+        data = self.load(data["job_id"]) or data
+        if data.get("operation") == "upscale":
+            self.run_upscale(data)
+            return
         job_id = data["job_id"]
         d = self.job_dir(job_id)
         out_path = d / "output.png"
@@ -507,6 +712,27 @@ class JobStore:
         else:
             args += ["--memory-mode",
                      data.get("memory_mode", DEFAULT_QWEN_MEMORY_MODE)]
+        # A catalogued style is just a curated LoRA: resolve it here, after
+        # the queued job was validated (admin can fix the catalog without
+        # resubmitting; a style that vanished from disk fails with a clear
+        # error at run time).
+        style_entry = None
+        style_file = None
+        if model == "qwen" and data.get("style"):
+            try:
+                catalog = json.loads((self.lora_dir / "catalog.json").read_text())
+            except (OSError, ValueError):
+                catalog = {}
+            entry = catalog.get(data["style"]) if isinstance(catalog, dict) else None
+            if not isinstance(entry, dict) or not entry.get("file"):
+                fail(f"style '{data['style']}' is no longer installed")
+                return
+            style_file = str(entry["file"])
+            style_entry = entry
+            if not (self.lora_dir / style_file).exists():
+                fail(f"style '{data['style']}' weights missing at "
+                     f"{self.lora_dir / style_file}")
+                return
         if isinstance(data.get("seed"), int):
             args += ["--seed", str(data["seed"])]
         refs_dir = self._reference_dir(job_id)
@@ -521,6 +747,11 @@ class JobStore:
                 args += ["--lora", str(data["lora"])]
             if isinstance(data.get("lora_scale"), (int, float)):
                 args += ["--lora-scale", str(float(data["lora_scale"]))]
+            if style_entry is not None:
+                args += ["--lora", str(self.lora_dir / style_file)]
+                scale = data.get("style_strength",
+                                 style_entry.get("default_scale", 1.0))
+                args += ["--lora-scale", str(float(scale))]
             if data.get("reference_mode"):
                 args += ["--reference-mode", str(data["reference_mode"])]
             if data.get("strength") is not None:
@@ -560,55 +791,13 @@ class JobStore:
                  job_id, data["width"], data["height"],
                  len(data.get("reference_files", [])))
         try:
-            try:
-                proc = subprocess.Popen(
-                    args, env=env, stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE, text=True,
-                )
-            except OSError as exc:
-                fail(f"could not run h3-image-mlx: {exc}")
-                return
-            with self.lock:
-                self.proc = proc
-                # Closing the race where a cancel lands between the pre-spawn
-                # check and Popen: kill here so nobody leaves an orphan on the
-                # MLX lock.
-                cancelled_now = (self.load(job_id) or {}).get(
-                    "status") == "cancelled"
-            if cancelled_now:
-                proc.kill()
-                try:
-                    proc.communicate(timeout=30)
-                except subprocess.TimeoutExpired:
-                    pass
-                with self.lock:
-                    self.proc = None
-                log.info("job %s: cancelled as the process started; stopped",
-                         job_id)
-                return
-            try:
-                try:
-                    stdout, stderr = proc.communicate(
-                        timeout=GENERATION_TIMEOUT_S)
-                except subprocess.TimeoutExpired:
-                    # Popen does not kill the child on timeout; do it here,
-                    # then reap so the slot frees even on a stubborn MLX run.
-                    proc.kill()
-                    try:
-                        proc.communicate(timeout=30)
-                    except subprocess.TimeoutExpired:
-                        pass
-                    fail(f"generation timed out after {GENERATION_TIMEOUT_S}s")
-                    return
-            finally:
-                with self.lock:
-                    self.proc = None
+            ok = self._spawn_reap_wait(job_id, args,
+                                       timeout_s=GENERATION_TIMEOUT_S,
+                                       env=env, fail=fail)
         finally:
             lease.release()
             drop_lock()
-        if proc.returncode != 0:
-            tail = (stderr or stdout or "no output").strip()
-            fail(f"h3-image-mlx exited {proc.returncode}: {tail[-1500:]}")
+        if not ok:
             return
         if not out_path.exists():
             fail("h3-image-mlx finished without writing a file")
@@ -662,6 +851,7 @@ class Handler(BaseHTTPRequestHandler):
     key_store: KeyStore
     require_auth: bool = True
     max_body: int = 64 * 1024 * 1024
+    _upscale_req: dict = {}  # set by do_POST just before _submit_upscale
 
     def log_message(self, fmt: str, *args) -> None:  # noqa: A003
         log.debug("%s - %s", self.address_string(), fmt % args)
@@ -750,7 +940,16 @@ class Handler(BaseHTTPRequestHandler):
                 "max_reference_images": MAX_REFERENCE_IMAGES,
                 "max_reference_bytes": MAX_REFERENCE_BYTES,
                 "max_queue": self.store.max_queue,
+                # Phase 4 catalog: {name: {when, default_scale, trigger_words}}.
+                "styles": self.store.style_catalog(),
                 "cancel": True,
+                "upscale": {
+                    "scales": list(UPSCALE_SCALES),
+                    "max_input_bytes": MAX_UPSCALE_INPUT_BYTES,
+                    "max_input_pixels": MAX_UPSCALE_INPUT_PIXELS,
+                    "max_output_pixels": MAX_UPSCALE_OUTPUT_PIXELS,
+                    "available": UPSCALE_SCRIPT.exists(),
+                },
                 # Per-model details so agents can pick (top-level
                 # "precisions" stays H3's, which is what old clients use).
                 "model_options": {
@@ -808,6 +1007,10 @@ class Handler(BaseHTTPRequestHandler):
                 "height": data.get("height"),
                 "seed": data.get("seed"),
             }
+            if data.get("operation"):
+                out["operation"] = data["operation"]
+            if data.get("scale") is not None:
+                out["scale"] = data["scale"]
             # Echo qwen-only options back so a caller can re-run a job as-is.
             for key in QWEN_EXTRA_FIELDS:
                 if key in data:
@@ -846,6 +1049,65 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         self._error(404, "unknown path", "not_found")
+
+    def _submit_upscale(self) -> None:
+        """POST /v1/jobs {"operation":"upscale", ...}: queued like a
+        generation job; the source image lands in the job dir at submit
+        time so a bad upload fails fast. Expects self._upscale_req set."""
+        req = self._upscale_req
+        scale = req.get("scale", 2)
+        if not isinstance(scale, int) or isinstance(scale, bool) \
+                or scale not in UPSCALE_SCALES:
+            self._error(400, "'scale' must be 2 or 4")
+            return
+        b64 = req.get("image_base64")
+        if not isinstance(b64, str) or not b64:
+            self._error(400, "'image_base64' must be a non-empty base64 string")
+            return
+        try:
+            raw = base64.b64decode(b64, validate=True)
+        except (binascii.Error, ValueError):
+            self._error(400, "'image_base64' is not valid base64")
+            return
+        if not raw:
+            self._error(400, "'image_base64' decoded to zero bytes")
+            return
+        if len(raw) > MAX_UPSCALE_INPUT_BYTES:
+            self._error(400, f"upscale input exceeds "
+                        f"{MAX_UPSCALE_INPUT_BYTES // 1024 // 1024} MB")
+            return
+        if not raw.startswith(b"\x89PNG") and not raw.startswith(b"\xff\xd8"):
+            self._error(400, "upscale input must be PNG or JPEG")
+            return
+
+        job_id = JOB_ID_PREFIX + secrets.token_urlsafe(9)
+        refs_dir = self.store.job_dir(job_id) / "refs"
+        refs_dir.mkdir(parents=True, exist_ok=True)
+        (refs_dir / "source.png").write_bytes(raw)
+        with self.store.lock:
+            if self.store.key_depth(self.client_key) >= self.store.max_queue:
+                self._error(429, f"you already have {self.store.max_queue} "
+                            "image jobs queued or running; try again in a "
+                            "minute", "queue_full")
+                return
+            position = self.store.depth()
+            data = {
+                "job_id": job_id,
+                "status": "queued",
+                "created": time.time(),
+                "key": self.client_key,
+                "operation": "upscale",
+                "model": "upscale",
+                "scale": scale,
+                "source_file": "source.png",
+            }
+            self.store.store(data)
+            self.store.enqueue(job_id)
+        log.info("job %s queued at position %d (key=%s, upscale x%s)",
+                 job_id, position, self.client_key, scale)
+        self._json(200, {"job_id": job_id, "status": "queued",
+                         "position": position, "model": "upscale",
+                         "scale": scale})
 
     def do_POST(self) -> None:  # noqa: N802
         path = urllib.parse.urlparse(self.path).path
@@ -898,6 +1160,15 @@ class Handler(BaseHTTPRequestHandler):
             self._error(400, "request body must be a JSON object")
             return
 
+        operation = req.get("operation")
+        if operation == "upscale":
+            self._upscale_req = req
+            self._submit_upscale()
+            return
+        if operation is not None:
+            self._error(400, "'operation' must be 'upscale' when present")
+            return
+
         prompt = req.get("prompt")
         if not isinstance(prompt, str) or not prompt.strip():
             self._error(400, "'prompt' must be a non-empty string")
@@ -935,6 +1206,30 @@ class Handler(BaseHTTPRequestHandler):
                 return
         qwen_opts: dict = {}
         if model == "qwen":
+            style = req.get("style")
+            if style is not None:
+                if not isinstance(style, str) or not LORA_ID_RE.fullmatch(style) \
+                        or "/" in style or "\\" in style or ".." in style:
+                    self._error(400, "'style' must be a plain catalog name")
+                    return
+                entry = self.store.style_catalog().get(style)
+                if entry is None:
+                    self._error(400, "unknown style; 'style' must be one of: "
+                                + (", ".join(sorted(self.store.style_catalog()))
+                                   or "(none installed)"))
+                    return
+                qwen_opts["style"] = style
+            style_strength = req.get("style_strength")
+            if style_strength is not None:
+                try:
+                    style_strength = float(style_strength)
+                except (TypeError, ValueError):
+                    style_strength = -1.0
+                if not 0.0 <= style_strength <= 2.0:
+                    self._error(400, "'style_strength' must be a number "
+                                "between 0 and 2")
+                    return
+                qwen_opts["style_strength"] = style_strength
             neg = req.get("negative_prompt")
             if neg is not None:
                 if not isinstance(neg, str) or len(neg) > MAX_NEGATIVE_PROMPT_CHARS:
@@ -1155,6 +1450,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         venv=Path(args.venv),
         models=Path(args.models),
         qwen_models=Path(args.qwen_models),
+        lora_dir=Path(args.loras),
         max_queue=args.max_queue,
         retention_h=args.job_retention_hours,
         adopt_fresh_h=args.adopt_fresh_hours,
@@ -1208,6 +1504,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--qwen-models", default=str(DEFAULT_QWEN_MODELS),
                    help="Qwen models dir (kept separate from H3; shared "
                         "dirs collide on vae/config.json)")
+    s.add_argument("--loras", default=str(DEFAULT_LORA_DIR),
+                   help="curated LoRA dir with catalog.json (Phase 4)")
     s.add_argument("--out", default=str(DEFAULT_OUT))
     s.add_argument("--max-queue", type=int, default=8,
                    help="max queued+running jobs per key before 429 (total queue is unbounded)")
