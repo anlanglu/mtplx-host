@@ -32,11 +32,25 @@ There is a further capability, but it is **not** a router chat model:
 `mtplx-image-service.py` runs MiniMax H3-Image via MLX (`h3-image-mlx`)
 **on this host** and serves a small JSON job API from `127.0.0.1:8006`:
 
-- `POST /v1/jobs` — submit a job (returns a job id + queue position)
-- `GET /v1/jobs/<id>` — poll status (`queued` reports queue position)
+- `POST /v1/jobs` — submit a job (returns a job id + queue position, plus
+  the effective `seed` and any clamp `notes` — see below)
+- `GET /v1/jobs/<id>` — poll status (`queued` reports queue position;
+  responses echo `seed`, `model`, clamped `width`/`height`, and `notes`)
+- `POST /v1/jobs/<id>/cancel` — cancel a queued job (dequeued, dir kept
+  ~24 h for post-mortems) or kill a running one (the CLI subprocess is
+  terminated). Owner-or-admin only; cancelling a finished job returns it
+  unchanged.
 - `GET /v1/jobs/<id>/image` — finished PNG, served only to the key that
   submitted the job (or the admin key)
+- `GET /v1/capabilities` — open: models, dimension bounds/steps, prompt and
+  reference limits, `cancel: true` (what old services report as `false` or 404)
 - `GET /health` — open
+
+Every job records a seed: the caller's (clamped into the CLI's 0..2^32−1
+range) or a random one drawn at submit time, never at run time — so a
+finished job's output is reproducible from its `GET` metadata. `done` and
+`failed` job dirs are kept indefinitely (tiny on a 7 TB disk); only
+`cancelled` dirs expire after ~24 h.
 
 Jobs are serialised through one FIFO queue (the CLI reloads weights per
 call), so roughly 30 s per 1024² image plus any queue wait. It is exposed

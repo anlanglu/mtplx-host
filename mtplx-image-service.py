@@ -9,10 +9,17 @@ gets image generation without downloading 49 GB of weights or needing
 Apple Silicon. One serialised worker runs jobs FIFO; clients submit a job,
 poll for queue position, then download the PNG when it is ready.
 
-    POST /v1/jobs                 -> {job_id, status, position}
+    POST /v1/jobs                 -> {job_id, status, position, seed}
     GET  /v1/jobs/<id>            -> status (and position while queued)
     GET  /v1/jobs/<id>/image      -> image/png when done
+    POST /v1/jobs/<id>/cancel     -> stop a queued or running job
+    GET  /v1/capabilities         -> model + limits this service serves
     GET  /health                  -> {status: "ok", queue: N, running: id|null}
+
+Every job gets a seed — the caller's, or a fresh random one at submit time —
+and the API echoes it back so a finished image can be reproduced or tweaked.
+When the host clamps a requested width/height/seed, the job carries short
+"notes" saying so, also echoed on every read.
 
 API keys are the same as the router's: Authorization: Bearer <key>, checked
 against the sha256 hashes in ~/.mtplx/router-keys.json plus the admin key in
@@ -65,6 +72,14 @@ MIN_DIM, MAX_DIM, DIM_STEP = 256, 4096, 32
 MAX_REFERENCE_IMAGES = 16
 MAX_REFERENCE_BYTES = 16 * 1024 * 1024   # per image, decoded
 GENERATION_TIMEOUT_S = 1800
+SEED_LIMIT = 2 ** 32          # the CLI's seed range; requests wrap into it
+MAX_NOTES = 6                 # clamping advisories echoed back per job
+MAX_NOTE_CHARS = 200
+# A cancelled job id stays visible (410 + reason) for a day, then its dir is
+# pruned like a transient failure. done/failed dirs are kept indefinitely —
+# 164 MB after the first weeks on a 7 TB disk is cheap history, and job ids
+# should stay downloadable for any duration.
+CANCEL_RETENTION_S = 24 * 3600
 
 # Single host-wide lock so an H3-Image job and an H3-Video job never run at
 # the same time: their working sets (~46 GB + ~85 GB) do not fit together
@@ -155,7 +170,7 @@ class KeyStore:
 # output.png, so a service restart does not lose finished work and queued
 # jobs can be re-adopted (only if still fresh).
 
-STATUSES = ("queued", "running", "done", "failed")
+STATUSES = ("queued", "running", "done", "failed", "cancelled")
 
 
 class JobStore:
@@ -177,6 +192,7 @@ class JobStore:
         self.lock = threading.Condition()
         self.queue: list[str] = []          # job ids awaiting a worker slot
         self.running_id: str | None = None
+        self.proc: subprocess.Popen | None = None  # live CLI process (guard: lock)
 
     # -- persistence -------------------------------------------------------
 
@@ -209,10 +225,13 @@ class JobStore:
             data = self.load(d.name)
             if data is None:
                 continue
-            if now - float(data.get("created", 0)) > self.retention_s:
-                shutil.rmtree(d, ignore_errors=True)
-                continue
             status = data["status"]
+            if status == "cancelled":
+                since = max(float(data.get("created", 0)),
+                            float(data.get("cancelled", 0)))
+                if now - since > CANCEL_RETENTION_S:
+                    shutil.rmtree(d, ignore_errors=True)
+                continue
             if status in ("queued", "running"):
                 if now - float(data.get("created", 0)) > self.adopt_fresh_s:
                     data["status"] = "failed"
@@ -227,17 +246,39 @@ class JobStore:
                 log.info("re-queued job %s from disk", d.name)
 
     def prune(self) -> None:
-        """Drop job dirs older than the retention window."""
+        """Drop job dirs no longer worth keeping.
+
+        ``cancelled`` dirs expire after CANCEL_RETENTION_S (from creation or
+        cancellation, whichever is later). ``queued``/``running`` dirs that no
+        live queue owns and that outlived the retention window are dropped —
+        adopt() normally resolves those at startup. ``done`` and ``failed``
+        dirs are never deleted, so a finished job id stays downloadable for
+        any duration. Dirs with unreadable job.json are removed.
+        """
         now = time.time()
+        with self.lock:
+            live = set(self.queue)
+            if self.running_id:
+                live.add(self.running_id)
         for d in self.out.iterdir():
-            try:
-                data = json.loads((d / "job.json").read_text())
-            except (OSError, json.JSONDecodeError):
-                shutil.rmtree(d, ignore_errors=True)
+            if not d.is_dir() or d.name in live:
                 continue
-            if now - float(data.get("created", 0)) > self.retention_s:
+            data = self.load(d.name)
+            if data is None:
                 shutil.rmtree(d, ignore_errors=True)
                 log.info("pruned job dir %s", d.name)
+                continue
+            status = data.get("status")
+            if status == "cancelled":
+                since = max(float(data.get("created", 0)),
+                            float(data.get("cancelled", 0)))
+                if now - since > CANCEL_RETENTION_S:
+                    shutil.rmtree(d, ignore_errors=True)
+                    log.info("pruned job dir %s (cancelled)", d.name)
+            elif status in ("queued", "running"):
+                if now - float(data.get("created", 0)) > self.retention_s:
+                    shutil.rmtree(d, ignore_errors=True)
+                    log.info("pruned job dir %s (orphaned)", d.name)
 
     # -- queue state -------------------------------------------------------
 
@@ -273,6 +314,39 @@ class JobStore:
         with self.lock:
             self.running_id = None
             self.lock.notify_all()
+
+    def cancel(self, job_id: str) -> dict | None:
+        """Mark a job cancelled: dequeue it, or kill the live CLI process.
+
+        Returns the updated job dict; unchanged when the job already
+        reached a terminal state (caller decides what to report). A killed
+        generation is reaped by the worker, which sees the cancelled status
+        on disk and leaves it alone.
+        """
+        data = self.load(job_id)
+        if data is None:
+            return None
+        if data.get("status") not in ("queued", "running"):
+            return data
+        with self.lock:
+            cur = self.load(job_id) or data
+            if cur.get("status") not in ("queued", "running"):
+                return cur   # finished on another thread while we waited
+            if job_id in self.queue:
+                self.queue.remove(job_id)
+            proc = self.proc if self.running_id == job_id else None
+            cur["status"] = "cancelled"
+            cur["cancelled"] = time.time()
+            cur.pop("error", None)
+            self.store(cur)
+        if proc is not None:
+            try:
+                proc.kill()
+                log.info("job %s: killed generation process (pid %s)",
+                         job_id, proc.pid)
+            except OSError:
+                log.warning("job %s: could not kill pid %s", job_id, proc.pid)
+        return cur
 
     # -- execution ---------------------------------------------------------
 
@@ -318,10 +392,17 @@ class JobStore:
         out_path = d / "output.png"
 
         def fail(msg: str) -> None:
+            # A cancel may have landed while the process was still dying;
+            # the cancelled status on disk wins over this failure.
+            cur = self.load(job_id) or data
+            if cur.get("status") == "cancelled":
+                log.info("job %s: cancelled (late failure ignored: %s)",
+                         job_id, msg[:200])
+                return
             log.warning("job %s failed: %s", job_id, msg)
-            data["status"] = "failed"
-            data["error"] = msg[-2000:]
-            self.store(data)
+            cur["status"] = "failed"
+            cur["error"] = msg[-2000:]
+            self.store(cur)
 
         args = [
             str(self.venv / "bin" / "h3-image-mlx"), "generate",
@@ -346,10 +427,23 @@ class JobStore:
                  f"held it for over {LOCK_WAIT_TIMEOUT_S // 3600} h)")
             return
 
+        def drop_lock() -> None:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+                lock.close()
+            except OSError:
+                pass
+
+        # A cancel can land while we wait for the lock or the lease; stop
+        # before burning GPU time a caller no longer wants.
+        if (self.load(job_id) or {}).get("status") == "cancelled":
+            drop_lock()
+            log.info("job %s: cancelled before generation started", job_id)
+            return
+
         lease = MemoryLease("image", LEASE_GB)
         if not lease.acquire():
-            fcntl.flock(lock, fcntl.LOCK_UN)
-            lock.close()
+            drop_lock()
             fail("timed out waiting for the router to free memory for image "
                  "generation")
             return
@@ -360,29 +454,61 @@ class JobStore:
                  len(data.get("reference_files", [])))
         try:
             try:
-                proc = subprocess.run(
-                    args, env=env, capture_output=True, text=True,
-                    timeout=GENERATION_TIMEOUT_S,
+                proc = subprocess.Popen(
+                    args, env=env, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE, text=True,
                 )
-            except subprocess.TimeoutExpired:
-                fail(f"generation timed out after {GENERATION_TIMEOUT_S}s")
-                return
             except OSError as exc:
                 fail(f"could not run h3-image-mlx: {exc}")
                 return
+            with self.lock:
+                self.proc = proc
+                # Closing the race where a cancel lands between the pre-spawn
+                # check and Popen: kill here so nobody leaves an orphan on the
+                # MLX lock.
+                cancelled_now = (self.load(job_id) or {}).get(
+                    "status") == "cancelled"
+            if cancelled_now:
+                proc.kill()
+                try:
+                    proc.communicate(timeout=30)
+                except subprocess.TimeoutExpired:
+                    pass
+                with self.lock:
+                    self.proc = None
+                log.info("job %s: cancelled as the process started; stopped",
+                         job_id)
+                return
+            try:
+                try:
+                    stdout, stderr = proc.communicate(
+                        timeout=GENERATION_TIMEOUT_S)
+                except subprocess.TimeoutExpired:
+                    # Popen does not kill the child on timeout; do it here,
+                    # then reap so the slot frees even on a stubborn MLX run.
+                    proc.kill()
+                    try:
+                        proc.communicate(timeout=30)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    fail(f"generation timed out after {GENERATION_TIMEOUT_S}s")
+                    return
+            finally:
+                with self.lock:
+                    self.proc = None
         finally:
             lease.release()
-            try:
-                fcntl.flock(lock, fcntl.LOCK_UN)
-                lock.close()
-            except OSError:
-                pass
+            drop_lock()
         if proc.returncode != 0:
-            tail = (proc.stderr or proc.stdout or "no output").strip()
+            tail = (stderr or stdout or "no output").strip()
             fail(f"h3-image-mlx exited {proc.returncode}: {tail[-1500:]}")
             return
         if not out_path.exists():
             fail("h3-image-mlx finished without writing a file")
+            return
+        if (self.load(job_id) or data).get("status") == "cancelled":
+            log.info("job %s: cancelled as the generation finished; output "
+                     "kept only until the dir is pruned", job_id)
             return
         data["status"] = "done"
         data.pop("error", None)
@@ -403,10 +529,11 @@ class JobStore:
                 self.run(data)
             except Exception:  # noqa: BLE001 — keep the worker alive
                 log.exception("job %s: unexpected worker error", job_id)
-                data = self.load(job_id) or data
-                data["status"] = "failed"
-                data["error"] = "internal service error"
-                self.store(data)
+                cur = self.load(job_id) or data
+                if cur.get("status") != "cancelled":
+                    cur["status"] = "failed"
+                    cur["error"] = "internal service error"
+                    self.store(cur)
             finally:
                 self.finish()
 
@@ -537,6 +664,7 @@ class Handler(BaseHTTPRequestHandler):
                 "job_id": job_id,
                 "status": data.get("status"),
                 "created": data.get("created"),
+                "model": data.get("model", "h3"),
                 "width": data.get("width"),
                 "height": data.get("height"),
                 "seed": data.get("seed"),
@@ -547,7 +675,25 @@ class Handler(BaseHTTPRequestHandler):
                     out["position"] = pos
             if data.get("error"):
                 out["error"] = data["error"]
+            if data.get("notes"):
+                out["notes"] = data["notes"]
             self._json(200, out)
+            return
+
+        if path == "/v1/capabilities":
+            self._json(200, {
+                "models": ["h3"],
+                "precisions": ["int8"],
+                "min_dim": MIN_DIM,
+                "max_dim": MAX_DIM,
+                "dim_step": DIM_STEP,
+                "default_size": {"width": 1024, "height": 1024},
+                "max_prompt_chars": 4000,
+                "max_reference_images": MAX_REFERENCE_IMAGES,
+                "max_reference_bytes": MAX_REFERENCE_BYTES,
+                "max_queue": self.store.max_queue,
+                "cancel": True,
+            })
             return
 
         if path == "/v1/queue":
@@ -564,6 +710,31 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         path = urllib.parse.urlparse(self.path).path
         if not self._authorize():
+            return
+
+        # POST /v1/jobs/<id>/cancel — stop a queued or running job. Owner
+        # (or admin) only; cancelling twice is fine, cancelling a finished
+        # job is a 409.
+        parts = path.split("/")
+        if (len(parts) == 5 and parts[1] == "v1" and parts[2] == "jobs"
+                and parts[4] == "cancel"):
+            data = self.store.load(parts[3])
+            if data is None:
+                self._error(404, "unknown job id", "not_found")
+                return
+            if self.client_key not in (data.get("key"), "admin"):
+                self._error(403, "this job belongs to another key", "forbidden")
+                return
+            data = self.store.cancel(parts[3])
+            status = (data or {}).get("status")
+            if data is None:
+                self._error(404, "unknown job id", "not_found")
+                return
+            if status in ("done", "failed"):
+                self._error(409, f"job is {status}, nothing to cancel")
+                return
+            log.info("job %s cancelled by %s", parts[3], self.client_key)
+            self._json(200, {"job_id": parts[3], "status": status})
             return
 
         if path != "/v1/jobs":
@@ -601,7 +772,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         seed = req.get("seed")
-        if seed is not None and not isinstance(seed, int):
+        if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int)):
             self._error(400, "'seed' must be an integer")
             return
 
@@ -657,30 +828,52 @@ class Handler(BaseHTTPRequestHandler):
                     )
                     return
                 position = self.store.depth()
+                width = clamp_dim(req.get("width"), 1024)
+                height = clamp_dim(req.get("height"), 1024)
+                # Every job carries a seed: the caller's (wrapped into the
+                # CLI's range) or a fresh random one, so finished images are
+                # reproducible and the echo never says "seed: none".
+                if isinstance(seed, int):
+                    job_seed = seed % SEED_LIMIT
+                else:
+                    job_seed = secrets.randbelow(SEED_LIMIT)
+                notes: list[str] = []
+                for dim, want, got in (("width", req.get("width"), width),
+                                       ("height", req.get("height"), height),
+                                       ("seed", seed, job_seed)):
+                    if (isinstance(want, int) and not isinstance(want, bool)
+                            and want != got):
+                        notes.append(f"{dim} {want} clamped to {got}")
                 data = {
                     "job_id": job_id,
                     "status": "queued",
                     "created": time.time(),
                     "key": self.client_key,
                     "prompt": prompt,
-                    "width": clamp_dim(req.get("width"), 1024),
-                    "height": clamp_dim(req.get("height"), 1024),
+                    "model": "h3",
+                    "width": width,
+                    "height": height,
+                    "seed": job_seed,
                     "precision": precision,
                     "reference_files": ref_files,
                 }
-                if isinstance(seed, int):
-                    data["seed"] = seed
+                if notes:
+                    data["notes"] = [n[:MAX_NOTE_CHARS] for n in notes[:MAX_NOTES]]
                 self.store.store(data)
                 self.store.enqueue(job_id)
-            log.info("job %s queued at position %d (key=%s)",
-                     job_id, position, self.client_key)
-            self._json(202, {
+            log.info("job %s queued at position %d (key=%s, seed=%d)",
+                     job_id, position, self.client_key, job_seed)
+            out = {
                 "job_id": job_id,
                 "status": "queued",
                 "position": position,
                 "width": data["width"],
                 "height": data["height"],
-            })
+                "seed": job_seed,
+            }
+            if notes:
+                out["notes"] = data["notes"]
+            self._json(202, out)
         except Exception:
             log.exception("failed to create job")
             self._error(500, "could not create job")
