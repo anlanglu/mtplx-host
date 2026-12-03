@@ -93,17 +93,35 @@
    }
   },
   "image": {
-   "512x512": {
-    "peak_gb": 1.91,
-    "recommended_lease_gb": 4,
-    "configured_lease_gb": 52.0,
+   "h3-512x512": {
+    "peak_gb": 66.32,
+    "recommended_lease_gb": 69,
+    "configured_lease_gb": null,
     "wall_s": 18.1
    },
-   "1024x1024": {
-    "peak_gb": 2.69,
-    "recommended_lease_gb": 5,
-    "configured_lease_gb": 52.0,
-    "wall_s": 21.1
+   "h3-1024x1024": {
+    "peak_gb": 69.43,
+    "recommended_lease_gb": 72,
+    "configured_lease_gb": null,
+    "wall_s": 33.1
+   },
+   "qwen-512x512": {
+    "peak_gb": 24.53,
+    "recommended_lease_gb": 27,
+    "configured_lease_gb": null,
+    "wall_s": 18.1
+   },
+   "qwen-1024x1024": {
+    "peak_gb": 1.73,
+    "recommended_lease_gb": 4,
+    "configured_lease_gb": null,
+    "wall_s": 18.1
+   },
+   "qwen-1024x1024-resident": {
+    "peak_gb": 8.34,
+    "recommended_lease_gb": 11,
+    "configured_lease_gb": null,
+    "wall_s": 15.0
    }
   }
  }
