@@ -129,6 +129,14 @@ with open(f"{LOG_DIR}/usage.jsonl") as f:
             except json.JSONDecodeError:
                 pass
 
+# Purpose-tagged requests (x-mtplx-purpose; e.g. the image plugin's prompt
+# enhancer) are machine-internal helper calls: keep them out of all human
+# traffic numbers, report them as their own small line instead. Lines
+# without the field (all pre-2026-12 ones) keep counting as before.
+enhancer_records = [r for r in usage_records if r.get("purpose")]
+enhancer_done = [r for r in enhancer_records if r.get("status") == "done"]
+usage_records = [r for r in usage_records if not r.get("purpose")]
+
 users = defaultdict(list)
 for r in usage_records:
     users[r.get("key", "unknown")].append(r)
@@ -321,6 +329,11 @@ data = {
     "span_days": round(time_span_days, 1),
     "total_requests": len(done_records),
     "total_log_entries": len(usage_records),
+    "enhancer": {
+        "calls": len(enhancer_done),
+        "output_tokens": sum(safe_int(r, "output_tokens") for r in enhancer_done),
+        "purposes": sorted({r.get("purpose", "") for r in enhancer_done}),
+    },
     "total_prompt": sum(prompt_tokens_list),
     "total_output": sum(output_tokens),
     "error_count": len([r for r in usage_records if r.get("error", "")]),

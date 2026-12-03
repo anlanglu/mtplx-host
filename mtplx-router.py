@@ -578,6 +578,9 @@ class UsageEntry:
     real_prompt: int = 0     # prompt tokens as counted by the engine
     real_completion: int = 0 # completion tokens as counted by the engine
     real_cached: int = 0     # prompt tokens served from the prefix cache
+    # Requests tagged by the caller via `x-mtplx-purpose` (e.g. the plugin's
+    # prompt enhancer). None on normal requests, so nothing extra is logged.
+    purpose: str | None = None
 
 
 class UsageLogger:
@@ -1162,7 +1165,8 @@ class Router:
                                     admission_time=now, prompt_tokens=head.tokens,
                                     reserve_gb=round(need / 1e9, 2),
                                     used_gb=round(self.used / 1e9, 2),
-                                    **usage_extra(head, "cold_start", "evicted"),
+                                    **usage_extra(head, "cold_start", "evicted",
+                                                  "purpose"),
                                 ))
                                 continue
                             stop_model = self._victim(exclude=head.key)
@@ -1813,6 +1817,9 @@ class Handler(BaseHTTPRequestHandler):
         client = getattr(self, "client_key", "local")
         session_id = session_key(headers, parsed)
         streaming = bool(parsed.get("stream"))
+        # Optional purpose tag (e.g. "enhance_prompt" from the image plugin).
+        # Sanitized hard: one short token, no free text in the usage log.
+        purpose = re.sub(r"[^a-z0-9_-]", "", (headers.get("x-mtplx-purpose") or "").lower())[:32]
         deadline = time.time() + self.router.max_wait_s
 
         # Streaming clients get headers and keepalives immediately, so a long
@@ -1866,6 +1873,8 @@ class Handler(BaseHTTPRequestHandler):
                 images=count_images(parsed),
                 queue_depth=max(0, self.router.queue_len() - 1),
             )
+            if purpose:
+                req.meta["purpose"] = purpose
 
             # -- usage tracking: queued -------------------------------------
             self.router.usage.record(UsageEntry(
@@ -1873,7 +1882,7 @@ class Handler(BaseHTTPRequestHandler):
                 model_id=spec.model_id, status="queued", client=client,
                 request_start=time.time(), prompt_tokens=tokens,
                 **usage_extra(req, "est_prompt", "est_output", "ctx_limit",
-                              "images", "queue_depth"),
+                              "images", "queue_depth", "purpose"),
             ))
 
             log.info(
@@ -2010,12 +2019,16 @@ class Handler(BaseHTTPRequestHandler):
                 })
                 return False
             try:
+                position = 1
                 if not announced:
                     with self.router.lock:
                         try:
                             position = self.router.pending.index(req) + 1
                         except ValueError:
                             position = 1
+                # Position 1 means nobody is ahead (usually just a short
+                # model load), so stay quiet; announce only once someone is.
+                if not announced and position >= 2:
                     self._sse({
                         "id": f"chatcmpl-mtplx-queued-{req.seq}",
                         "object": "chat.completion.chunk",
@@ -2165,7 +2178,8 @@ class Handler(BaseHTTPRequestHandler):
                 duration_s=round(duration, 2),
                 throughput=round(throughput, 2),
                 **tap, **usage_extra(req, "est_prompt", "est_output", "ctx_limit",
-                                     "images", "queue_depth", "cold_start", "evicted"),
+                                     "images", "queue_depth", "cold_start",
+                                     "evicted", "purpose"),
             ))
 
     # -- proxy ------------------------------------------------------------
@@ -2277,7 +2291,8 @@ class Handler(BaseHTTPRequestHandler):
                     duration_s=round(duration, 2),
                     throughput=round(throughput, 2),
                     **tap, **usage_extra(req, "est_prompt", "est_output", "ctx_limit",
-                                         "images", "queue_depth", "cold_start", "evicted"),
+                                         "images", "queue_depth", "cold_start",
+                                         "evicted", "purpose"),
                 ))
 
 

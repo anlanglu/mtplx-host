@@ -1187,6 +1187,13 @@ class Handler(BaseHTTPRequestHandler):
                         + ", ".join(sorted(MODEL_SPECS)))
             return
 
+        # Style implies qwen (Phase 4): an explicit h3 + style is a request
+        # for the style's model — the style wins, and the job notes say so.
+        style_won = False
+        if req.get("style") is not None and model == "h3":
+            model = "qwen"
+            style_won = True
+
         precision = req.get("precision", "int8")
         if precision not in MODEL_SPECS[model]["precisions"]:
             self._error(400, f"model '{model}' is served at "
@@ -1373,6 +1380,9 @@ class Handler(BaseHTTPRequestHandler):
                     if (isinstance(want, int) and not isinstance(want, bool)
                             and want != got):
                         notes.append(f"{dim} {want} clamped to {got}")
+                if style_won:
+                    notes.append(f"style '{qwen_opts.get('style')}' runs on "
+                                 "qwen (style implies qwen, not h3)")
                 data = {
                     "job_id": job_id,
                     "status": "queued",
