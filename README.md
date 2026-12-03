@@ -29,21 +29,32 @@ the first request triggers a brief 503 on the other models. That's expected.
 ### Image generation (host-side job service)
 
 There is a further capability, but it is **not** a router chat model:
-`mtplx-image-service.py` runs MiniMax H3-Image via MLX (`h3-image-mlx`)
-**on this host** and serves a small JSON job API from `127.0.0.1:8006`:
+`mtplx-image-service.py` runs image generation via MLX (`h3-image-mlx`)
+**on this host** and serves a small JSON job API from `127.0.0.1:8006`.
+Two models share the service and the queue: MiniMax H3-Image (default, best
+quality and text rendering) and Qwen Image 2.1 turbo (`model: "qwen"`, fast
+drafts and edits; low seed-to-seed variety):
 
 - `POST /v1/jobs` — submit a job (returns a job id + queue position, plus
-  the effective `seed` and any clamp `notes` — see below)
+  the effective `seed`, `model` and any clamp `notes` — see below). Optional
+  fields: `model` (`"h3"` default or `"qwen"`), `precision` (per-model; both
+  are int8-only today), `seed`; and **qwen-only** `negative_prompt`, `steps`
+  (≤ 64), `memory_mode` (`resident|prefetch|micro-fast|micro`, default
+  `prefetch`), `lora` + `lora_scale`, `reference_mode` (`edit|variation`),
+  `strength`, `transparent`. Qwen-only fields on an h3 job are a 400 — the
+  CLI refuses them, so the API says so first.
 - `GET /v1/jobs/<id>` — poll status (`queued` reports queue position;
-  responses echo `seed`, `model`, clamped `width`/`height`, and `notes`)
+  responses echo `seed`, `model`, clamped `width`/`height`, `notes`, and the
+  qwen fields when set)
 - `POST /v1/jobs/<id>/cancel` — cancel a queued job (dequeued, dir kept
   ~24 h for post-mortems) or kill a running one (the CLI subprocess is
   terminated). Owner-or-admin only; cancelling a finished job returns it
   unchanged.
 - `GET /v1/jobs/<id>/image` — finished PNG, served only to the key that
   submitted the job (or the admin key)
-- `GET /v1/capabilities` — open: models, dimension bounds/steps, prompt and
-  reference limits, `cancel: true` (what old services report as `false` or 404)
+- `GET /v1/capabilities` — open: models and their parameter ranges
+  (`model_options`), dimension bounds/steps, prompt and reference limits,
+  `cancel: true` (what old services report as `false` or 404)
 - `GET /health` — open
 
 Every job records a seed: the caller's (clamped into the CLI's 0..2^32−1
@@ -53,18 +64,23 @@ finished job's output is reproducible from its `GET` metadata. `done` and
 `cancelled` dirs expire after ~24 h.
 
 Jobs are serialised through one FIFO queue (the CLI reloads weights per
-call), so roughly 30 s per 1024² image plus any queue wait. It is exposed
+call), so roughly 30 s per 1024² H3 image (Qwen turbo: seconds per image
+once loaded) plus any queue wait. It is exposed
 to the tailnet with `tailscale funnel --bg --set-path /image
 http://127.0.0.1:8006` and managed by the launchd agent
 `com.anlanglu.mtplx-image` (installed from `launchd/`). Remote users do
 **not** install anything for it: their `mtplx-image-generation` OpenCode
 plugin (shipped in `mtplx-client`) calls this service over the tailnet, so
-even cheap computers and Windows boxes get in-band image generation. The
+even cheap computers and Windows boxes get in-band image generation. The H3
 weights are gated behind the MiniMax Community License (unusable in
-US/EU/UK/South Korea, and cannot be used to improve other AI models); keep
-that caveat in mind when sharing this setup. The venv lives in
-`~/.mtplx/h3-image-mlx/.venv` and the ~46 GB weights in
-`~/.mtplx/h3-image-mlx/models` — neither is committed.
+US/EU/UK/South Korea, and cannot be used to improve other AI models); the
+Qwen weights carry a non-commercial RESEARCH LICENSE — both are fine for
+this personal/friends setup, but keep the caveats in mind when sharing this
+setup. The venv lives in `~/.mtplx/h3-image-mlx/.venv` and the weights
+(~46 GB H3 + the Qwen packs, one shared dir) in
+`~/.mtplx/h3-image-mlx/models` — neither is committed. Fetch new packs with
+`h3-image-mlx fetch --model <cli> --precision int8 --models <dir>` and
+confirm with `h3-image-mlx verify`.
 
 ### Video generation (host-side job service)
 
@@ -119,7 +135,10 @@ The first run downloads ~15 GB of weights.
 Those three services are not router models, but their working sets are huge
 (image ~46 GB, video ~85 GB, 3D ~20-25 GB). Before each job a service takes the
 host-wide MLX file lock and then asks the router for a **memory lease**
-(`mtplx_lease.py`; image 52 GB, video 92 GB, 3D 24-30 GB):
+(`mtplx_lease.py`; image 52 GB for H3 / 26 GB for Qwen, video 92 GB, 3D
+24-30 GB). Image leases are per-model and sized from
+`benchmark/run.sh media` measurements via `fit.py` (rise + ~2 GB); never
+lower one on a single measurement:
 
 - The router evicts idle chat models to make room, then counts the lease in
   its used-memory ledger, so chat requests cannot start models into that

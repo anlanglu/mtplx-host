@@ -159,8 +159,15 @@ def main():
     for name in names:
         runs = []
         if name == "image":
-            cases = [("512x512", {"prompt": "a red ceramic teapot on a wooden table, studio light", "width": 512, "height": 512}),
-                     ("1024x1024", {"prompt": "a red ceramic teapot on a wooden table, studio light", "width": 1024, "height": 1024})]
+            teapot = "a red ceramic teapot on a wooden table, studio light"
+            # H3 streams its DiT (--dit-mode stream); Qwen is measured at its
+            # default memory_mode (prefetch) and its hungriest (resident).
+            cases = [("h3-512x512", {"prompt": teapot, "width": 512, "height": 512}, "h3"),
+                     ("h3-1024x1024", {"prompt": teapot, "width": 1024, "height": 1024}, "h3"),
+                     ("qwen-512x512", {"model": "qwen", "prompt": teapot, "width": 512, "height": 512}, "qwen"),
+                     ("qwen-1024x1024", {"model": "qwen", "prompt": teapot, "width": 1024, "height": 1024}, "qwen"),
+                     ("qwen-1024x1024-resident", {"model": "qwen", "prompt": teapot, "width": 1024, "height": 1024,
+                                                  "memory_mode": "resident"}, "qwen")]
             timeout = 1800
         elif name == "3d":
             img = first_image or tiny_png()

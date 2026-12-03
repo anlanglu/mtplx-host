@@ -2,12 +2,14 @@
 """
 mtplx-image-service.py — host-side image generation for MTPLX.
 
-Serves the MiniMax H3-Image model (via the h3-image-mlx CLI in
-~/.mtplx/h3-image-mlx/.venv) as a small JSON job API, so every MTPLX
-client — cheap Macs, Windows machines, anything with an OpenCode plugin —
-gets image generation without downloading 49 GB of weights or needing
-Apple Silicon. One serialised worker runs jobs FIFO; clients submit a job,
-poll for queue position, then download the PNG when it is ready.
+Serves two image models through the h3-image-mlx CLI in
+~/.mtplx/h3-image-mlx/.venv — MiniMax H3-Image (default, best quality) and
+Qwen Image 2.1 turbo ("model": "qwen", fast drafts and edits) — as a small
+JSON job API, so every MTPLX client — cheap Macs, Windows machines, anything
+with an OpenCode plugin — gets image generation without downloading 49 GB of
+weights or needing Apple Silicon. One serialised worker runs jobs FIFO;
+clients submit a job, poll for queue position, then download the PNG when it
+is ready.
 
     POST /v1/jobs                 -> {job_id, status, position, seed}
     GET  /v1/jobs/<id>            -> status (and position while queued)
@@ -19,7 +21,11 @@ poll for queue position, then download the PNG when it is ready.
 Every job gets a seed — the caller's, or a fresh random one at submit time —
 and the API echoes it back so a finished image can be reproduced or tweaked.
 When the host clamps a requested width/height/seed, the job carries short
-"notes" saying so, also echoed on every read.
+"notes" saying so, also echoed on every read. The optional "model" field
+("h3" default, or "qwen") picks the model; the qwen-only fields
+(negative_prompt, steps, memory_mode, lora, lora_scale, reference_mode,
+strength, transparent) are refused with a clear 400 for other models, since
+the CLI would refuse the flags anyway.
 
 API keys are the same as the router's: Authorization: Bearer <key>, checked
 against the sha256 hashes in ~/.mtplx/router-keys.json plus the admin key in
@@ -43,6 +49,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -87,8 +94,33 @@ CANCEL_RETENTION_S = 24 * 3600
 # mtplx-video-service.py takes the same lock file.
 MLX_LOCK_FILE = HOME / ".mtplx" / "mlx-generation.lock"
 LOCK_WAIT_TIMEOUT_S = 10 * 3600
-# Memory the router reserves for one image job (weights ~46 GB + working set).
-LEASE_GB = 52.0
+# Memory the router reserves for one image job, per model. These are
+# measured, not guessed: benchmark/media.py records the system/GPU memory
+# rise per model and case under benchmark/results/, and fit.py recommends
+# rise + ~2 GB. Never lower a lease on a single measurement.
+LEASE_GB = {"h3": 52.0, "qwen": 26.0}  # qwen interim until first benchmark
+
+# Models served through the h3-image-mlx CLI. "cli" is the --model value;
+# "extra_fields" are accepted for that model only — the CLI rejects Qwen
+# flags on H3, so the API rejects them with a clear 400 first.
+MODEL_SPECS = {
+    "h3": {"cli": "h3", "precisions": ("int8",)},
+    "qwen": {
+        "cli": "qwen-image-2.1-turbo",
+        # bf16 packs exist but were not fetched; add "bf16" when they are.
+        "precisions": ("int8",),
+        "extra_fields": ("negative_prompt", "steps", "memory_mode",
+                         "lora", "lora_scale", "reference_mode", "strength",
+                         "transparent"),
+    },
+}
+QWEN_MEMORY_MODES = ("resident", "prefetch", "micro-fast", "micro")
+DEFAULT_QWEN_MEMORY_MODE = "prefetch"
+QWEN_MAX_STEPS = 64
+QWEN_EXTRA_FIELDS = MODEL_SPECS["qwen"]["extra_fields"]
+QWEN_REFERENCE_MODES = ("edit", "variation")
+MAX_NEGATIVE_PROMPT_CHARS = 2000
+LORA_ID_RE = re.compile(r"[A-Za-z0-9._:/-]{1,120}")
 
 
 # ---------------------------------------------------------------------------
@@ -404,22 +436,43 @@ class JobStore:
             cur["error"] = msg[-2000:]
             self.store(cur)
 
+        model = data.get("model", "h3")
+        spec = MODEL_SPECS.get(model) or MODEL_SPECS["h3"]
         args = [
             str(self.venv / "bin" / "h3-image-mlx"), "generate",
-            "--model", "h3",
+            "--model", spec["cli"],
             "--models", str(self.models),
             "--precision", data.get("precision", "int8"),
-            "--dit-mode", "stream",
             "--prompt", str(data["prompt"]),
             "--output", str(out_path),
             "--width", str(data["width"]),
             "--height", str(data["height"]),
         ]
+        if model == "h3":
+            args += ["--dit-mode", "stream"]  # measured peak 6.1 GB (2026-12)
+        else:
+            args += ["--memory-mode",
+                     data.get("memory_mode", DEFAULT_QWEN_MEMORY_MODE)]
         if isinstance(data.get("seed"), int):
             args += ["--seed", str(data["seed"])]
         refs_dir = self._reference_dir(job_id)
         for name in data.get("reference_files", []):
             args += ["--reference", str(refs_dir / name)]
+        if model == "qwen":
+            if data.get("negative_prompt"):
+                args += ["--negative-prompt", str(data["negative_prompt"])]
+            if isinstance(data.get("steps"), int):
+                args += ["--steps", str(data["steps"])]
+            if data.get("lora"):
+                args += ["--lora", str(data["lora"])]
+            if isinstance(data.get("lora_scale"), (int, float)):
+                args += ["--lora-scale", str(float(data["lora_scale"]))]
+            if data.get("reference_mode"):
+                args += ["--reference-mode", str(data["reference_mode"])]
+            if data.get("strength") is not None:
+                args += ["--strength", str(data["strength"])]
+            if data.get("transparent"):
+                args += ["--transparent"]
 
         lock = self._acquire_mlx_lock(job_id)
         if lock is None:
@@ -441,7 +494,7 @@ class JobStore:
             log.info("job %s: cancelled before generation started", job_id)
             return
 
-        lease = MemoryLease("image", LEASE_GB)
+        lease = MemoryLease("image", LEASE_GB[model])
         if not lease.acquire():
             drop_lock()
             fail("timed out waiting for the router to free memory for image "
@@ -633,7 +686,7 @@ class Handler(BaseHTTPRequestHandler):
             # Open, like /health: clients probe this to discover limits and
             # whether the service supports cancel (old services 404 here).
             self._json(200, {
-                "models": ["h3"],
+                "models": ["h3", "qwen"],
                 "precisions": ["int8"],
                 "min_dim": MIN_DIM,
                 "max_dim": MAX_DIM,
@@ -644,6 +697,19 @@ class Handler(BaseHTTPRequestHandler):
                 "max_reference_bytes": MAX_REFERENCE_BYTES,
                 "max_queue": self.store.max_queue,
                 "cancel": True,
+                # Per-model details so agents can pick (top-level
+                # "precisions" stays H3's, which is what old clients use).
+                "model_options": {
+                    "h3": {"precisions": list(MODEL_SPECS["h3"]["precisions"])},
+                    "qwen": {
+                        "precisions": list(MODEL_SPECS["qwen"]["precisions"]),
+                        "fields": list(QWEN_EXTRA_FIELDS),
+                        "memory_modes": list(QWEN_MEMORY_MODES),
+                        "max_steps": QWEN_MAX_STEPS,
+                        "reference_modes": list(QWEN_REFERENCE_MODES),
+                        "max_negative_prompt_chars": MAX_NEGATIVE_PROMPT_CHARS,
+                    },
+                },
             })
             return
         if not self._authorize():
@@ -686,6 +752,10 @@ class Handler(BaseHTTPRequestHandler):
                 "height": data.get("height"),
                 "seed": data.get("seed"),
             }
+            # Echo qwen-only options back so a caller can re-run a job as-is.
+            for key in QWEN_EXTRA_FIELDS:
+                if key in data:
+                    out[key] = data[key]
             if data.get("status") in ("queued", "running"):
                 pos = self.store.position(job_id)
                 if pos is not None:
@@ -767,15 +837,102 @@ class Handler(BaseHTTPRequestHandler):
             self._error(400, "'prompt' must be at most 4000 characters")
             return
 
+        model = req.get("model", "h3")
+        if model not in MODEL_SPECS:
+            self._error(400, "'model' must be one of: "
+                        + ", ".join(sorted(MODEL_SPECS)))
+            return
+
         precision = req.get("precision", "int8")
-        if precision not in ("int8",):
-            self._error(400, "only --precision int8 is served (host memory)")
+        if precision not in MODEL_SPECS[model]["precisions"]:
+            self._error(400, f"model '{model}' is served at "
+                        f"{' or '.join(MODEL_SPECS[model]['precisions'])} "
+                        "precision")
             return
 
         seed = req.get("seed")
         if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int)):
             self._error(400, "'seed' must be an integer")
             return
+
+        # Qwen-only options. The CLI refuses these flags on H3, so a queued
+        # H3 job carrying them would die deep in the queue; refuse at submit.
+        named_qwen_fields = [k for k in QWEN_EXTRA_FIELDS if k in req]
+        if model != "qwen":
+            if named_qwen_fields:
+                self._error(
+                    400, f"model '{model}' does not accept "
+                    f"{', '.join(sorted(named_qwen_fields))} (qwen-only)")
+                return
+        qwen_opts: dict = {}
+        if model == "qwen":
+            neg = req.get("negative_prompt")
+            if neg is not None:
+                if not isinstance(neg, str) or len(neg) > MAX_NEGATIVE_PROMPT_CHARS:
+                    self._error(
+                        400, f"'negative_prompt' must be a string of at most "
+                        f"{MAX_NEGATIVE_PROMPT_CHARS} characters")
+                    return
+                qwen_opts["negative_prompt"] = neg
+            steps = req.get("steps")
+            if steps is not None:
+                if (isinstance(steps, bool) or not isinstance(steps, int)
+                        or not 1 <= steps <= QWEN_MAX_STEPS):
+                    self._error(400, f"'steps' must be an integer between 1 "
+                                f"and {QWEN_MAX_STEPS}")
+                    return
+                qwen_opts["steps"] = steps
+            memory_mode = req.get("memory_mode")
+            if memory_mode is not None:
+                if memory_mode not in QWEN_MEMORY_MODES:
+                    self._error(400, "'memory_mode' must be one of: "
+                                + ", ".join(QWEN_MEMORY_MODES))
+                    return
+                qwen_opts["memory_mode"] = memory_mode
+            lora = req.get("lora")
+            if lora is not None:
+                if not isinstance(lora, str) or not LORA_ID_RE.fullmatch(lora) \
+                        or ".." in lora:
+                    self._error(400, "'lora' must be a LoRA name or path of "
+                                "letters, digits, and .-_/ characters")
+                    return
+                qwen_opts["lora"] = lora
+            lora_scale = req.get("lora_scale")
+            if lora_scale is not None:
+                try:
+                    lora_scale = float(lora_scale)
+                except (TypeError, ValueError):
+                    lora_scale = -1.0
+                if not 0.0 <= lora_scale <= 2.0:
+                    self._error(400, "'lora_scale' must be a number "
+                                "between 0 and 2")
+                    return
+                qwen_opts["lora_scale"] = lora_scale
+            reference_mode = req.get("reference_mode")
+            if reference_mode is not None:
+                if reference_mode not in QWEN_REFERENCE_MODES:
+                    self._error(400, "'reference_mode' must be "
+                                "'edit' or 'variation'")
+                    return
+                qwen_opts["reference_mode"] = reference_mode
+            strength = req.get("strength")
+            if strength is not None:
+                try:
+                    strength = float(strength)
+                except (TypeError, ValueError):
+                    strength = -1.0
+                if not 0.0 <= strength <= 1.0:
+                    self._error(400, "'strength' must be a number "
+                                "between 0 and 1")
+                    return
+                qwen_opts["strength"] = strength
+            transparent = req.get("transparent")
+            if transparent is not None:
+                if not isinstance(transparent, bool):
+                    self._error(400, "'transparent' must be true or false")
+                    return
+                if transparent:
+                    qwen_opts["transparent"] = True
 
         refs = req.get("references", [])
         if not isinstance(refs, list):
@@ -851,11 +1008,12 @@ class Handler(BaseHTTPRequestHandler):
                     "created": time.time(),
                     "key": self.client_key,
                     "prompt": prompt,
-                    "model": "h3",
+                    "model": model,
                     "width": width,
                     "height": height,
                     "seed": job_seed,
                     "precision": precision,
+                    **qwen_opts,
                     "reference_files": ref_files,
                 }
                 if notes:
@@ -868,9 +1026,11 @@ class Handler(BaseHTTPRequestHandler):
                 "job_id": job_id,
                 "status": "queued",
                 "position": position,
+                "model": model,
                 "width": data["width"],
                 "height": data["height"],
                 "seed": job_seed,
+                **qwen_opts,
             }
             if notes:
                 out["notes"] = data["notes"]
