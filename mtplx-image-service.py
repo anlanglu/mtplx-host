@@ -355,6 +355,13 @@ class JobStore:
                 self.queue.append(job_id)
             self.lock.notify_all()
 
+    def key_depth(self, key: str) -> int:
+        """Jobs this key has waiting or running (caller holds lock)."""
+        n = sum(1 for j in self.queue if self._key_of(j) == key)
+        if self.running_id and str((self.load(self.running_id) or {}).get("key") or "") == key:
+            n += 1
+        return n
+
     def depth(self) -> int:
         with self.lock:
             return len(self.queue) + (1 if self.running_id else 0)
@@ -1022,11 +1029,14 @@ class Handler(BaseHTTPRequestHandler):
                 ref_files.append(name)
 
             with self.store.lock:
-                if self.store.depth() >= self.store.max_queue:
+                # max_queue is a per-key limit: the whole queue is unbounded,
+                # and jobs take turns between keys, so one key's backlog
+                # doesn't lock out the others.
+                if self.store.key_depth(self.client_key) >= self.store.max_queue:
                     self._error(
                         429,
-                        f"image queue is full ({self.store.max_queue} jobs); "
-                        "try again in a minute",
+                        f"you already have {self.store.max_queue} image jobs "
+                        "queued or running; try again in a minute",
                         "queue_full",
                     )
                     return
@@ -1176,7 +1186,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--models", default=str(DEFAULT_MODELS))
     s.add_argument("--out", default=str(DEFAULT_OUT))
     s.add_argument("--max-queue", type=int, default=8,
-                   help="max queued+running jobs before 429")
+                   help="max queued+running jobs per key before 429 (total queue is unbounded)")
     s.add_argument("--job-retention-hours", type=float, default=24,
                    help="how long finished jobs and their PNGs are kept")
     s.add_argument("--adopt-fresh-hours", type=float, default=2,
