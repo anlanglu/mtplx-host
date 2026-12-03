@@ -172,6 +172,9 @@ class JobStore:
         self.retention_s = retention_h * 3600
         self.adopt_fresh_s = adopt_fresh_h * 3600
         self.lock = threading.Condition()
+        self._served: dict[str, int] = {}   # key -> turn it was last served
+        self._serve_n = 0
+        self._keys: dict[str, str] = {}     # job id -> key name (cache)
         self.queue: list[str] = []
         self.running_id: str | None = None
         self._weights_lock = threading.Lock()
@@ -286,10 +289,42 @@ class JobStore:
 
     # -- queue state -------------------------------------------------------
 
+    def _key_of(self, job_id: str) -> str:
+        k = self._keys.get(job_id)
+        if k is None:
+            k = str((self.load(job_id) or {}).get("key") or "")
+            self._keys[job_id] = k
+        return k
+
+    def order(self) -> list[str]:
+        """Queued job ids in the order they will run (caller holds lock).
+
+        The key served longest ago goes next; queue order breaks ties, so a
+        single key stays first-in-first-out.
+        """
+        pending = list(self.queue)
+        served = dict(self._served)
+        n = self._serve_n
+        out: list[str] = []
+        while pending:
+            best = min(pending, key=lambda j: served.get(self._key_of(j), 0))
+            pending.remove(best)
+            n += 1
+            served[self._key_of(best)] = n
+            out.append(best)
+        return out
+
+    def key_depth(self, key: str) -> int:
+        """Jobs this key has waiting or running (caller holds lock)."""
+        n = sum(1 for j in self.queue if self._key_of(j) == key)
+        if self.running_id and str((self.load(self.running_id) or {}).get("key") or "") == key:
+            n += 1
+        return n
+
     def position(self, job_id: str) -> int | None:
         with self.lock:
             if job_id in self.queue:
-                return self.queue.index(job_id)
+                return self.order().index(job_id)
             if self.running_id == job_id:
                 return 0
             return None
@@ -308,7 +343,12 @@ class JobStore:
         with self.lock:
             while True:
                 if self.queue and self.running_id is None:
-                    self.running_id = self.queue.pop(0)
+                    nxt = self.order()[0]
+                    self.queue.remove(nxt)
+                    self._serve_n += 1
+                    self._served[self._key_of(nxt)] = self._serve_n
+                    self._keys.pop(nxt, None)
+                    self.running_id = nxt
                     return self.running_id
                 self.lock.wait(2.0)
 
@@ -586,7 +626,7 @@ class Handler(BaseHTTPRequestHandler):
             with self.store.lock:
                 now = time.time()
                 ids = ([self.store.running_id] if self.store.running_id else []) \
-                    + list(self.store.queue)
+                    + self.store.order()
                 jobs = []
                 for jid in ids:
                     d = self.store.load(jid) or {}
@@ -678,9 +718,9 @@ class Handler(BaseHTTPRequestHandler):
         job_id = JOB_ID_PREFIX + secrets.token_urlsafe(9)
         try:
             with self.store.lock:
-                if self.store.depth() >= self.store.max_queue:
-                    self._error(429, f"3D queue is full ({self.store.max_queue} "
-                                "jobs); try again later", "queue_full")
+                if self.store.key_depth(self.client_key) >= self.store.max_queue:
+                    self._error(429, f"you already have {self.store.max_queue} "
+                                "3D jobs queued or running; try again later", "queue_full")
                     return
                 position = self.store.depth()
                 d = self.store.job_dir(job_id)
