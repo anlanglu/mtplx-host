@@ -63,9 +63,11 @@ GENERATION_TIMEOUT_S = 3600
 PIPELINES = ("512", "1024", "1024_cascade")
 TEXTURE_SIZES = (512, 1024, 2048)
 
-# Peak footprint measured upstream (M5/32 GB): 18.5 / 20.9 / 23.5 GB; the
-# lease adds headroom for the Python/Metal runtime and the GLB export.
-LEASE_GB = {"512": 24.0, "1024": 27.0, "1024_cascade": 30.0}
+# Peak memory use measured on the host (M5 Max/128 GB, 2026-12-02, whole
+# system's rise during a job, benchmark/media.py): 21.7 / 31.6 / 34.9 GB.
+# Upstream's per-process figures (18.5 / 20.9 / 23.5 GB) missed the export and
+# texture stages. The lease adds ~2 GB headroom on top of the measured peak.
+LEASE_GB = {"512": 24.0, "1024": 34.0, "1024_cascade": 37.0}
 
 # Hugging Face weights trellis-silicon loads, fetched BEFORE a job takes the
 # MLX lock and memory lease, so a multi-hour first download never holds 24+ GB
