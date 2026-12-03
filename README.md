@@ -76,11 +76,15 @@ weights are gated behind the MiniMax Community License (unusable in
 US/EU/UK/South Korea, and cannot be used to improve other AI models); the
 Qwen weights carry a non-commercial RESEARCH LICENSE — both are fine for
 this personal/friends setup, but keep the caveats in mind when sharing this
-setup. The venv lives in `~/.mtplx/h3-image-mlx/.venv` and the weights
-(~46 GB H3 + the Qwen packs, one shared dir) in
-`~/.mtplx/h3-image-mlx/models` — neither is committed. Fetch new packs with
-`h3-image-mlx fetch --model <cli> --precision int8 --models <dir>` and
-confirm with `h3-image-mlx verify`.
+setup. The venv lives in `~/.mtplx/h3-image-mlx/.venv` (Qwen also needs the
+native extra: `pip install "h3-image-mlx[qwen]"` — it ships the
+`h3-image-mlx-qwen-runtime` worker and requires macOS 26.2+). Weights are
+**two separate dirs**: ~46 GB of H3 in `~/.mtplx/h3-image-mlx/models` and
+the ~17 GB Qwen pack in `~/.mtplx/h3-image-mlx/qwen-models` (a shared dir
+collides: both models pin `vae/config.json` with different hashes).
+Nothing is committed. Fetch with
+`h3-image-mlx fetch --model <cli> --precision int8 --models <dir>` (always
+the model's own dir) and confirm with `h3-image-mlx verify`.
 
 ### Video generation (host-side job service)
 
@@ -135,7 +139,7 @@ The first run downloads ~15 GB of weights.
 Those three services are not router models, but their working sets are huge
 (image ~46 GB, video ~85 GB, 3D ~20-25 GB). Before each job a service takes the
 host-wide MLX file lock and then asks the router for a **memory lease**
-(`mtplx_lease.py`; image 52 GB for H3 / 26 GB for Qwen, video 92 GB, 3D
+(`mtplx_lease.py`; image 52 GB for H3 / 11 GB for Qwen, video 92 GB, 3D
 24-30 GB). Image leases are per-model and sized from
 `benchmark/run.sh media` measurements via `fit.py` (rise + ~2 GB); never
 lower one on a single measurement:

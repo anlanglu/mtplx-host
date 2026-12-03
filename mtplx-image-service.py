@@ -101,7 +101,9 @@ LOCK_WAIT_TIMEOUT_S = 10 * 3600
 # measured, not guessed: benchmark/media.py records the system/GPU memory
 # rise per model and case under benchmark/results/, and fit.py recommends
 # rise + ~2 GB. Never lower a lease on a single measurement.
-LEASE_GB = {"h3": 52.0, "qwen": 26.0}  # qwen interim until first benchmark
+LEASE_GB = {"h3": 52.0, "qwen": 11.0}  # qwen measured 2026-12-03: worst
+# clean rise 8.3 GB (resident mode) + fit.py headroom; rerun media bench in
+# a fully idle window before lowering further.
 
 # Models served through the h3-image-mlx CLI. "cli" is the --model value;
 # "extra_fields" are accepted for that model only — the CLI rejects Qwen
@@ -110,7 +112,9 @@ MODEL_SPECS = {
     "h3": {"cli": "h3", "precisions": ("int8",)},
     "qwen": {
         "cli": "qwen-image-2.1-turbo",
-        # bf16 packs exist but were not fetched; add "bf16" when they are.
+        # The int8/Q8 pack (~17 GB) is what is installed; bf16 packs exist
+        # but were not fetched — add "bf16" here when they are, and fetch
+        # them into the dedicated qwen models dir.
         "precisions": ("int8",),
         "extra_fields": ("negative_prompt", "steps", "memory_mode",
                          "lora", "lora_scale", "reference_mode", "strength",
