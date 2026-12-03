@@ -1818,8 +1818,14 @@ class Handler(BaseHTTPRequestHandler):
         session_id = session_key(headers, parsed)
         streaming = bool(parsed.get("stream"))
         # Optional purpose tag (e.g. "enhance_prompt" from the image plugin).
-        # Sanitized hard: one short token, no free text in the usage log.
-        purpose = re.sub(r"[^a-z0-9_-]", "", (headers.get("x-mtplx-purpose") or "").lower())[:32]
+        # Header lookup is case-insensitive (clients are free to capitalize);
+        # sanitized hard: one short token, no free text in the usage log.
+        purpose_hdr = ""
+        for hname, hval in headers.items():
+            if hname.lower() == "x-mtplx-purpose":
+                purpose_hdr = hval
+                break
+        purpose = re.sub(r"[^a-z0-9_-]", "", purpose_hdr.lower())[:32]
         deadline = time.time() + self.router.max_wait_s
 
         # Streaming clients get headers and keepalives immediately, so a long
