@@ -61,6 +61,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from mtplx_access import may_use
+import mtplx_vault as vault
 from mtplx_lease import MemoryLease
 
 log = logging.getLogger("mtplx-video")
@@ -227,6 +228,7 @@ class JobStore:
     def store(self, data: dict) -> None:
         d = self.job_dir(data["job_id"])
         d.mkdir(parents=True, exist_ok=True)
+        data = vault.on_store(d, data)
         tmp = d / "job.json.tmp"
         tmp.write_text(json.dumps(data, ensure_ascii=False) + "\n")
         tmp.replace(d / "job.json")
@@ -241,7 +243,7 @@ class JobStore:
             data = self.load(d.name)
             if data is None:
                 continue
-            if now - float(data.get("created", 0)) > self.retention_s:
+            if self._expired(data, now):
                 shutil.rmtree(d, ignore_errors=True)
                 continue
             status = data["status"]
@@ -258,6 +260,14 @@ class JobStore:
                         self.queue.append(d.name)
                 log.info("re-queued job %s from disk", d.name)
 
+    def _expired(self, data: dict, now: float) -> bool:
+        """Finished jobs: 48 h after finishing or 1 h after download (see
+        mtplx_vault). Jobs without a finish stamp (older, or still queued or
+        running): the old created-time retention."""
+        if data.get("finished") is not None:
+            return vault.expired(data, now)
+        return now - float(data.get("created", 0)) > self.retention_s
+
     def prune(self) -> None:
         """Drop job dirs older than the retention window."""
         now = time.time()
@@ -267,9 +277,12 @@ class JobStore:
             except (OSError, json.JSONDecodeError):
                 shutil.rmtree(d, ignore_errors=True)
                 continue
-            if now - float(data.get("created", 0)) > self.retention_s:
+            if self._expired(data, now):
                 shutil.rmtree(d, ignore_errors=True)
                 log.info("pruned job dir %s", d.name)
+            elif data.get("pub") and data.get("status") in vault.TERMINAL \
+                    and vault.has_plaintext(d):
+                vault.seal_dir(d, data["pub"])
 
     # -- queue state -------------------------------------------------------
 
@@ -543,6 +556,10 @@ class Handler(BaseHTTPRequestHandler):
             return raw[7:].strip()
         return (self.headers.get("x-api-key") or "").strip()
 
+    def _pub(self) -> str | None:
+        """Public half of the caller's vault key (stored with the job)."""
+        return vault.pub_for(self._bearer()) if self.require_auth else None
+
     def _authorize(self) -> bool:
         """Identify the caller. Sets self.client_key; 401s and returns False."""
         if not self.require_auth:
@@ -602,6 +619,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, {
                     "status": "ok",
                     "ready": self.store.preflight() is None,
+                    **vault.status(),
                     "queue": len(self.store.queue),
                     "running": self.store.running_id,
                 })
@@ -623,17 +641,25 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
             if len(parts) == 5 and parts[4] == "video":
-                vid = self.store.job_dir(job_id) / "output.mp4"
-                if data.get("status") != "done" or not vid.exists():
+                raw, why = (vault.read_artifact(
+                    self.store.job_dir(job_id), "output.mp4", self._bearer())
+                    if data.get("status") == "done" else (None, "missing"))
+                if why == "denied":
+                    self._error(403, "this result is sealed to the key that "
+                                "created it; only that key can open it",
+                                "forbidden")
+                    return
+                if raw is None:
                     self._error(409, f"job is {data.get('status')}, no video yet")
                     return
-                raw = vid.read_bytes()
                 self.send_response(200)
                 self.send_header("Content-Type", "video/mp4")
                 self.send_header("Content-Length", str(len(raw)))
                 self.send_header("Connection", "close")
                 self.end_headers()
                 self.wfile.write(raw)
+                if self.client_key == owner:
+                    vault.mark_downloaded(self.store, job_id)
                 self.close_connection = True
                 return
 
@@ -808,7 +834,7 @@ class Handler(BaseHTTPRequestHandler):
                     "job_id": job_id,
                     "status": "queued",
                     "created": time.time(),
-                    "key": self.client_key,
+                    "key": self.client_key, "pub": self._pub(),
                     "prompt": prompt,
                     "duration": duration,
                     "steps": steps,
@@ -931,7 +957,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--out", default=str(DEFAULT_OUT))
     s.add_argument("--max-queue", type=int, default=2,
                    help="max queued+running jobs per key before 429 (clips are long)")
-    s.add_argument("--job-retention-hours", type=float, default=24,
+    s.add_argument("--job-retention-hours", type=float, default=48,
                    help="how long finished jobs and their MP4s are kept")
     s.add_argument("--adopt-fresh-hours", type=float, default=4,
                    help="re-queue queued jobs younger than this after a restart")
@@ -946,6 +972,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)   # job folders and files: owner only
     args = build_parser().parse_args(argv)
     return args.fn(args)
 

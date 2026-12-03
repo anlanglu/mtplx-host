@@ -61,6 +61,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from mtplx_access import may_use
+import mtplx_vault as vault
 from mtplx_lease import MemoryLease
 
 log = logging.getLogger("mtplx-image")
@@ -89,9 +90,9 @@ SEED_LIMIT = 2 ** 32          # the CLI's seed range; requests wrap into it
 MAX_NOTES = 6                 # clamping advisories echoed back per job
 MAX_NOTE_CHARS = 200
 # A cancelled job id stays visible (410 + reason) for a day, then its dir is
-# pruned like a transient failure. done/failed dirs are kept indefinitely —
-# 164 MB after the first weeks on a 7 TB disk is cheap history, and job ids
-# should stay downloadable for any duration.
+# pruned like a transient failure. Finished dirs are deleted 48 h after they
+# finished, or 1 h after the owner downloaded them (mtplx_vault.expired); their
+# contents are sealed to the owner's key from the moment they finish.
 CANCEL_RETENTION_S = 24 * 3600
 
 # Single host-wide lock so an H3-Image job and an H3-Video job never run at
@@ -294,6 +295,7 @@ class JobStore:
     def store(self, data: dict) -> None:
         d = self.job_dir(data["job_id"])
         d.mkdir(parents=True, exist_ok=True)
+        data = vault.on_store(d, data)
         tmp = d / "job.json.tmp"
         tmp.write_text(json.dumps(data, ensure_ascii=False) + "\n")
         tmp.replace(d / "job.json")
@@ -334,9 +336,10 @@ class JobStore:
         ``cancelled`` dirs expire after CANCEL_RETENTION_S (from creation or
         cancellation, whichever is later). ``queued``/``running`` dirs that no
         live queue owns and that outlived the retention window are dropped —
-        adopt() normally resolves those at startup. ``done`` and ``failed``
-        dirs are never deleted, so a finished job id stays downloadable for
-        any duration. Dirs with unreadable job.json are removed.
+        adopt() normally resolves those at startup. Finished dirs go 48 h
+        after they finished or 1 h after the owner downloaded them (see
+        mtplx_vault); dirs from before that scheme have no ``finished``
+        stamp and are left alone. Dirs with unreadable job.json are removed.
         """
         now = time.time()
         with self.lock:
@@ -351,6 +354,14 @@ class JobStore:
                 shutil.rmtree(d, ignore_errors=True)
                 log.info("pruned job dir %s", d.name)
                 continue
+            if vault.expired(data, now):
+                shutil.rmtree(d, ignore_errors=True)
+                log.info("pruned job dir %s (finished, expired)", d.name)
+                continue
+            if data.get("pub") and data.get("status") in vault.TERMINAL \
+                    and vault.has_plaintext(d):
+                # e.g. a cancelled job whose process wrote a file afterwards
+                vault.seal_dir(d, data["pub"])
             status = data.get("status")
             if status == "cancelled":
                 since = max(float(data.get("created", 0)),
@@ -868,6 +879,10 @@ class Handler(BaseHTTPRequestHandler):
             return raw[7:].strip()
         return (self.headers.get("x-api-key") or "").strip()
 
+    def _pub(self) -> str | None:
+        """Public half of the caller's vault key (stored with the job)."""
+        return vault.pub_for(self._bearer()) if self.require_auth else None
+
     def _authorize(self) -> bool:
         """Identify the caller. Sets self.client_key; 401s and returns False."""
         if not self.require_auth:
@@ -928,6 +943,7 @@ class Handler(BaseHTTPRequestHandler):
                     "status": "ok",
                     "queue": len(self.store.queue),
                     "running": self.store.running_id,
+                    **vault.status(),
                 })
             return
         if path == "/v1/capabilities":
@@ -988,17 +1004,25 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
             if len(parts) == 5 and parts[4] == "image":
-                img = self.store.job_dir(job_id) / "output.png"
-                if data.get("status") != "done" or not img.exists():
+                raw, why = (vault.read_artifact(
+                    self.store.job_dir(job_id), "output.png", self._bearer())
+                    if data.get("status") == "done" else (None, "missing"))
+                if why == "denied":
+                    self._error(403, "this result is sealed to the key that "
+                                "created it; only that key can open it",
+                                "forbidden")
+                    return
+                if raw is None:
                     self._error(409, f"job is {data.get('status')}, no image yet")
                     return
-                raw = img.read_bytes()
                 self.send_response(200)
                 self.send_header("Content-Type", "image/png")
                 self.send_header("Content-Length", str(len(raw)))
                 self.send_header("Connection", "close")
                 self.end_headers()
                 self.wfile.write(raw)
+                if self.client_key == owner:
+                    vault.mark_downloaded(self.store, job_id)
                 self.close_connection = True
                 return
 
@@ -1099,7 +1123,7 @@ class Handler(BaseHTTPRequestHandler):
                 "job_id": job_id,
                 "status": "queued",
                 "created": time.time(),
-                "key": self.client_key,
+                "key": self.client_key, "pub": self._pub(),
                 "operation": "upscale",
                 "model": "upscale",
                 "scale": scale,
@@ -1387,7 +1411,7 @@ class Handler(BaseHTTPRequestHandler):
                     "job_id": job_id,
                     "status": "queued",
                     "created": time.time(),
-                    "key": self.client_key,
+                    "key": self.client_key, "pub": self._pub(),
                     "prompt": prompt,
                     "model": model,
                     "width": width,
@@ -1538,6 +1562,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)   # job folders and files: owner only
     args = build_parser().parse_args(argv)
     return args.fn(args)
 

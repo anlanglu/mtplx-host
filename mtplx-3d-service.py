@@ -45,6 +45,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from mtplx_access import may_use
+import mtplx_vault as vault
 from mtplx_lease import MemoryLease
 
 log = logging.getLogger("mtplx-3d")
@@ -246,6 +247,7 @@ class JobStore:
     def store(self, data: dict) -> None:
         d = self.job_dir(data["job_id"])
         d.mkdir(parents=True, exist_ok=True)
+        data = vault.on_store(d, data)
         tmp = d / "job.json.tmp"
         tmp.write_text(json.dumps(data, ensure_ascii=False) + "\n")
         tmp.replace(d / "job.json")
@@ -259,7 +261,7 @@ class JobStore:
             data = self.load(d.name)
             if data is None:
                 continue
-            if now - float(data.get("created", 0)) > self.retention_s:
+            if self._expired(data, now):
                 shutil.rmtree(d, ignore_errors=True)
                 continue
             if data["status"] in ("queued", "running"):
@@ -275,6 +277,14 @@ class JobStore:
                         self.queue.append(d.name)
                 log.info("re-queued job %s from disk", d.name)
 
+    def _expired(self, data: dict, now: float) -> bool:
+        """Finished jobs: 48 h after finishing or 1 h after download (see
+        mtplx_vault). Jobs without a finish stamp (older, or still queued or
+        running): the old created-time retention."""
+        if data.get("finished") is not None:
+            return vault.expired(data, now)
+        return now - float(data.get("created", 0)) > self.retention_s
+
     def prune(self) -> None:
         now = time.time()
         for d in self.out.iterdir():
@@ -283,9 +293,12 @@ class JobStore:
             except (OSError, json.JSONDecodeError):
                 shutil.rmtree(d, ignore_errors=True)
                 continue
-            if now - float(data.get("created", 0)) > self.retention_s:
+            if self._expired(data, now):
                 shutil.rmtree(d, ignore_errors=True)
                 log.info("pruned job dir %s", d.name)
+            elif data.get("pub") and data.get("status") in vault.TERMINAL \
+                    and vault.has_plaintext(d):
+                vault.seal_dir(d, data["pub"])
 
     # -- queue state -------------------------------------------------------
 
@@ -513,6 +526,10 @@ class Handler(BaseHTTPRequestHandler):
             return raw[7:].strip()
         return (self.headers.get("x-api-key") or "").strip()
 
+    def _pub(self) -> str | None:
+        """Public half of the caller's vault key (stored with the job)."""
+        return vault.pub_for(self._bearer()) if self.require_auth else None
+
     def _authorize(self) -> bool:
         if not self.require_auth:
             self.client_key = "no-auth"
@@ -564,6 +581,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, {
                     "status": "ok",
                     "ready": problem is None,
+                    **vault.status(),
                     "problem": problem,
                     "weights": ("downloading" if self.store.weights_downloading
                                 else "ready" if self.store._weights_ok
@@ -588,17 +606,25 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
             if len(parts) == 5 and parts[4] == "model":
-                glb = self.store.job_dir(job_id) / "model.glb"
-                if data.get("status") != "done" or not glb.exists():
+                raw, why = (vault.read_artifact(
+                    self.store.job_dir(job_id), "model.glb", self._bearer())
+                    if data.get("status") == "done" else (None, "missing"))
+                if why == "denied":
+                    self._error(403, "this result is sealed to the key that "
+                                "created it; only that key can open it",
+                                "forbidden")
+                    return
+                if raw is None:
                     self._error(409, f"job is {data.get('status')}, no model yet")
                     return
-                raw = glb.read_bytes()
                 self.send_response(200)
                 self.send_header("Content-Type", "model/gltf-binary")
                 self.send_header("Content-Length", str(len(raw)))
                 self.send_header("Connection", "close")
                 self.end_headers()
                 self.wfile.write(raw)
+                if self.client_key == owner:
+                    vault.mark_downloaded(self.store, job_id)
                 self.close_connection = True
                 return
 
@@ -729,7 +755,7 @@ class Handler(BaseHTTPRequestHandler):
                 (d / image_file).write_bytes(raw)
                 data = {
                     "job_id": job_id, "status": "queued",
-                    "created": time.time(), "key": self.client_key,
+                    "created": time.time(), "key": self.client_key, "pub": self._pub(),
                     "image_file": image_file, "seed": seed,
                     "pipeline_type": pipeline, "texture_size": tex,
                     "texture": texture,
@@ -831,7 +857,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="trellis-silicon checkout (with .venv)")
     s.add_argument("--out", default=str(DEFAULT_OUT))
     s.add_argument("--max-queue", type=int, default=8)
-    s.add_argument("--job-retention-hours", type=float, default=24)
+    s.add_argument("--job-retention-hours", type=float, default=48)
     s.add_argument("--adopt-fresh-hours", type=float, default=2)
     s.add_argument("--max-body-mb", type=int, default=40)
     s.add_argument("--no-auth", action="store_true")
@@ -842,6 +868,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)   # job folders and files: owner only
     args = build_parser().parse_args(argv)
     return args.fn(args)
 

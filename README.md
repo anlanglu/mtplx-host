@@ -63,9 +63,10 @@ drafts and edits; low seed-to-seed variety):
 
 Every job records a seed: the caller's (clamped into the CLI's 0..2^32−1
 range) or a random one drawn at submit time, never at run time — so a
-finished job's output is reproducible from its `GET` metadata. `done` and
-`failed` job dirs are kept indefinitely (tiny on a 7 TB disk); only
-`cancelled` dirs expire after ~24 h.
+finished job's output is reproducible from its `GET` metadata. Finished job
+dirs (image, video and 3D alike) are sealed to the owner's key the moment they
+finish and deleted 48 h after finishing, or 1 h after the owner downloads the
+result, whichever comes first — see [SECURITY.md](SECURITY.md).
 
 Jobs are serialised through one FIFO queue (the CLI reloads weights per
 call), so roughly 30 s per 1024² H3 image (Qwen turbo: seconds per image
