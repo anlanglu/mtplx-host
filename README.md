@@ -269,7 +269,8 @@ The first run downloads ~15 GB of weights.
 Those three services are not router models, but their working sets are huge
 (image ~46 GB, video ~85 GB, 3D ~20-25 GB). Before each job a service takes the
 host-wide MLX file lock and then asks the router for a **memory lease**
-(`mtplx_lease.py`; image 52 GB for H3 / 11 GB for Qwen, video 92 GB, 3D
+(`mtplx_lease.py`; image 52 GB for H3 / 11 GB for Qwen / 4–6 GB per
+Real-ESRGAN upscale, video 92 GB, 3D
 24-30 GB). Image leases are per-model and sized from
 `benchmark/run.sh media` measurements via `fit.py` (rise + ~2 GB); never
 lower one on a single measurement:
