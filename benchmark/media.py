@@ -179,7 +179,7 @@ def main():
         else:
             cases = [(f"{dur}s_{steps}steps", {"prompt": "a paper boat drifting on a pond", "duration": dur, "steps": steps})]
             timeout = 4 * 3600
-        for label, body in cases:
+        for label, body, *_ in cases:
             print(f"[{name}] {label} ...", flush=True)
             r = run_job(name, body, timeout)
             blob = r.pop("_output", None)
