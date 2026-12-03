@@ -187,7 +187,11 @@ def main():
                 first_image = blob
             r["case"] = label
             lease = configured_lease(name)
-            r["configured_lease_gb"] = lease.get(label) if isinstance(lease, dict) else lease
+            if isinstance(lease, dict):
+                key = label.split("-")[0] if name == "image" else label
+                r["configured_lease_gb"] = lease.get(key)
+            else:
+                r["configured_lease_gb"] = lease
             runs.append(r)
             print(f"[{name}] {r}", flush=True)
         json.dump({"service": name, "hardware": bench.HW, "finished": time.strftime("%F %T"), "runs": runs},
