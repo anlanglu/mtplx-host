@@ -70,6 +70,9 @@ KEY_PREFIX = "mtr_"
 
 DEFAULT_VENV = HOME / ".mtplx" / "h3-image-mlx" / ".venv"
 DEFAULT_MODELS = HOME / ".mtplx" / "h3-image-mlx" / "models"
+# Qwen keeps its own models dir: its pinned vae/config.json collides with
+# H3's in a shared dir (upstream expects a dedicated --models directory).
+DEFAULT_QWEN_MODELS = HOME / ".mtplx" / "h3-image-mlx" / "qwen-models"
 DEFAULT_OUT = HOME / ".mtplx" / "h3-image-mlx" / "service-out"
 KEYS_FILE = HOME / ".mtplx" / "router-keys.json"
 ADMIN_KEY_FILE = HOME / ".mtplx" / "router.key"
@@ -211,6 +214,7 @@ class JobStore:
         out: Path,
         venv: Path,
         models: Path,
+        qwen_models: Path,
         max_queue: int,
         retention_h: float,
         adopt_fresh_h: float,
@@ -218,6 +222,7 @@ class JobStore:
         self.out = out
         self.venv = venv
         self.models = models
+        self.qwen_models = qwen_models
         self.max_queue = max_queue
         self.retention_s = retention_h * 3600
         self.adopt_fresh_s = adopt_fresh_h * 3600
@@ -477,10 +482,16 @@ class JobStore:
 
         model = data.get("model", "h3")
         spec = MODEL_SPECS.get(model) or MODEL_SPECS["h3"]
+        models_dir = self.qwen_models if model == "qwen" else self.models
+        if not models_dir.is_dir():
+            fail(f"{model} weights not found at {models_dir}; fetch them "
+                 f"with: h3-image-mlx fetch --model {spec['cli']} "
+                 f"--precision int8 --models {models_dir}")
+            return
         args = [
             str(self.venv / "bin" / "h3-image-mlx"), "generate",
             "--model", spec["cli"],
-            "--models", str(self.models),
+            "--models", str(models_dir),
             "--precision", data.get("precision", "int8"),
             "--prompt", str(data["prompt"]),
             "--output", str(out_path),
@@ -739,7 +750,8 @@ class Handler(BaseHTTPRequestHandler):
                 # Per-model details so agents can pick (top-level
                 # "precisions" stays H3's, which is what old clients use).
                 "model_options": {
-                    "h3": {"precisions": list(MODEL_SPECS["h3"]["precisions"])},
+                    "h3": {"precisions": list(MODEL_SPECS["h3"]["precisions"]),
+                           "weights": self.store.models.is_dir()},
                     "qwen": {
                         "precisions": list(MODEL_SPECS["qwen"]["precisions"]),
                         "fields": list(QWEN_EXTRA_FIELDS),
@@ -747,6 +759,7 @@ class Handler(BaseHTTPRequestHandler):
                         "max_steps": QWEN_MAX_STEPS,
                         "reference_modes": list(QWEN_REFERENCE_MODES),
                         "max_negative_prompt_chars": MAX_NEGATIVE_PROMPT_CHARS,
+                        "weights": self.store.qwen_models.is_dir(),
                     },
                 },
             })
@@ -1137,6 +1150,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         out=Path(args.out),
         venv=Path(args.venv),
         models=Path(args.models),
+        qwen_models=Path(args.qwen_models),
         max_queue=args.max_queue,
         retention_h=args.job_retention_hours,
         adopt_fresh_h=args.adopt_fresh_hours,
@@ -1145,6 +1159,9 @@ def cmd_serve(args: argparse.Namespace) -> int:
     if problem:
         log.error("preflight: %s", problem)
         return 2
+    if not store.qwen_models.is_dir():
+        log.warning("preflight: qwen weights not found at %s; qwen jobs "
+                    "will fail until fetched there", store.qwen_models)
     Handler.store = store
 
     store.adopt()
@@ -1184,6 +1201,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--port", type=int, default=8006)
     s.add_argument("--venv", default=str(DEFAULT_VENV))
     s.add_argument("--models", default=str(DEFAULT_MODELS))
+    s.add_argument("--qwen-models", default=str(DEFAULT_QWEN_MODELS),
+                   help="Qwen models dir (kept separate from H3; shared "
+                        "dirs collide on vae/config.json)")
     s.add_argument("--out", default=str(DEFAULT_OUT))
     s.add_argument("--max-queue", type=int, default=8,
                    help="max queued+running jobs per key before 429 (total queue is unbounded)")
