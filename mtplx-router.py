@@ -2630,9 +2630,12 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
         "sean": {"hash": "", "classes": ["unrestricted", "testing", "restricted"]},
         "alice": {"hash": ""},  # default grant: unrestricted + testing
     })
-    assert ks2.allowed_models("brady") == {"27b", "35b", "inkling"}
+    # Written against the mock's classes dynamically so a new model conf
+    # does not silently break the suite (only 9b/flashnext/sushi are
+    # non-unrestricted in the mock mapping above).
+    assert ks2.allowed_models("brady") == set(BY_KEY) - {"9b", "flashnext", "sushi"}
     assert ks2.allowed_models("sean") == set(BY_KEY)
-    assert ks2.allowed_models("alice") == {"9b", "27b", "35b", "inkling"}
+    assert ks2.allowed_models("alice") == set(BY_KEY) - {"flashnext", "sushi"}
     assert ks2.allowed_models("admin") is None
     assert ks2.allowed_models("no-auth") is None
 
