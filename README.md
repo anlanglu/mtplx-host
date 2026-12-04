@@ -75,6 +75,17 @@ drafts and edits; low seed-to-seed variety):
   unchanged.
 - `GET /v1/jobs/<id>/image` — finished PNG, served only to the key that
   submitted the job (or the admin key)
+- `POST /v1/review` — vision review proxy (Gate 1 of the stepped video
+  workflow): `{"image_base64", optional "reference_base64", optional
+  "question", optional "model"}` → the host's vision tower reviews the
+  image (or scores it against the reference) and the reply comes back as
+  `{model, review, truncated}`. Not a queue job: no MLX lock or lease;
+  the router queues the chat turn itself, and a cold vision bank can take
+  minutes (600 s timeout). Access is gated by the media class like image
+  jobs, but the router turn itself runs on the host admin key — the
+  vision banks are restricted-class models, so a caller's *chat* classes
+  don't matter here. Images ≤ 16 MB decoded, each. Models:
+  `mtplx-flash-next-uncensored` (default), `mtplx-qwen4-35b-a3b-uncensored`.
 - `GET /v1/capabilities` — open: models and their parameter ranges
   (`model_options`), dimension bounds/steps, prompt and reference limits,
   `cancel: true` (what old services report as `false` or 404)
@@ -303,6 +314,21 @@ run, which is why the service preflights them at submit time and `/health`
 reports `keyframe_ready`. The two bugs those patches fix (channels-first
 vision conv weights; a vision/text merge that cannot broadcast) are detailed
 in the patch header.
+
+**Stepped video workflow — approve cheap, render expensive.** The intended
+flow puts a gate between every expensive step: (1) make keyframes with the
+image service; (2) review them with `POST /image/v1/review` (the host's
+vision tower checks artifacts and, given `reference_base64`, likeness 0–10
+— seconds to minutes, no MLX lock); (3) get the user's OK on the still
+keyframe; (4) submit a job with `"preview": true` — a draft canvas render
+(`DRAFT_SIZES` in the service, ≈⅓ the tokens per step) that lands in
+~15–30 min and shows motion, gait, composition and identity-in-motion at
+draft-grade sharpness (H3 is trained for a 768-px short edge — a preview
+is for approving the *clip*, not judging final quality); (5) only after
+that, the full render, same keyframe and prompt. Preview jobs queue like
+any job (a draft holds the queue slot for its length) and their status
+carries `"preview": true`; the client plugin surfaces both as
+`review_image` and `generate_video(preview: true)`.
 
 ### Image-to-3D generation (host-side job service)
 

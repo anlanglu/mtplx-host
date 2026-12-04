@@ -25,6 +25,11 @@ Jobs that are still running keep a "running" status with a queue position;
 if the service restarts mid-job the job is re-queued (only while it is
 younger than --adopt-fresh-hours), otherwise it fails as "expired".
 
+A job may set "preview": true to render a DRAFT at roughly half the canvas
+(DRAFT_SIZES below): ~15-30 min instead of hours, draft-grade by design —
+it is for approving motion, composition and identity-in-motion before
+committing a full render, not for final quality.
+
 API keys are the same as the router's: Authorization: Bearer <key>, checked
 against the sha256 hashes in ~/.mtplx/router-keys.json plus the admin key in
 ~/.mtplx/router.key. A job's MP4 is only served to the key that submitted
@@ -103,6 +108,21 @@ CANVAS_OPTIONS = {
     "3x4": (3, 4),
 }
 MAX_KEYFRAME_BYTES = 16 * 1024 * 1024     # per keyframe image, decoded
+
+# "preview" (draft) renders: the same pipeline at roughly half the trained
+# canvas's short edge, which cuts token cost per step to a quarter to a
+# third — a ~15-30 min preview instead of a hours-long commitment. Quality
+# is deliberately draft-grade (H3 is trained for a 768-px short edge; see
+# the port's README); a preview is for checking motion, gait, composition
+# and identity drift before paying for the full render, not final
+# sharpness. Keyed like CANVAS_OPTIONS; (width, height), multiples of 32.
+DRAFT_SIZES = {
+    "16x9": (672, 384),
+    "9x16": (384, 672),
+    "1x1": (416, 416),
+    "4x3": (512, 384),
+    "3x4": (384, 512),
+}
 
 
 # ---------------------------------------------------------------------------
@@ -476,6 +496,10 @@ class JobStore:
             "-s", str(data.get("steps", 8)),
             "--aspect", str(aspect[0]), str(aspect[1]),
         ]
+        if data.get("preview"):
+            draft = DRAFT_SIZES.get(data.get("canvas", "16x9"))
+            if draft:
+                args += ["--width", str(draft[0]), "--height", str(draft[1])]
         if isinstance(data.get("seed"), int):
             args += ["--seed", str(data["seed"])]
         if data.get("keyframe"):
@@ -857,6 +881,11 @@ class Handler(BaseHTTPRequestHandler):
             self._error(400, "'canvas' must be one of " + ", ".join(CANVAS_OPTIONS))
             return
 
+        preview = req.get("preview")
+        if preview is not None and not isinstance(preview, bool):
+            self._error(400, "'preview' must be a boolean or null")
+            return
+
         keyframe = req.get("keyframe")
         if keyframe is not None and not isinstance(keyframe, dict):
             self._error(400, "'keyframe' must be an object or null")
@@ -934,6 +963,8 @@ class Handler(BaseHTTPRequestHandler):
                 }
                 if isinstance(seed, int):
                     data["seed"] = seed
+                if preview:
+                    data["preview"] = True
                 self.store.store(data)
                 self.store.enqueue(job_id)
             log.info("job %s queued at position %d (key=%s)",
@@ -945,6 +976,7 @@ class Handler(BaseHTTPRequestHandler):
                 "duration": duration,
                 "steps": steps,
                 "canvas": canvas,
+                "preview": bool(preview),
             })
         except Exception:
             log.exception("failed to create job")

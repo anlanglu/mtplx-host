@@ -15,6 +15,9 @@ is ready.
     GET  /v1/jobs/<id>            -> status (and position while queued)
     GET  /v1/jobs/<id>/image      -> image/png when done
     POST /v1/jobs/<id>/cancel     -> stop a queued or running job
+    POST /v1/review               -> {model, review, truncated}; a vision
+                                    model reviews an image (or scores it
+                                    against a reference) — see README
     GET  /v1/capabilities         -> model + limits this service serves
     GET  /health                  -> {status: "ok", queue: N, running: id|null}
 
@@ -56,7 +59,9 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -94,6 +99,39 @@ MAX_NOTE_CHARS = 200
 # finished, or 1 h after the owner downloaded them (mtplx_vault.expired); their
 # contents are sealed to the owner's key from the moment they finish.
 CANCEL_RETENTION_S = 24 * 3600
+
+# Vision review proxy (POST /v1/review — Gate 1 of the stepped video
+# workflow). The caller's own chat model may be text-only, so reviews run on
+# one of the host's vision towers, reached on the router with the host admin
+# key: the caller's *chat* classes are not consulted (the review is gated
+# here, by the media class that gates image jobs). Cold vision banks can
+# take minutes to load; that is the timeout, not a hang.
+ROUTER_URL = "http://127.0.0.1:8100"
+REVIEW_MODEL_DEFAULT = "mtplx-flash-next-uncensored"   # sushi bank, vision tower
+REVIEW_MODEL_ALLOW = (
+    "mtplx-flash-next-uncensored",       # sushi bank (vision tower)
+    "mtplx-qwen4-35b-a3b-uncensored",    # qwen4u bank (vision tower)
+)
+REVIEW_MAX_IMAGE_BYTES = 16 * 1024 * 1024   # per decoded image, like references
+REVIEW_MAX_QUESTION_CHARS = 4000
+REVIEW_MAX_TOKENS = 2000                # vision banks reason before answering
+REVIEW_TIMEOUT_S = 600                  # includes a cold vision-bank load
+
+REVIEW_RUBRIC_DEFAULT = (
+    "Review this AI-generated image for use as a keyframe or preview. "
+    "Report concisely: (a) visible artifacts (distorted face, hands or "
+    "limbs, warped body, garbled text, broken composition); (b) whether it "
+    "is usable as a keyframe. End your reply with exactly this line: "
+    "VERDICT: ok|problem <one-line detail>"
+)
+REVIEW_RUBRIC_WITH_REFERENCE = (
+    "Image 1 is a reference; image 2 is an AI-generated result to review. "
+    "Report concisely: (a) visible artifacts in image 2 (distorted face, "
+    "hands or limbs, warped body, garbled text); (b) how closely image 2's "
+    "main subject matches image 1. End your reply with exactly these two "
+    "lines: ARTIFACTS: ok|problem <one-line detail>; "
+    "LIKENESS: <0-10 integer>"
+)
 
 # Single host-wide lock so an H3-Image job and an H3-Video job never run at
 # the same time: their working sets (~46 GB + ~85 GB) do not fit together
@@ -1137,6 +1175,141 @@ class Handler(BaseHTTPRequestHandler):
                          "position": position, "model": "upscale",
                          "scale": scale})
 
+    def _review(self) -> None:
+        """POST /v1/review — vision review of a generated image (Gate 1).
+
+        Body: {"image_base64": required, "reference_base64": optional,
+               "question": optional override of the default rubric,
+               "model": optional, one of REVIEW_MODEL_ALLOW}.
+        Returns the vision model's answer verbatim plus a truncated flag.
+        Runs outside the job queue: the router queues the chat turn itself,
+        and no MLX lock or lease is taken.
+        """
+        if not may_use(self.client_key, "image"):
+            self._error(403, "image generation is restricted; ask the host admin "
+                             "to grant this key the 'restricted' class",
+                        "model_not_allowed")
+            return
+        body = self._read_body()
+        if body is None:
+            return
+        try:
+            req = json.loads(body)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            self._error(400, "request body must be JSON")
+            return
+        if not isinstance(req, dict):
+            self._error(400, "request body must be a JSON object")
+            return
+
+        def _decoded(field: str, required: bool) -> bytes | None:
+            raw = req.get(field)
+            if raw is None:
+                if required:
+                    self._error(400, f"'{field}' must be a non-empty base64 string")
+                return None
+            if not isinstance(raw, str) or not raw:
+                self._error(400, f"'{field}' must be a non-empty base64 string")
+                return None
+            try:
+                data = base64.b64decode(raw, validate=True)
+            except (binascii.Error, ValueError):
+                self._error(400, f"'{field}' is not valid base64")
+                return None
+            if not data:
+                self._error(400, f"'{field}' decoded to zero bytes")
+                return None
+            if len(data) > REVIEW_MAX_IMAGE_BYTES:
+                self._error(400, f"'{field}' exceeds "
+                                 f"{REVIEW_MAX_IMAGE_BYTES // 1024 // 1024} MB decoded")
+                return None
+            return data
+
+        image = _decoded("image_base64", required=True)
+        if image is None:
+            return
+        reference = _decoded("reference_base64", required=False)
+        if "reference_base64" in req and reference is None:
+            return
+
+        model = req.get("model") or REVIEW_MODEL_DEFAULT
+        if model not in REVIEW_MODEL_ALLOW:
+            self._error(400, f"'model' must be one of: {', '.join(REVIEW_MODEL_ALLOW)}")
+            return
+        question = req.get("question")
+        if question is not None and (
+                not isinstance(question, str) or not question.strip()):
+            self._error(400, "'question' must be a non-empty string when present")
+            return
+        if isinstance(question, str) and len(question) > REVIEW_MAX_QUESTION_CHARS:
+            self._error(400, f"'question' must be at most "
+                             f"{REVIEW_MAX_QUESTION_CHARS} characters")
+            return
+
+        def _data_url(data: bytes) -> str:
+            if data[:3] == b"\xff\xd8\xff":
+                mime = "image/jpeg"
+            elif data[:4] == b"RIFF":
+                mime = "image/webp"
+            else:
+                mime = "image/png"
+            return f"data:{mime};base64,{base64.b64encode(data).decode()}"
+
+        rubric = (question.strip() if question
+                  else REVIEW_RUBRIC_WITH_REFERENCE if reference
+                  else REVIEW_RUBRIC_DEFAULT)
+        content = []
+        if reference:
+            content.append({"type": "image_url",
+                            "image_url": {"url": _data_url(reference)}})
+        content.append({"type": "text", "text": rubric})
+        content.append({"type": "image_url",
+                        "image_url": {"url": _data_url(image)}})
+
+        payload = json.dumps({
+            "model": model,
+            "temperature": 0,
+            "max_tokens": REVIEW_MAX_TOKENS,
+            "messages": [{"role": "user", "content": content}],
+        }).encode()
+        auth = f"Bearer {ensure_admin_key()}"
+        t0 = time.monotonic()
+        try:
+            rq = urllib.request.Request(
+                ROUTER_URL + "/v1/chat/completions", data=payload, method="POST",
+                headers={"Authorization": auth, "Content-Type": "application/json"})
+            with urllib.request.urlopen(rq, timeout=REVIEW_TIMEOUT_S) as resp:
+                out = json.load(resp)
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            try:
+                detail = exc.read().decode()[:300]
+            except Exception:
+                pass
+            log.warning("review by %s failed: HTTP %s %s",
+                        self.client_key, exc.code, detail)
+            self._error(502, f"router refused the review turn (HTTP {exc.code}): {detail}",
+                        "router_error")
+            return
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            log.warning("review by %s failed: router unreachable: %s",
+                        self.client_key, exc)
+            self._error(502, f"router unreachable for review: {exc}", "router_error")
+            return
+
+        choice = (out.get("choices") or [{}])[0]
+        text = (choice.get("message") or {}).get("content") or ""
+        if not text:
+            text = "(the vision model exhausted its token budget before " \
+                   "answering — retry with a shorter/simpler question)"
+        log.info("review by %s on %s done in %.1fs", self.client_key, model,
+                 time.monotonic() - t0)
+        self._json(200, {
+            "model": model,
+            "review": text,
+            "truncated": choice.get("finish_reason") == "length",
+        })
+
     def do_POST(self) -> None:  # noqa: N802
         path = urllib.parse.urlparse(self.path).path
         if not self._authorize():
@@ -1165,6 +1338,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             log.info("job %s cancelled by %s", parts[3], self.client_key)
             self._json(200, {"job_id": parts[3], "status": status})
+            return
+
+        if path == "/v1/review":
+            self._review()
             return
 
         if path != "/v1/jobs":
