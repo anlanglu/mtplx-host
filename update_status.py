@@ -12,9 +12,13 @@ Run from launchd once a minute (see launchd/com.anlanglu.mtplx-status-refresh.pl
 
 import json
 import os
+import sys
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from mtplx_access import capability_class  # noqa: E402  (same rules as the router)
 
 HOME = Path(os.path.expanduser("~"))
 KEY_FILE = HOME / ".mtplx" / "router.key"
@@ -122,6 +126,11 @@ def main() -> int:
             if item.get("client"):
                 item["client"] = abbreviate(item["client"])
         status["media"] = fetch_media(status.pop("leases", []))
+        # Access class per model / service (public: who may use it, not who has it).
+        for key, m in status.get("models", {}).items():
+            m["access"] = capability_class(key)
+        for key, m in status["media"].items():
+            m["access"] = capability_class(key)
         payload = {"ok": True, "updated_at": datetime.now(timezone.utc).isoformat(),
                    **status}
     tmp = OUT.with_suffix(".json.tmp")
