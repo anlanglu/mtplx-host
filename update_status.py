@@ -10,6 +10,8 @@ show it without ever needing an API key in the browser.
 Run from launchd once a minute (see launchd/com.anlanglu.mtplx-status-refresh.plist).
 """
 
+from __future__ import annotations
+
 import json
 import os
 import sys
@@ -24,6 +26,18 @@ HOME = Path(os.path.expanduser("~"))
 KEY_FILE = HOME / ".mtplx" / "router.key"
 ROUTER = "http://127.0.0.1:8100/router/status"
 OUT = HOME / "repos/timeshare-website/status.json"
+
+
+def conf_base_gb(key: str) -> float | None:
+    """BASE_GB from model-config/<key>.conf: the benchmarked resident size
+    under load. The router's live figure is 0 while a model is unloaded."""
+    try:
+        for line in (Path(__file__).resolve().parent / "model-config" / f"{key}.conf").read_text().splitlines():
+            if line.startswith("BASE_GB="):
+                return float(line.split("=", 1)[1].split("#")[0].strip().strip('"'))
+    except (OSError, ValueError):
+        pass
+    return None
 
 
 def fetch_status() -> dict:
@@ -129,6 +143,7 @@ def main() -> int:
         # Access class per model / service (public: who may use it, not who has it).
         for key, m in status.get("models", {}).items():
             m["access"] = capability_class(key)
+            m["need_gb"] = conf_base_gb(key)
         for key, m in status["media"].items():
             m["access"] = capability_class(key)
         payload = {"ok": True, "updated_at": datetime.now(timezone.utc).isoformat(),
