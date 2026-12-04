@@ -361,9 +361,15 @@ try:
 except Exception:
     s = {}
 changed = False
+# oMLX keeps these under "auth"; at the top level they are ignored and its
+# admin API (used below to load the model and check readiness) answers
+# "Admin authentication required".
+auth = s.get("auth")
+if not isinstance(auth, dict):
+    auth = s["auth"] = {}
 for k in ("skip_api_key_verification", "allow_unauthenticated_inference"):
-    if not s.get(k):
-        s[k] = True
+    if not auth.get(k):
+        auth[k] = True
         changed = True
 if changed:
     p.parent.mkdir(parents=True, exist_ok=True)
