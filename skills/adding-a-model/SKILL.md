@@ -47,10 +47,72 @@ stored repos use the CDN-IP probing loop (template: host `~/.mtplx/
 q4-curl-fetch.sh` — probes every `us.aws.cdn.hf.co` A record with a 4 MB
 range, pins the fastest, resumes with `curl -C -`, verifies every safetensors
 header, and writes `.sha256` LAST as the completion marker). Completion
-detection MUST be a marker file, not size alone. For long downloads also arm
+detection MUST be a marker file, not size alone. The script must handle
+`Location:` headers that are RELATIVE (`/api/resolve-cache/...`, which HF
+returns for small files such as `.gitattributes`/`config.json`): prefix
+`https://huggingface.co`, download directly with `-L`, no IP pinning. The
+first version looped forever at 0 bytes on the first small file (log shows
+`<file>: 0/N` repeated several times per second) and never reached the
+weights. Rule of thumb: a log line repeating in under a second is a tight
+failure loop, not progress. Each file pins its CDN IP when it starts, so a
+slow IP stays slow for that whole file; to re-roll, kill only the `curl`
+child (`pkill -f "curl -s -C - -o <pack dir>"`) and the loop re-probes and
+resumes (a re-probe takes a few minutes; combined speed is capped, so two
+downloads share it). Check progress by summing `*.safetensors` sizes
+(`du` lies for in-flight files). After a long download, confirm the script
+really reached its end (`...DONE...` marker in its log AND `.sha256`
+present): it can exit after the last weight but before the tokenizer
+files, which looks like "download finished" yet leaves the model
+incomplete. Re-running the script is safe; finished files are skipped. For long downloads also arm
 a background watcher that greps the marker or notices the downloader
 process gone, and kill any `hf`/curl that stalls (a watchdog that kills the
 hf process every 5 stagnant minutes makes the retry loop actually retry).
+
+### oMLX engine: things that went wrong with Qwen4 (all fixed in `mtplx-serve.sh`)
+
+Test an oMLX pack by hand BEFORE trusting the router (`ssh`, then
+`curl localhost:<port>/admin/api/models` and
+`curl -X POST localhost:<port>/admin/api/models/<id>/load`; the response
+body names the exact failure). Order the failures show up in:
+
+1. **"Admin authentication required"** on `/admin/api/models`. The launcher
+   needs that API to load the weights and to decide "ready" (`is_up`).
+   oMLX reads `skip_api_key_verification` and `allow_unauthenticated_inference`
+   from the **`auth` object** of `~/.omlx/settings.json`; the script used to
+   write them at the top level, which oMLX ignores. Daemons started before
+   the fix keep the old settings; kill them.
+2. **"Server exited during startup"** although the daemon is up. The common
+   code after the engine `if/elif` does `pid=$!` and watches that pid; the
+   omlx branch had started the background load helper last, so `$!` was the
+   helper, which exits. The server must be the LAST background job in the
+   branch. A symptom of the same bug family: the router then reports
+   `Port <p> is busy but ... not ready (still loading?)` on every retry,
+   because the earlier attempt left an orphan daemon holding the port.
+3. **"contains custom code which must be executed ... `trust_remote_code`"**
+   for packs shipping `tokenization_*.py` / `processing_*.py` (`auto_map`
+   in `tokenizer_config.json`). It is per model in
+   `~/.omlx/model_settings.json`. Set `TRUST_REMOTE_CODE=yes` in the conf
+   and the launcher writes it. Running a repo's Python on the host that
+   holds users' keys is the owner's decision: read the `.py` files first
+   (no network/subprocess/eval/exec/pickle), compare hashes if two packs
+   share them, and get explicit approval.
+4. **"requires the following packages that were not found: xgrammar"** (the
+   Qwen4 tokenizer imports it lazily, but transformers' import check scans
+   the whole file). The packages must exist in oMLX's own Python, not the
+   system one: `/opt/homebrew/Cellar/omlx/<ver>/libexec/bin/python3.11 -m pip`.
+   A `brew upgrade omlx` replaces that environment, so note the install
+   here and in the README, and repeat it after upgrades.
+5. oMLX caches a failed load for the life of the daemon ("unavailable after
+   a previous load failure"); restart the daemon (`pkill -f omlx-server`;
+   the router re-launches it on the next request) after fixing the cause.
+
+Gotchas specific to oMLX daemons: all of them share `~/.omlx/settings.json`
+and `model_settings.json` (each start rewrites port/model_dir/memory guard
+from its CLI flags and logs "CLI flag changed a saved setting"; harmless but
+do not hand-edit while daemons start); `/health` shows
+`engine_pool.loaded_count` (0 until weights are resident) and is the
+reliable unauthenticated "loaded" signal; the router's readiness wait is
+about 300 s, a 47 GB pack must be read from disk in that time.
 
 ## 4. The conf — `mtplx-host/model-config/<key>.conf`
 
@@ -60,7 +122,8 @@ A shell snippet sourced by `mtplx-serve.sh` AND read by the router's
 KV_KIB MAX_OUTPUT`. Optional: `MODEL_ORG` (HF org, default Youssofal),
 `VISION` (no = router refuses image input), `ENGINE` (`mtplx` default |
 `sushi` | `omlx`), `CHECK_FILES` (must-exist files, completion marker LAST),
-`CHECK_DOWNLOAD`, `NOTE`, `OMLX_MEMORY_GUARD_GB`, plus launcher-required
+`CHECK_DOWNLOAD`, `NOTE`, `OMLX_MEMORY_GUARD_GB`, `TRUST_REMOTE_CODE`
+(`yes` = oMLX may run the pack's own Python; see the oMLX section), plus launcher-required
 `SCHED_MODE PROFILE DEPTH`. Copy `flashnext.conf` (mtplx) / `sushi.conf` /
 `qwen4.conf` (omlx) as the template.
 
@@ -109,8 +172,12 @@ model set <key> <class>` / `model list`.
   `estimate_tokens` provider list in `mtplx-router.py` if it needs a
   specific fallback.
 - The Models-and-media STATUS TABLE is automatic (rows come from
-  `status.json`, generated on the host each minute from the router) — do
-  NOT hand-edit `status.json`/`stats.json`; they're gitignored and
+  `status.json`, generated on the host each minute by `update_status.py`):
+  Memory needed = the conf's `BASE_GB` (`need_gb`; the router's live figure
+  is 0 for unloaded models), Runs at once = `PARALLEL`, Access =
+  `model-classes.json` (`access`). So a correct conf and class are all the
+  table needs. For a media service, add its fixed numbers to `MEDIA_NEED`
+  and `MEDIA_NAMES` in `index.html`. Do NOT hand-edit `status.json`/`stats.json`; they're gitignored and
   regenerated.
 - GitHub Pages deploys on push; the host mirror refreshes within the 10-min
   sync.
@@ -175,6 +242,15 @@ with `--update` (keeps base+key); a restricted-class model also needs their
 key granted that class before it will serve them.
 
 ## 11. Verify
+
+- Do not stop at the router's `models` status: after the first request the
+  router status error text can lag. Read `~/.mtplx/logs/launchd-router.log`
+  (`starting` → `ready <key>` → `admit`) and the model's own log
+  (`~/.mtplx/logs/mtplx-<key>.log`).
+- A client "Retry ... attempt N" loop hammering the new model (several
+  requests per second from OpenCode) makes the router stop and start other
+  models while you debug; do the manual `curl` load test above instead of
+  reading the router log through that noise.
 
 - `./mtplx-router.sh check` → `ok` (or BLOCKED while weights download).
 - Chat: admin key POST `/mtplx-<key>/v1/chat/completions` with a small
