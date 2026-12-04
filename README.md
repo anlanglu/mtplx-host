@@ -396,6 +396,17 @@ The host runs the router and model downloads. See `mtplx-router.sh` and
 `mtplx-router.py` for the core, and `mtplx-serve.sh` plus `model-config/`
 for the model daemons (one launcher script, one config file per model).
 
+**Deploying a change**: after `git pull` on the host, the launchd-run
+services keep executing the old code until restarted —
+`launchctl kickstart -k gui/$(id -u)/com.anlanglu.mtplx-<svc>` one service
+per call. Passing several targets to a single kickstart has silently
+restarted only the first one (observed 2026-12-04: the video service kept
+serving stale code and quietly ignored new job fields). Check
+`ps -o lstart -p $(pgrep -f <script>)` when in doubt. Never restart the
+router unless it is idle (no active requests, empty queue, no leases —
+`./mtplx-router.sh status`); media services only need an empty queue (a
+restart mid-job re-queues fresh jobs).
+
 ### Router management
 
 ```bash

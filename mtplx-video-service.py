@@ -777,6 +777,7 @@ class Handler(BaseHTTPRequestHandler):
                 "steps": data.get("steps"),
                 "canvas": data.get("canvas"),
                 "seed": data.get("seed"),
+                "preview": bool(data.get("preview")),
             }
             if data.get("status") == "done" and data.get("frame"):
                 out["frame"] = True
