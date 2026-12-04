@@ -142,21 +142,37 @@ Update the model count sentence, the Models table (provider ID | model |
 session bank), and add a paragraph: engine + why, pack + size + port +
 class, install command for the engine.
 
-## 10. Release the installer
+## 10. Release and host the new installer scripts
 
-Once the router actually publishes the provider (`/all_models` includes
-it — installers skip providers the host hasn't published, so early is
-safe):
+Gate first: the router must actually publish the provider —
+`GET /router/models` (no auth; this is what the installer discovers from)
+must include it. Installers skip providers the host hasn't published yet,
+so releasing a few hours early is safe; releasing before the conf is
+loaded is not (users would install without the provider entry and wonder
+why).
+
+The GitHub Release IS the hosting: the website buttons point at
+`.../releases/latest/download/mtplx-client-install.(sh|ps1)`, and GitHub
+serves the newest non-prerelease as `latest` — so a successful
+`gh release create` is all it takes; no website change.
 
 ```
 cd ~/local_ai_host/mtplx-client
-git tag v$(date +%Y-%m-%d-%H%M) && git push -q origin --tags
-gh release create v<the-tag> mtplx-client-install.sh mtplx-client-install.ps1 \
-  --title "mtplx client <the-tag>" --notes "<what's new>"
+git status --porcelain            # must be clean — assets are committed files
+git tag v<INSTALLER_VERSION>      # tag must equal the .sh INSTALLER_VERSION string
+git push -q origin --tags
+gh release create v<INSTALLER_VERSION> \
+  mtplx-client-install.sh mtplx-client-install.ps1 \
+  --title "MTPLX client v<INSTALLER_VERSION>" \
+  --notes "<one line: what's new + 're-run with --update'>"
 ```
 
-Existing users re-run the installer with `--update` (keeps base+key);
-`/latest/download/...` picks it up for new ones.
+Verify: `gh release list` shows it as Latest, and
+`curl -sL https://github.com/anlanglu/mtplx-client/releases/latest/download/mtplx-client-install.sh | grep <new-provider>`
+finds the new provider (GitHub's /latest/download redirect must resolve to
+the NEW tag, not the old one). Then tell users: existing installs re-run
+with `--update` (keeps base+key); a restricted-class model also needs their
+key granted that class before it will serve them.
 
 ## 11. Verify
 
