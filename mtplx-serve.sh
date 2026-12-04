@@ -398,13 +398,17 @@ if not m.get("trust_remote_code"):
     tmp.replace(p)
 PY
       fi
+      # Ask for the weights eagerly so is_up ("model resident") becomes
+      # true before the router sends traffic; harmless if load is eager.
+      # Started BEFORE the server on purpose: the common code below takes
+      # pid=$! to watch the server, so the server must be the last
+      # background job (otherwise the helper exits and the launcher reports
+      # "Server exited during startup" while the server is fine).
+      ( omlx_trigger_load ) &
       nohup omlx serve --model-dir "$OMLX_SCAN_DIR" --host 127.0.0.1 --port "$PORT" \
         --headless --max-concurrent-requests "$PARALLEL" \
         ${OMLX_MEMORY_GUARD_GB:+--memory-guard-gb "$OMLX_MEMORY_GUARD_GB"} \
         >>"$LOG" 2>&1 &
-      # Ask for the weights eagerly so is_up ("model resident") becomes
-      # true before the router sends traffic; harmless if load is eager.
-      ( omlx_trigger_load ) &
       tries=135   # stay under the router's 300 s launcher timeout
     else
       MTPLX_SESSION_BANK_MAX_BYTES="$BANK_MAX" nohup mtplx serve \
