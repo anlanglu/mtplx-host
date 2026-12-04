@@ -29,7 +29,7 @@ try:
     for key in sys.argv[1].split(","):
         extra = sys.argv[2:] 
         print("=== ", key, time.strftime("%T"), flush=True)
-        subprocess.run([sys.executable, H + "/bench/" + os.environ.get("SCRIPT", "bench.py"), key] + extra)
+        subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.environ.get("SCRIPT", "bench.py")), key] + extra)
 finally:
     stop.set()
     api("DELETE", "/router/lease/" + lid)
