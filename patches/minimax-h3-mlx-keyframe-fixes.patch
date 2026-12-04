@@ -1,0 +1,63 @@
+Keyframe (fl2va) support fixes for minimax-h3-mlx — apply to the clone at
+~/.mtplx/h3-video-mlx (idempotent: `git apply --check` first, or after every
+`git pull` until upstream merges these; mtplx-video-service.py's
+keyframe_preflight reports if the clone is missing them). Two bugs in
+minimax_h3_mlx/text_encoder.py made EVERY keyframed job die inside prompt
+encoding, minutes into an hours-long run:
+
+1. _load_weights assigned checkpoint tensors raw. The vision tower's
+   patch_embed.proj.weight (its only conv) is stored torch-style
+   (C_out, C_in, kD, kH, kW) and MLX conv3d wants channels-last — the same
+   transpose the repo's own load_video_vae performs on 5-D weights was
+   missing here. Fix: transpose 5-D tensors on the way in.
+
+2. encode() merged vision rows into inputs_embeds with
+   mx.where(image_mask, hidden, embeds) — but `hidden` holds one row per
+   merged image patch (image tokens only) while embeds spans the whole
+   sequence, so the broadcast can never work whenever the prompt has any
+   text (which is always). Fix: gather the compacted rows to their image
+   positions with a cumsum index, then mx.where over equal shapes. The
+   deepstack path in mlx_vlm already scatters compacted rows the same way.
+
+Verified on the host: keyframe encode smoke test passes and three 1344x768
+keyframed clips rendered end to end (2026-12-03).
+diff --git a/minimax_h3_mlx/text_encoder.py b/minimax_h3_mlx/text_encoder.py
+index b02eb50..70c615a 100644
+--- a/minimax_h3_mlx/text_encoder.py
++++ b/minimax_h3_mlx/text_encoder.py
+@@ -136,6 +136,11 @@ class MiniMaxH3TextEncoder:
+                 if path not in expected[bucket]:
+                     skipped += 1
+                     continue
++                if tensor.ndim == 5:
++                    # torch conv3d weights are (C_out, C_in, kD, kH, kW); MLX wants
++                    # channels-last (C_out, kD, kH, kW, C_in). Only the vision tower
++                    # has a conv (patch_embed.proj); see load_video_vae for the same fix.
++                    tensor = mx.contiguous(tensor.transpose(0, 2, 3, 4, 1))
+                 buckets[bucket][path] = tensor.astype(dtype)
+             if verbose:
+                 print(f"  {Path(shard).name}: kept {len(buckets['language']) + len(buckets['vision'])}")
+@@ -266,7 +271,22 @@ class MiniMaxH3TextEncoder:
+             )
+             inputs_embeds = self.language.embed_tokens(input_ids)
+             image_mask = input_ids == self.image_token_id
+-            inputs_embeds = mx.where(image_mask[..., None], hidden.astype(inputs_embeds.dtype)[None], inputs_embeds)
++            # Scatter the compacted vision rows onto the <|image_pad|> positions. A where-style
++            # broadcast cannot work here: the vision tower emits one row per *merged patch*
++            # (image tokens only), while inputs_embeds spans the whole sequence.
++            hidden_rows = hidden.astype(inputs_embeds.dtype)
++            mask_np = np.asarray(image_mask[0])
++            n_image = int(mask_np.sum())
++            if n_image != hidden_rows.shape[0]:
++                raise ValueError(
++                    f"vision tower emitted {hidden_rows.shape[0]} rows but the request has "
++                    f"{n_image} image tokens."
++                )
++            # cumsum gives each image-token position its compacted vision row index; non-image
++            # positions pick an arbitrary row that mx.where discards.
++            gather_idx = np.cumsum(mask_np) - 1
++            gathered = hidden_rows[mx.array(np.clip(gather_idx, 0, hidden_rows.shape[0] - 1))]
++            inputs_embeds = mx.where(image_mask[..., None], gathered[None], inputs_embeds)
+             visual_pos_masks = image_mask
+ 
+         # Qwen3-VL's 3D M-RoPE index, derived from the vision-start/pad token ids.

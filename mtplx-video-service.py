@@ -17,7 +17,8 @@ timeout.
     GET  /v1/jobs/<id>            -> status (and position while queued)
     GET  /v1/jobs/<id>/video      -> video/mp4 when done
     GET  /v1/jobs/<id>/frame      -> first-frame PNG when done (if extracted)
-    GET  /health                  -> {status: "ok", ready: bool, queue: N,
+    GET  /health                  -> {status: "ok", ready: bool,
+                                      keyframe_ready: bool, queue: N,
                                       running: id|null}
 
 Jobs that are still running keep a "running" status with a queue position;
@@ -390,6 +391,43 @@ class JobStore:
                 return f"{part} weight download still in progress under {part_dir}"
         return None
 
+    def keyframe_preflight(self) -> str | None:
+        """Extra prerequisites for keyframed (fl2va) jobs only.
+
+        Text-to-video never touches the Qwen3-VL processor; keyframed runs
+        encode their image through it. That needs the processor config dir
+        beside the FL2VA parts (the gated upstream release hides it under
+        FL2VA/processor — easy to miss when fetching the parts by hand), a
+        venv that can import torch (transformers loads the processor's
+        video subcomponent through torch even though generation stays on
+        MLX), and the keyframe fixes from patches/minimax-h3-mlx-keyframe-
+        fixes.patch applied to the port (not yet fixed upstream).
+        """
+        processor = self.model / "FL2VA" / "processor"
+        if not (processor / "preprocessor_config.json").exists():
+            return (
+                f"keyframe processor files missing under {processor}; fetch "
+                f"them with `hf download MiniMaxAI/MiniMax-H3 --include "
+                f"'FL2VA/processor/*' --local-dir {self.model}`"
+            )
+        if not any((self.venv / "lib").glob(
+                "python*/site-packages/torch/__init__.py")):
+            return (
+                "the video venv needs torch + torchvision for keyframe "
+                "encoding: .venv/bin/pip install torch torchvision"
+            )
+        try:
+            src = (self.repo / "minimax_h3_mlx" / "text_encoder.py").read_text()
+        except OSError:
+            src = ""
+        if "Scatter the compacted vision rows" not in src:
+            return (
+                f"the port at {self.repo} is missing the keyframe encoding "
+                "fixes; re-apply patches/minimax-h3-mlx-keyframe-fixes.patch "
+                "(a `git pull` overwrites them until upstream merges)"
+            )
+        return None
+
     def _keyframe_path(self, job_id: str) -> Path | None:
         return self.job_dir(job_id) / "keyframe.png"
 
@@ -639,6 +677,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, {
                     "status": "ok",
                     "ready": self.store.preflight() is None,
+                    "keyframe_ready": self.store.keyframe_preflight() is None,
                     **vault.status(),
                     "queue": len(self.store.queue),
                     "running": self.store.running_id,
@@ -835,6 +874,12 @@ class Handler(BaseHTTPRequestHandler):
             self._error(503, f"host cannot generate video yet: {problem}",
                         "not_ready")
             return
+        if keyframe is not None:
+            problem = self.store.keyframe_preflight()
+            if problem:
+                self._error(503, f"host cannot generate keyframed video yet: "
+                                 f"{problem}", "not_ready")
+                return
         job_id = JOB_ID_PREFIX + secrets.token_urlsafe(9)
         keyframe_name: str | None = None
         try:

@@ -256,6 +256,35 @@ Like image generation, remote users install nothing extra — the
 `mtplx-image-generation` plugin also ships a `generate_video` tool that
 polls this service (multi-hour timeout).
 
+One-time install on the host (~115 GB of weights, nothing committed):
+
+```bash
+git clone https://github.com/PipeNetwork/minimax-h3-mlx.git ~/.mtplx/h3-video-mlx
+cd ~/.mtplx/h3-video-mlx
+python3.12 -m venv .venv
+.venv/bin/pip install mlx numpy safetensors huggingface_hub mlx-vlm transformers
+# keyframe (fl2va) encoding needs torch, even though generation stays on MLX
+# (transformers loads the Qwen3-VL processor's video subcomponent through it):
+.venv/bin/pip install torch torchvision
+# weights: the 8-bit transformer pack + the FL2VA parts from the gated
+# upstream release (accept the MiniMax license with the host's HF account):
+hf download pipenetwork/MiniMax-H3-MLX-8bit --local-dir checkpoints/dit-8bit
+hf download MiniMaxAI/MiniMax-H3 --include 'FL2VA/*' --local-dir checkpoints
+# small config/tokenizer files that keyframed jobs die without at prompt
+# encoding — older fetches of the FL2VA parts predate them, so run this too:
+hf download MiniMaxAI/MiniMax-H3 --include 'FL2VA/processor/*' --local-dir checkpoints
+# keyframe fixes (not yet fixed upstream; a `git pull` may need them
+# re-applied), run inside ~/.mtplx/h3-video-mlx:
+git apply ~/repos/mtplx-host/patches/minimax-h3-mlx-keyframe-fixes.patch
+```
+
+Without any of the last three steps a *text-to-video* job still renders —
+the gaps only bite keyframed jobs, and then minutes deep into an hours-long
+run, which is why the service preflights them at submit time and `/health`
+reports `keyframe_ready`. The two bugs those patches fix (channels-first
+vision conv weights; a vision/text merge that cannot broadcast) are detailed
+in the patch header.
+
 ### Image-to-3D generation (host-side job service)
 
 `mtplx-3d-service.py` serves **Microsoft TRELLIS.2-4B** (Apple Silicon port
