@@ -375,6 +375,29 @@ if changed:
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(s, indent=2) + "\n")
 PY
+      # Packs that ship their own tokenizer / chat-template code (Qwen4) need
+      # oMLX's per-model trust_remote_code, or the load fails with "contains
+      # custom code which must be executed". Opt in per conf with
+      # TRUST_REMOTE_CODE=yes, after reading the code in the pack.
+      if [ "${TRUST_REMOTE_CODE:-no}" = yes ]; then
+        OMLX_MODEL_ID="$PACK" python3 - <<'PY' || true
+import json, os, pathlib
+p = pathlib.Path(os.environ["HOME"]) / ".omlx" / "model_settings.json"
+try:
+    d = json.loads(p.read_text())
+except Exception:
+    d = {}
+models = d.setdefault("models", {})
+m = models.setdefault(os.environ["OMLX_MODEL_ID"], {})
+if not m.get("trust_remote_code"):
+    m["trust_remote_code"] = True
+    d.setdefault("version", 3)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + ".mtplx.tmp")
+    tmp.write_text(json.dumps(d, indent=2) + "\n")
+    tmp.replace(p)
+PY
+      fi
       nohup omlx serve --model-dir "$OMLX_SCAN_DIR" --host 127.0.0.1 --port "$PORT" \
         --headless --max-concurrent-requests "$PARALLEL" \
         ${OMLX_MEMORY_GUARD_GB:+--memory-guard-gb "$OMLX_MEMORY_GUARD_GB"} \
