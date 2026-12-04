@@ -240,7 +240,9 @@ for m in models:
         print(mid)' 2>/dev/null)
     if [ -n "$ids" ]; then
       for id in $ids; do
-        curl -s -m 10 -X POST \
+        # A 47 GB pack takes ~10+ s to become resident and the request is
+        # abandoned (load never starts) if curl hangs up early: wait it out.
+        curl -s -m 600 -X POST \
           "http://127.0.0.1:$PORT/admin/api/models/$id/load" >/dev/null 2>&1
       done
       return 0
