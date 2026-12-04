@@ -3,6 +3,9 @@
 This is the scheme for **images, video and 3D** (the job services), plus what
 happens to **chat** data. The website's *Privacy* tab says the same thing in
 plain language; this file is the technical version. Code: `mtplx_vault.py`.
+The whole host is public for anyone to audit: https://github.com/anlanglu/mtplx-host
+(installers: https://github.com/anlanglu/mtplx-client, website:
+https://github.com/anlanglu/timeshare-website).
 
 ## In one paragraph
 
