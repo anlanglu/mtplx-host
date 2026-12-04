@@ -2,7 +2,7 @@
 
 ## Overview
 
-Seven local MTPLX models run on a 128 GB MacBook via a FIFO RAM queue/router
+Eight local MTPLX models run on a 128 GB MacBook via a FIFO RAM queue/router
 (port 8100), exposed over Tailscale. Each remote user runs their own OpenCode
 so only prompts and token streams cross the wire (~1.2 MB/s upload).
 
@@ -17,6 +17,7 @@ so only prompts and token streams cross the wire (~1.2 MB/s upload).
 | `mtplx-flashnext` | Qwen3.8 Flash-Next 125B-A6B | 6 GB |
 | `mtplx-sushi` | Qwen3.8 Flash-Next Uncensored 125B-A6B *(restricted; see below)* | 6 GB |
 | `mtplx-qwen4` | Qwen4 35B-A3B *(testing; see below)* | 6 GB |
+| `mtplx-qwen4u` | Qwen4 35B-A3B Uncensored *(restricted)* | 6 GB |
 
 **Sushi:** `yomie4343`'s uncensored checkpoint is a Sushi-native affine pack
 (`qwen4_exp`) that mtplx 2.13.3 cannot load, so `sushi.conf` sets
@@ -34,11 +35,12 @@ API reporting the pack loaded (oMLX lazy-loads and evicts under memory
 pressure). Pack: `mlx-community/Qwen4-35B-A3B-oQ6e-mtp` (48.7 GB, port 8008,
 class `testing`). Install: `brew tap jundot/omlx https://github.com/jundot/omlx
 && brew install jundot/omlx/omlx --with-custom-kernel` (custom kernels are
-required for Qwen4's fast paths). Memory numbers in the conf are
+required for Qwen4's fast paths). Memory numbers in both qwen confs are
 provisional until measured with `benchmark/run.sh`. A second Qwen4 pack —
-`Shiftedx/Qwen4-35B-A3B-MLX-4bit-Abliterated` (32 GB, uncensored) — is the
-planned `qwen4u` addition once oMLX's load-path for its group-64 affine
-quant is verified.
+`Shiftedx/Qwen4-35B-A3B-MLX-4bit-Abliterated` (32 GB uncensored ablation,
+class `restricted` like sushi, port 8010, conf `qwen4u.conf`) — reuses the
+same engine branch; its 4-bit affine-group-64 quant is NOT an oQ build, so
+confirm oMLX loads it before trusting the conf (see the conf header).
 
 Flash-Next (and Sushi) take most of the memory budget and evict other models —
 the first request triggers a brief 503 on the other models. That's expected.
