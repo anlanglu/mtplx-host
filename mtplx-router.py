@@ -1401,6 +1401,8 @@ DISPLAY_NAMES: dict[str, str] = {
     "mtplx-35b":       "Qwen3.6 35B-A3B",
     "mtplx-inkling":   "Inkling 2 Mini",
     "mtplx-flashnext": "Qwen3.8 Flash-Next 125B-A6B",
+    "mtplx-sushi":     "Qwen3.8 Flash-Next Uncensored 125B-A6B",
+    "mtplx-qwen4":     "Qwen4 35B-A3B",
 }
 
 

@@ -173,6 +173,8 @@ port_to_model = {
     8002: "mtplx-35b (35B)",
     8003: "mtplx-inkling (2 Mini)",
     8004: "mtplx-flashnext (125B)",
+    8007: "mtplx-sushi (Flash-Next Unc)",
+    8008: "mtplx-qwen4 (35B-A3B)",
 }
 
 port_records = defaultdict(list)

@@ -50,9 +50,13 @@ usage() {
 CHAT_TEMPLATE=""
 CHECK_FILES=""
 CHECK_DOWNLOAD=0
-#   ENGINE          mtplx (default) or sushi (the beamivalice/sushi server,
-#                   needed by Sushi-native checkpoints mtplx cannot load)
+#   ENGINE          mtplx (default), sushi (the beamivalice/sushi server,
+#                   needed by Sushi-native checkpoints mtplx cannot load), or
+#                   omlx (the jundot/oMLX server; the only MLX engine with
+#                   day-one support for new architectures, e.g. Qwen4 MoE)
 ENGINE=mtplx
+#   OMLX_MEMORY_GUARD_GB  omlx only: hard ceiling for the memory guard (GB)
+OMLX_MEMORY_GUARD_GB=
 
 MODEL="${1:-}"
 shift || true
@@ -185,14 +189,64 @@ show_cache() {
 }
 
 # Sushi lists its model on /v1/models while it is still loading weights, so
-# for that engine "up" means the model state is "ready".
+# for that engine "up" means the model state is "ready". oMLX also lists
+# discovered models before their weights are resident, and it keeps a model
+# unloaded until the first request unless asked, so for that engine "up"
+# means the admin API reports the pack actually loaded.
+omlx_loaded() {
+  curl -fsS -m 3 "http://127.0.0.1:$PORT/admin/api/models" 2>/dev/null \
+    | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+models = data if isinstance(data, list) else (data or {}).get("models") or []
+for m in models:
+    state = str(m.get("state") or m.get("status") or "").lower()
+    if m.get("loaded") or state in ("loaded", "ready", "resident"):
+        sys.exit(0)
+sys.exit(1)'
+}
+
 is_up() {
   if [ "$ENGINE" = sushi ]; then
     curl -fsS -m 2 "http://127.0.0.1:$PORT/v1/models" 2>/dev/null \
       | grep -q '"state":"ready"'
+  elif [ "$ENGINE" = omlx ]; then
+    omlx_loaded
   else
     curl -fsS -m 2 "http://127.0.0.1:$PORT/v1/models" >/dev/null 2>&1
   fi
+}
+
+# oMLX loads models lazily; ask it to load the one pack in its scan dir.
+# Idempotent: a load call on a loaded model is a no-op by design, and the
+# router-side wait loop below still decides readiness.
+omlx_trigger_load() {
+  local ids id
+  for _ in $(seq 1 30); do
+    ids=$(curl -fsS -m 3 "http://127.0.0.1:$PORT/admin/api/models" 2>/dev/null \
+      | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+models = data if isinstance(data, list) else (data or {}).get("models") or []
+for m in models:
+    mid = m.get("id") or m.get("model_id") or m.get("name")
+    if mid:
+        print(mid)' 2>/dev/null)
+    if [ -n "$ids" ]; then
+      for id in $ids; do
+        curl -s -m 10 -X POST \
+          "http://127.0.0.1:$PORT/admin/api/models/$id/load" >/dev/null 2>&1
+      done
+      return 0
+    fi
+    sleep 2
+  done
 }
 
 port_pid() { lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -t 2>/dev/null | head -1 || true; }
@@ -251,6 +305,10 @@ case "$cmd" in
       command -v sushi >/dev/null || { echo "sushi not found in PATH (brew install beamivalice/tap/sushi)" >&2; exit 1; }
       # Something (e.g. a half-loaded earlier start) already owns the port.
       [ -z "$(port_pid)" ] || { echo "Port $PORT is busy but $NAME is not ready (still loading?)" >&2; exit 1; }
+    elif [ "$ENGINE" = omlx ]; then
+      export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+      command -v omlx >/dev/null || { echo "omlx not found in PATH (brew tap jundot/omlx https://github.com/jundot/omlx && brew install jundot/omlx/omlx --with-custom-kernel)" >&2; exit 1; }
+      [ -z "$(port_pid)" ] || { echo "Port $PORT is busy but $NAME is not ready (still loading?)" >&2; exit 1; }
     else
       command -v mtplx >/dev/null || { echo "mtplx not found in PATH" >&2; exit 1; }
     fi
@@ -283,6 +341,42 @@ case "$cmd" in
         $SUSHI_VISION_FLAG --ctx-size "$CONTEXT_WINDOW" --kv-quant 8 \
         --max-concurrent "$PARALLEL" >>"$LOG" 2>&1 &
       tries=140   # loading ~60 GB of weights; stay under the router's 300 s
+    elif [ "$ENGINE" = omlx ]; then
+      # oMLX scans a model *directory* and may host several models at once;
+      # give it a scan dir holding exactly this pack, so one daemon == one
+      # model and the router's per-model start/stop lifecycle still holds.
+      OMLX_SCAN_DIR="$HOME/.mtplx/omlx-models/$MODEL"
+      mkdir -p "$OMLX_SCAN_DIR"
+      [ -e "$OMLX_SCAN_DIR/$PACK" ] || ln -s "$MODEL_PATH" "$OMLX_SCAN_DIR/$PACK"
+      # The router forwards the *client's* key to engines; oMLX would reject
+      # it as its own. Loopback bind + these two settings makes oMLX accept
+      # requests without an engine key, which is what loopback needs.
+      python3 - <<'PY' || true
+import json, os, pathlib
+p = pathlib.Path(os.environ["HOME"]) / ".omlx" / "settings.json"
+try:
+    s = json.loads(p.read_text())
+    if not isinstance(s, dict):
+        s = {}
+except Exception:
+    s = {}
+changed = False
+for k in ("skip_api_key_verification", "allow_unauthenticated_inference"):
+    if not s.get(k):
+        s[k] = True
+        changed = True
+if changed:
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(s, indent=2) + "\n")
+PY
+      nohup omlx serve --model-dir "$OMLX_SCAN_DIR" --host 127.0.0.1 --port "$PORT" \
+        --headless --max-concurrent-requests "$PARALLEL" \
+        ${OMLX_MEMORY_GUARD_GB:+--memory-guard-gb "$OMLX_MEMORY_GUARD_GB"} \
+        >>"$LOG" 2>&1 &
+      # Ask for the weights eagerly so is_up ("model resident") becomes
+      # true before the router sends traffic; harmless if load is eager.
+      ( omlx_trigger_load ) &
+      tries=135   # stay under the router's 300 s launcher timeout
     else
       MTPLX_SESSION_BANK_MAX_BYTES="$BANK_MAX" nohup mtplx serve \
         "${SERVE_ARGS[@]}" >>"$LOG" 2>&1 &
@@ -306,13 +400,16 @@ case "$cmd" in
     exit 1
     ;;
   stop)
-    if [ "$ENGINE" = sushi ]; then
+    if [ "$ENGINE" = sushi ] || [ "$ENGINE" = omlx ]; then
+      # These engines are plain daemons: kill whoever owns the port. The
+      # check is port-based so a daemon whose model got memory-evicted is
+      # still stopped cleanly.
       pid=$(port_pid)
       if [ -n "$pid" ]; then
         kill "$pid"
         for _ in $(seq 1 30); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
         kill -0 "$pid" 2>/dev/null && kill -9 "$pid"
-        echo "Stopped the Sushi server on port $PORT (pid $pid)."
+        echo "Stopped the ${ENGINE} server on port $PORT (pid $pid)."
       else
         echo "$NAME is not running."
       fi
@@ -335,7 +432,7 @@ case "$cmd" in
         fp=$(footprint -p "$pid" 2>/dev/null | awk '/phys_footprint:/ {print $2" "$3; exit}')
         echo "  pid $pid, RSS $rss${fp:+, footprint $fp}"
       fi
-      [ "$ENGINE" = sushi ] || show_cache
+      [ "$ENGINE" = sushi ] || [ "$ENGINE" = omlx ] || show_cache
       echo "  Parallel: $(cat "$STATE_FILE" 2>/dev/null || echo "unknown (started outside this script)") concurrent"
       echo "  OpenCode: $OPENCODE_MODEL"
     else
