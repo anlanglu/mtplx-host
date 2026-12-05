@@ -4,12 +4,14 @@
 #
 #   nohup ./fetch_models.sh > ~/.mtplx/logs/comfy-fetch.nohup.log 2>&1 &
 #
-# Strategy (measured 2026-12-05): the xet CDN throttles PER CONNECTION —
-# hf download / a single curl stream crawls at ~1 MB/s, but 8 parallel range
-# connections on one pinned CDN IP sustain ~60 MB/s. So every file is
-# downloaded in parallel chunks (64 MB each, up to 8) onto the fastest of the
-# us.aws.cdn.hf.co IPs (4 MB probe each, the q4ou-curl-fetch.sh pattern),
-# then concatenated. 230 GB should take hours, not days.
+# Strategy (measured 2026-12-05): the xet CDN throttles PER CONNECTION and
+# goes slack over time — hf download / a single curl stream crawls at ~1 MB/s,
+# but many parallel range connections sustain a few MB/s aggregate (8 conns on
+# one IP: ~1.7 MB/s; 16 across three probed IPs: ~4-6 MB/s in bursts). So
+# every file is downloaded in up to 16 parallel chunks (64 MB+) spread
+# round-robin over the three fastest us.aws.cdn.hf.co IPs (4 MB probe each,
+# the q4ou-curl-fetch.sh pattern), then concatenated. 230 GB should take
+# hours, not days.
 #
 # Idempotent: a file at its expected size is skipped; each file gets 3
 # attempts; each family prints a FAMILY-DONE marker when complete. Gated
@@ -27,7 +29,8 @@ LOG="${COMFY_FETCH_LOG:-$HOME/.mtplx/logs/comfy-fetch.log}"
 mkdir -p "$(dirname "$LOG")"
 TOK="$(cat "$HOME/.cache/huggingface/token" 2>/dev/null || true)"
 CHUNK_MB=64
-MAX_PAR=8
+MAX_PAR=16
+TOP_IPS=3
 
 # family|repo|path-in-repo|dest under models/ — dest defaults to the repo path
 # when it already starts with the right subfolder (G's mirrors need the move).
@@ -138,23 +141,22 @@ size_of() { # repo path -> bytes (empty when the API fails)
   repo_sizes "$1" | awk -v p="$2" '$1==p {print $2; exit}'
 }
 
-# --- fastest CDN IP (q4ou-curl-fetch.sh pattern) ----------------------------
-fastest_ip() { # location-url -> ip ("" when probing fails)
-  local loc="$1" ips best="" bestv=0 ip v
+# --- fastest CDN IPs (q4ou-curl-fetch.sh pattern) ----------------------------
+fastest_ips() { # location-url -> up to TOP_IPS ips, fastest first, one per line
+  local loc="$1" ips best bestv i v line
   ips=$(dig +short us.aws.cdn.hf.co 2>/dev/null | grep -E "^[0-9]" | sort -u | head -8)
   for ip in $ips; do
     v=$(curl -s -o /dev/null -w "%{speed_download}" -m 8 -r 0-4194304 \
         --resolve "us.aws.cdn.hf.co:443:$ip" "$loc" 2>/dev/null | cut -d. -f1)
     [ -z "$v" ] && continue
-    if [ "$v" -gt "$bestv" ]; then bestv=$v; best=$ip; fi
-  done
-  echo "$best"
+    echo "$v $ip"
+  done | sort -rn | head -"$TOP_IPS" | awk '{print $2}'
 }
 
 # --- one file: parallel range chunks -> concat ------------------------------
 fetch_one() { # repo path dest -> 0 ok
   local repo="$1" path="$2" dest="$3" target="$MODELS/$3"
-  local want url loc ip parts n try s e i total chunk
+  local want url loc ips nips try s e i total chunk ipx nip
   want=$(size_of "$repo" "$path")
   if [ -n "$want" ] && [ -s "$target" ] && [ "$(stat -f%z "$target" 2>/dev/null || echo 0)" = "$want" ]; then
     return 0
@@ -165,12 +167,12 @@ fetch_one() { # repo path dest -> 0 ok
           "https://huggingface.co/$repo/resolve/main/$path" | tr -d "\r" \
           | awk 'tolower($1)=="location:" {print $2}')
     if [ -z "$loc" ]; then
-      url="https://huggingface.co/$repo/resolve/main/$path"; ip=""
+      url="https://huggingface.co/$repo/resolve/main/$path"; ips=""
     else
       case "$loc" in
-        /*) url="https://huggingface.co$loc"; ip="" ;;
+        /*) url="https://huggingface.co$loc"; ips="" ;;
         *)  url="$loc"
-            case "$loc" in *us.aws.cdn.hf.co*) ip=$(fastest_ip "$loc") ;; esac ;;
+            case "$loc" in *us.aws.cdn.hf.co*) ips=$(fastest_ips "$loc") ;; esac ;;
       esac
     fi
     total="${want:-0}"
@@ -178,10 +180,9 @@ fetch_one() { # repo path dest -> 0 ok
       total=$(curl -sIL -m 30 ${TOK:+-H "Authorization: Bearer $TOK"} "$url" \
         | awk 'tolower($1)=="content-length:" {v=$2} END {print v}' | tr -d "\r" | tail -1)
     fi
-    # curl extras: token header (gated repos) + pinned CDN ip
+    # curl extras: token header (gated repos); the CDN ip is per-chunk below
     local -a extra=()
     [ -n "$TOK" ] && extra+=(-H "Authorization: Bearer $TOK")
-    [ -n "$ip" ] && extra+=(--resolve "us.aws.cdn.hf.co:443:$ip")
     if [ -z "$total" ] || [ "$total" = 0 ]; then
       # no size known: single stream, follow redirects
       log "   $path: unknown size, single stream (attempt $try)"
@@ -193,12 +194,22 @@ fetch_one() { # repo path dest -> 0 ok
     [ "$n" -gt "$MAX_PAR" ] && n="$MAX_PAR"
     [ "$n" -lt 1 ] && n=1
     chunk=$(( (total + n - 1) / n ))
+    nips=$(printf '%s\n' $ips | grep -c . 2>/dev/null || echo 0)
+    [ "$nips" -lt 1 ] && nips=0
     parts="$target.parts"; rm -rf "$parts"; mkdir -p "$parts"
-    log "   $path: $((total/1024/1024)) MB in $n parallel chunk(s), ip=${ip:-direct} (attempt $try)"
+    log "   $path: $((total/1024/1024)) MB in $n parallel chunk(s) over $((nips + 1)) connection set(s), attempt $try"
     i=0
     while [ $i -lt $n ]; do
       s=$((i * chunk)); e=$((s + chunk - 1)); [ "$e" -ge "$total" ] && e=$((total - 1))
-      ( curl -sfL -m 14400 ${extra[@]+"${extra[@]}"} -r "$s-$e" -o "$parts/$(printf %02d $i)" "$url" ) &
+      # spread chunks round-robin over the probed IPs (throttle is per connection)
+      if [ "$nips" -gt 0 ]; then
+        ipx=$(printf '%s\n' $ips | sed -n "$(( i % nips + 1 ))p")
+        nip="--resolve us.aws.cdn.hf.co:443:$ipx"
+      else
+        nip=""
+      fi
+      ( curl -sfL -m 14400 ${extra[@]+"${extra[@]}"} ${nip:+$nip} -r "$s-$e" \
+          -o "$parts/$(printf %02d $i)" "$url" ) &
       i=$((i + 1))
     done
     wait

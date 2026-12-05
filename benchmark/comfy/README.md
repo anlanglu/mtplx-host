@@ -43,8 +43,9 @@ cp -R ~/repos/mtplx-host/benchmark/comfy/custom_nodes/* ComfyUI/custom_nodes/
 # gated repos (FLUX.3 Klein, LTX 2.5): accept the licenses once with the host's HF account
 ~/.mtplx/comfyui/.venv/bin/hf auth login
 # models (~230 GB; the xet CDN throttles per connection, so fetch_models.sh
-# downloads in 8 parallel range chunks on a pinned fast CDN IP — ~60 MB/s,
-# hours not days; resumable and idempotent — run detached):
+# downloads in up to 16 parallel range chunks spread over the three fastest
+# CDN IPs — a few MB/s aggregate, hours not days; resumable and idempotent —
+# run detached):
 nohup ~/repos/mtplx-host/benchmark/comfy/fetch_models.sh > ~/.mtplx/logs/comfy-fetch.nohup.log 2>&1 &
 ```
 
