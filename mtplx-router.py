@@ -1835,6 +1835,26 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._json(202, view)
 
+    def _chat_jobs_session_action(self, path: str, parsed: dict) -> None:
+        """Explicit intent for a client session: stop it, or let it finish
+        without the client. Owner-scoped: you can only touch your own jobs."""
+        svc = self._jobs_service()
+        if svc is None:
+            return
+        session = mtplx_chatjobs.clean_resume_key(str(parsed.get("session") or ""))
+        if not session:
+            self._error(400, "body must be {\"session\": \"<client session id>\"}",
+                        "invalid_request_error")
+            return
+        if path.endswith("/cancel"):
+            ids = svc.cancel_session(self.client_key, session)
+            self._json(200, {"object": "chat.job.action", "action": "cancel",
+                             "session": session, "jobs": ids})
+        else:
+            ids = svc.keep_session(self.client_key, session)
+            self._json(200, {"object": "chat.job.action", "action": "background",
+                             "session": session, "jobs": ids})
+
     def _chat_jobs_get(self, path: str) -> None:
         svc = self._jobs_service()
         if svc is None:
@@ -1923,7 +1943,13 @@ class Handler(BaseHTTPRequestHandler):
         if svc is None or not svc.available() or not self.require_auth:
             return False
         raw = self._bearer()
-        rk = mtplx_chatjobs.clean_resume_key(resume_hdr)
+        if resume_hdr.strip().lower() == "auto":
+            # Derived from the client's session id and the request body: a
+            # retry (identical body) reattaches, the next agent step does not.
+            rk = mtplx_chatjobs.derive_resume_key(
+                mtplx_chatjobs.session_of(dict(self.headers.items())), parsed)
+        else:
+            rk = mtplx_chatjobs.clean_resume_key(resume_hdr)
         key = resolve_key(parsed, provider)
         if not raw or not rk or not key or self.router.dry_run:
             return False
@@ -1975,6 +2001,9 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/v1/chat/jobs":
             self._chat_jobs_submit(parsed)
+            return
+        if path in ("/v1/chat/jobs/cancel", "/v1/chat/jobs/background"):
+            self._chat_jobs_session_action(path, parsed)
             return
 
         resume_hdr = self.headers.get("x-mtplx-resume")
@@ -2596,6 +2625,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
             HOME / ".mtplx" / "chat-jobs", f"http://127.0.0.1:{args.port}",
             retention_h=args.chat_job_retention_hours, router=router,
             grace_s=args.chat_job_grace, promote_s=args.chat_job_promote,
+            reconnect_s=args.chat_job_reconnect,
         )
         jobs.adopt()
         jobs.start()
@@ -3199,6 +3229,9 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--chat-job-grace", type=float,
                    default=float(os.environ.get("MTPLX_CHAT_JOB_GRACE_S", "60")),
                    help="a real chat waits this long behind background chat jobs before they yield")
+    s.add_argument("--chat-job-reconnect", type=float,
+                   default=float(os.environ.get("MTPLX_CHAT_JOB_RECONNECT_S", "120")),
+                   help="a resumable chat whose reader has been gone this long is cancelled unless marked background")
     s.add_argument("--chat-job-promote", type=float,
                    default=float(os.environ.get("MTPLX_CHAT_JOB_PROMOTE_S", "900")),
                    help="a background chat job waiting this long joins the regular queue")

@@ -15,6 +15,19 @@ API (all under the router, same bearer keys as chat)
            and stream=true: the same request run as a *resumable* job. The
            reply streams as usual; if the client drops and retries with the
            same key it reattaches to the running job instead of starting over.
+           ``x-mtplx-resume: auto`` derives the key from the client's session
+           id header and the request body, so a retry with an identical body
+           reattaches and a different step of the same turn does not.
+    POST   /v1/chat/jobs/cancel      {"session": "<id>"}  explicit "stop"
+    POST   /v1/chat/jobs/background  {"session": "<id>"}  explicit "keep going
+           without me": that session's resumable jobs finish even with no reader
+
+Intent is never inferred from a closed connection (Esc and a lost network look
+the same on the wire): cancel and background are explicit calls. A resumable job
+whose reader has been gone for ``reconnect_s`` (120 s, to survive a lid close or
+a network blip) and that was not marked background is cancelled as abandoned,
+which frees its memory. Jobs submitted with POST /v1/chat/jobs are background
+jobs from the start and are never reaped this way.
 
 How it works
   A worker replays the request against the router's own loopback endpoint with
@@ -56,6 +69,7 @@ Privacy (same scheme as images/video/3D, see SECURITY.md and mtplx_vault.py)
 
 from __future__ import annotations
 
+import hashlib
 import http.client
 import json
 import logging
@@ -84,6 +98,7 @@ DEFAULT_MAX_TOTAL_WAIT_S = 24 * 3600.0  # last-resort cap on queue retries
 DEFAULT_GRACE_S = 60.0                  # a real chat waits this long, then jobs yield
 DEFAULT_PROMOTE_S = 15 * 60.0           # waiting this long = join the regular queue
 DEFAULT_PREEMPT_CAP = 2
+DEFAULT_RECONNECT_S = 120.0             # a resumable job with no reader this long is abandoned
 POLICY_TICK_S = 2.0
 GATE_POLL_S = 2.0
 RESUMABLE_KEEP_AFTER_READ_S = 15 * 60.0
@@ -106,6 +121,10 @@ FORWARD_HEADERS = ("x-mtplx-session-id", "x-session-affinity", "x-session-id",
                    "x-openwebui-chat-id", "x-openwebui-user-id",
                    "x-mtplx-request-kind")
 _RESUME_RE = re.compile(r"[^A-Za-z0-9_.:-]")
+# Where the client's conversation id may be (the order the router's own
+# session_key() reads them), used for cancel/background by session.
+SESSION_HEADERS = ("x-mtplx-session-id", "x-session-affinity", "x-session-id",
+                   "x-claude-code-session-id", "x-openwebui-chat-id")
 
 
 class JobError(Exception):
@@ -120,6 +139,26 @@ class JobError(Exception):
 
 def clean_resume_key(raw: str) -> str:
     return _RESUME_RE.sub("", raw or "")[:128]
+
+
+def session_of(headers: dict) -> str:
+    """The client's conversation id from request headers ('' if none)."""
+    low = {str(k).lower(): str(v).strip() for k, v in headers.items()}
+    for name in SESSION_HEADERS:
+        if low.get(name):
+            return clean_resume_key(low[name])
+    return ""
+
+
+def derive_resume_key(session: str, body: dict) -> str:
+    """Idempotency key for ``x-mtplx-resume: auto``: the same session and an
+    identical request body give the same key (so a retry reattaches), a
+    different body (the next step of the agent loop) gives a different one.
+    '' when the client sent no session id (then there is nothing to key on)."""
+    if not session:
+        return ""
+    canon = json.dumps(body, sort_keys=True, ensure_ascii=False, default=str)
+    return "auto-" + hashlib.sha256((session + "\0" + canon).encode()).hexdigest()[:40]
 
 
 def _write_private(path: Path, data: bytes) -> None:
@@ -258,7 +297,8 @@ class ChatJobs:
                  grace_s: float = DEFAULT_GRACE_S,
                  promote_s: float = DEFAULT_PROMOTE_S,
                  preempt_cap: int = DEFAULT_PREEMPT_CAP,
-                 gate_poll_s: float = GATE_POLL_S) -> None:
+                 gate_poll_s: float = GATE_POLL_S,
+                 reconnect_s: float = DEFAULT_RECONNECT_S) -> None:
         self.root = Path(root)
         self.router_url = router_url.rstrip("/")
         self.retention_s = float(retention_h) * 3600.0
@@ -269,6 +309,7 @@ class ChatJobs:
         self.promote_s = float(promote_s)
         self.preempt_cap = int(preempt_cap)
         self.gate_poll_s = float(gate_poll_s)
+        self.reconnect_s = float(reconnect_s)
         self.lock = threading.RLock()
         self.live: dict = {}            # job_id -> runtime state (memory only)
         self.root.mkdir(parents=True, exist_ok=True)
@@ -333,6 +374,8 @@ class ChatJobs:
                 view["attempts"] = live["attempts"]
             if live.get("preempts"):
                 view["preempted"] = live["preempts"]
+            if live.get("mode") == "resumable":
+                view["keep"] = bool(live.get("keep"))
         return view
 
     # -- submit -------------------------------------------------------------
@@ -379,10 +422,15 @@ class ChatJobs:
             }
             if resume_key:
                 data["resume"] = resume_key
+            session = session_of(headers)
+            if session:
+                data["session"] = session
             self._write_meta(data)
             live = {"chars": 0, "attempts": 0, "cancel": threading.Event(),
                     "conn": None, "sock": None, "done": threading.Event(),
-                    "mode": mode, "model_key": model_key,
+                    "mode": mode, "model_key": model_key, "owner": owner,
+                    "session": session, "keep": False, "detached_at": None,
+                    "cancel_reason": "",
                     # a resumable job starts with its creating reader attached
                     "attached": 1 if mode == "resumable" else 0,
                     "promoted": False, "waited": 0.0, "preempts": 0,
@@ -398,10 +446,13 @@ class ChatJobs:
 
     def find_resumable(self, owner: str, resume_key: str) -> Optional[dict]:
         """Newest job of this owner made with this resume key that a retry
-        should reattach to: unfinished, or finished successfully."""
+        should reattach to: unfinished, or finished successfully but not yet
+        fully read. A reply the client has already received is never replayed,
+        so asking again (regenerate) generates a fresh one."""
         best = None
         for d in self._all():
             if d.get("owner") == owner and d.get("resume") == resume_key \
+                    and not d.get("consumed") \
                     and d.get("status") in ACTIVE + ("done",):
                 if best is None or d.get("created", 0) > best.get("created", 0):
                     best = d
@@ -562,13 +613,13 @@ class ChatJobs:
             deadline = time.time() + self.max_total_wait_s
             while True:
                 if live["cancel"].is_set() or not self._gate(job_id, live):
-                    self._finish(job_id, "cancelled", "cancelled")
+                    self._finish(job_id, "cancelled", live["cancel_reason"] or "cancelled")
                     return
                 live["attempts"] += 1
                 outcome, detail, completion = self._attempt(
                     job_id, raw_key, payload, live)
                 if live["cancel"].is_set():
-                    self._finish(job_id, "cancelled", "cancelled")
+                    self._finish(job_id, "cancelled", live["cancel_reason"] or "cancelled")
                     return
                 if outcome == "done":
                     self._finish(job_id, "done", completion=completion)
@@ -729,6 +780,7 @@ class ChatJobs:
             return
         if not counted:
             live["attached"] += 1
+        live["detached_at"] = None
         idx = max(0, int(start))
         epoch = live["epoch"]
         try:
@@ -766,6 +818,8 @@ class ChatJobs:
                 break
         finally:
             live["attached"] = max(0, live["attached"] - 1)
+            if live["attached"] == 0:
+                live["detached_at"] = time.time()
         final = self.load(job_id) or data
         if final.get("status") == "done":
             yield b"data: [DONE]\n\n"
@@ -801,6 +855,8 @@ class ChatJobs:
         live = self.live.get(job_id)
         if live is not None:
             live["attached"] = max(0, live["attached"] - 1)
+            if live["attached"] == 0:
+                live["detached_at"] = time.time()
 
     def mark_consumed(self, job_id: str) -> None:
         """A resumable job's reader received the whole reply: start the short
@@ -908,6 +964,61 @@ class ChatJobs:
         shutil.rmtree(str(job_dir), ignore_errors=True)
         return {"id": job_id, "object": "chat.job", "deleted": True}
 
+    # -- explicit intent: cancel / background, and abandonment --------------
+
+    def _stop(self, live: dict, reason: str) -> None:
+        live["cancel_reason"] = reason
+        live["cancel"].set()
+        sock = live.get("sock")
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)        # unblock the worker
+            except OSError:
+                pass
+
+    def cancel_session(self, owner: str, session: str) -> list:
+        """The user pressed stop: cancel this owner's unfinished jobs for the
+        client session. Returns the job ids."""
+        if not session:
+            return []
+        hit = [(jid, live) for jid, live in list(self.live.items())
+               if live.get("owner") == owner and live.get("session") == session]
+        for _jid, live in hit:
+            self._stop(live, "cancelled")
+        for _jid, live in hit:
+            live["done"].wait(10.0)
+        return [jid for jid, _ in hit]
+
+    def keep_session(self, owner: str, session: str) -> list:
+        """The user said 'carry on without me': that session's resumable jobs
+        finish even if no reader comes back. Returns the job ids."""
+        if not session:
+            return []
+        hit = [jid for jid, live in list(self.live.items())
+               if live.get("owner") == owner and live.get("session") == session
+               and live.get("mode") == "resumable"]
+        for jid in hit:
+            self.live[jid]["keep"] = True
+        return hit
+
+    def reap_abandoned(self, now: Optional[float] = None) -> list:
+        """Cancel resumable jobs whose reader left ``reconnect_s`` ago and that
+        were not marked background: nobody is coming back for the reply, so the
+        model's memory goes to someone who is waiting."""
+        now = time.time() if now is None else now
+        reaped = []
+        for jid, live in list(self.live.items()):
+            if live.get("mode") != "resumable" or live.get("keep"):
+                continue
+            gone = live.get("detached_at")
+            if live["attached"] == 0 and gone is not None \
+                    and now - gone > self.reconnect_s and not live["cancel"].is_set():
+                log.info("chat job %s abandoned (no reader for %.0f s); cancelling",
+                         jid, now - gone)
+                self._stop(live, "abandoned: the client did not reconnect")
+                reaped.append(jid)
+        return reaped
+
     # -- lifecycle ----------------------------------------------------------
 
     def adopt(self) -> int:
@@ -978,14 +1089,14 @@ class ChatJobs:
         def policy_loop() -> None:
             while True:
                 try:
+                    self.reap_abandoned()
                     self.policy_tick()
                 except Exception:  # noqa: BLE001
                     log.exception("chat job policy failed")
                 time.sleep(POLICY_TICK_S)
 
         threading.Thread(target=prune_loop, name="chatjobs-prune", daemon=True).start()
-        if self.router is not None:
-            threading.Thread(target=policy_loop, name="chatjobs-policy", daemon=True).start()
+        threading.Thread(target=policy_loop, name="chatjobs-policy", daemon=True).start()
 
     start_pruner = start       # earlier name; the router calls start()
 
@@ -1437,6 +1548,7 @@ def selftest() -> None:
         done_again = list(j2.iter_events(rid, KEY_A, "alice"))       # retry after it finished
         assert b"w9" in b"".join(done_again) and done_again[-1] == b"data: [DONE]\n\n"
         j2.mark_consumed(rid)
+        assert j2.find_resumable("alice", "k1") is None              # delivered: a new ask regenerates
         meta = json.loads((tmp / "jobs2" / rid / "job.json").read_text())
         assert meta["resume"] == "k1" and "consumed" in meta and "w9" not in json.dumps(meta)
         t0 = meta["consumed"]
@@ -1456,6 +1568,78 @@ def selftest() -> None:
         j2.release_reader(v["id"])
         assert wait2(v["id"])["status"] == "failed"
         assert j2.find_resumable("alice", "k3") is None
+
+        # 21-25: explicit intent (cancel / background) and the reconnect window --
+        j3 = ChatJobs(tmp / "jobs3", base, retry_sleep_s=0.05, reconnect_s=0.4,
+                      gate_poll_s=0.05)
+
+        def wait3(job_id, owner="alice", secs=10):
+            for _ in range(int(secs / 0.05)):
+                v = j3.status(job_id, owner, False)
+                if v["status"] in TERMINAL:
+                    return v
+                time.sleep(0.05)
+            raise AssertionError(("timeout", v))
+
+        # 21. nobody returns within the window: the job is abandoned and stopped
+        script.update(mode="slow", calls=0)
+        v = j3.submit(KEY_A, "alice", body, "m", {"x-session-id": "s-1"},
+                      mode="resumable", resume_key="r1")
+        meta = json.loads((tmp / "jobs3" / v["id"] / "job.json").read_text())
+        assert meta["session"] == "s-1"
+        j3.release_reader(v["id"])                                  # the reader left
+        assert j3.reap_abandoned() == []                            # still inside the window
+        time.sleep(0.6)
+        assert j3.reap_abandoned() == [v["id"]]
+        f = wait3(v["id"])
+        assert f["status"] == "cancelled" and "abandoned" in f["error"], f
+        assert j3.find_resumable("alice", "r1") is None
+
+        # 22. "/background": marked keep, it is not reaped and finishes
+        script.update(mode="paced", calls=0)
+        v = j3.submit(KEY_A, "alice", body, "m", {"x-session-id": "s-2"},
+                      mode="resumable", resume_key="r2")
+        j3.release_reader(v["id"])
+        assert j3.keep_session("bob", "s-2") == []                  # not your session
+        assert j3.keep_session("alice", "s-2") == [v["id"]]
+        assert j3.keep_session("alice", "") == []
+        time.sleep(0.6)
+        assert j3.reap_abandoned() == []
+        assert wait3(v["id"])["status"] == "done"
+
+        # 23. a job submitted as a background job has no reader to lose
+        script.update(mode="paced", calls=0)
+        v = j3.submit(KEY_A, "alice", body, "m", {"x-session-id": "s-4"})
+        time.sleep(0.6)
+        assert j3.reap_abandoned() == [] and wait3(v["id"])["status"] == "done"
+
+        # 24. a reader that comes back inside the window keeps it alive; "stop" ends it
+        script.update(mode="slow", calls=0)
+        v = j3.submit(KEY_A, "alice", body, "m", {"x-session-id": "s-3"},
+                      mode="resumable", resume_key="r3")
+        j3.release_reader(v["id"])
+        time.sleep(0.2)
+        g = j3.iter_events(v["id"], KEY_A, "alice")
+        next(g)                                                     # reattached
+        time.sleep(0.6)
+        assert j3.reap_abandoned() == []                            # a reader is attached
+        g.close()
+        assert j3.cancel_session("bob", "s-3") == []                # not yours
+        assert j3.cancel_session("alice", "s-3") == [v["id"]]
+        f = wait3(v["id"])
+        assert f["status"] == "cancelled" and f["error"] == "cancelled", f
+
+        # 25. keys: session extraction and the "auto" resume key
+        assert session_of({"x-session-id": "abc"}) == "abc" and session_of({}) == ""
+        assert session_of({"X-Session-Affinity": "aff", "x-session-id": "abc"}) == "aff"
+        b1 = {"model": "m", "messages": [{"role": "user", "content": "hi"}], "z": 1}
+        b2 = {"z": 1, "messages": [{"content": "hi", "role": "user"}], "model": "m"}
+        b3 = dict(b1, messages=b1["messages"] + [{"role": "assistant", "content": "x"}])
+        k = derive_resume_key("s", b1)
+        assert k and k == derive_resume_key("s", b2)                # same request, same key
+        assert k != derive_resume_key("s", b3) and k != derive_resume_key("t", b1)
+        assert derive_resume_key("", b1) == ""
+        assert clean_resume_key(k) == k                             # survives the sanitiser
     finally:
         srv.shutdown()
         shutil.rmtree(str(tmp), ignore_errors=True)

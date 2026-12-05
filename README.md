@@ -382,6 +382,8 @@ router key, exactly as for chat. Code: `mtplx_chatjobs.py` (security model in
 | `GET /v1/chat/jobs/<id>/result` | the finished `chat.completion` JSON, opened in memory with your key; 409 if not finished or failed |
 | `GET /v1/chat/jobs` | your jobs, newest first (metadata only; the admin key sees everyone's metadata, never content) |
 | `DELETE /v1/chat/jobs/<id>` | cancels a running job (it also leaves the router queue) or deletes a finished one now |
+| `POST /v1/chat/jobs/cancel` `{"session": "<id>"}` | explicit "stop": cancels your unfinished jobs for that client session (the id the client sends as `x-mtplx-session-id` / `x-session-id`) |
+| `POST /v1/chat/jobs/background` `{"session": "<id>"}` | explicit "carry on without me": that session's resumable jobs finish even if no reader returns |
 
 **Resumable chat (for clients that stream, e.g. OpenCode).** Send an ordinary
 streaming request to `/<provider>/v1/chat/completions` with the header
@@ -389,11 +391,23 @@ streaming request to `/<provider>/v1/chat/completions` with the header
 e.g. a hash of the session id and request). The request runs as a job and
 streams as usual. If the client drops and retries with the same key it
 reattaches to the running job and gets the whole reply, with no second
-generation; a retry after the job finished gets the reply replayed. Without
-the encryption library, or for any request the job service cannot take, the
-header is ignored and it is a normal chat. A resumable job is deleted 15
-minutes after the client has read the reply, or 2 hours after it finished if
-nobody did.
+generation; a retry after the job finished (but before it was fully read) gets the reply
+replayed; a reply that was already delivered is never replayed, so asking
+again regenerates. `x-mtplx-resume: auto` derives the key from the session id
+header and the request body: an identical retry reattaches, the next step of
+an agent turn (different body) does not. Without the encryption library, or
+for any request the job service cannot take, the header is ignored and it is
+a normal chat. A resumable job is deleted 15 minutes after the client has
+read the reply, or 2 hours after it finished if nobody did.
+
+**Intent is never guessed from a closed connection** (Esc, a closed lid and a
+lost network look identical on the wire). Cancel and background are explicit
+calls (the two `POST` rows above; the OpenCode plugin sends them, see
+`mtplx-client`). A resumable job whose reader has been gone for 2 minutes
+(`--chat-job-reconnect`, env `MTPLX_CHAT_JOB_RECONNECT_S`; enough to survive a
+lid close or a network blip) and that was not marked background is cancelled
+as abandoned, which frees its memory. Jobs submitted with `POST /v1/chat/jobs`
+are background jobs from the start and are never cancelled this way.
 
 **Background queue.** A job nobody is watching never costs a real chat time:
 - A job is *foreground* while someone is attached to it (an open events

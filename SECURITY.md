@@ -94,8 +94,12 @@ a laptop that went to sleep). Code: `mtplx_chatjobs.py`; the sealing is the same
 A *resumable* job (a streaming chat sent with the `x-mtplx-resume` header, see
 the README) follows the same stages but is deleted sooner: 15 minutes after the
 client has read the whole reply, or 2 hours after it finished if nobody did.
-Its resume key (the client's own string, normally a hash) is kept in the clear
-in `job.json` so a retry can find the job.
+Its resume key (the client's own string, or for `x-mtplx-resume: auto` a hash of
+the session id and the request) and the client's session id (a random
+conversation id, no text) are kept in the clear in `job.json` so a retry can
+find the job and "stop" or "background" can address it. A resumable job whose
+reader has been gone for 2 minutes and that was not marked background is
+cancelled and discarded (nothing partial is stored); "stop" cancels at once.
 
 * **Same lock, same key.** The job stores the public half derived from the
   caller's API key; on finish the request and reply are sealed to it and the
@@ -125,7 +129,8 @@ in `job.json` so a retry can find the job.
   while it works; the model server's own prefix cache and reply debug files
   (next section) are written for these requests exactly as for a normal chat
   and are not sealed. Metadata in the clear: job id, status, key name, model,
-  created/finished/downloaded times, token counts, a short error string.
+  created/finished/downloaded times, token counts, a short error string, and for
+  resumable jobs the resume key and the client's session id.
 * **Queue behaviour** (not a privacy matter, but it explains what you may see):
   background jobs wait for the main queue to clear, yield to a real chat that
   has waited 60 s behind them (they start over later), and after 15 minutes of

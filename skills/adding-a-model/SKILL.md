@@ -223,7 +223,9 @@ Every touchpoint, in BOTH `mtplx-client-install.sh` and
 1. config-strip provider list (`.sh` `for pid in [...]` Python heredoc;
    `.ps1` `foreach ($pid0 in @(...))` — single quotes!)
 2. plugin provider set (`mtplxProviderIDs = new Set([...])`)
-3. plugin provider loop (`for (const providerID of [...])`)
+3. plugin provider list in `server.js` (`const providerIDs = [...]`; the same list
+   is passed to `setupResumable` in `resumable.js`, which `.sh` and `.ps1` embed
+   byte-identically with `plugins/mtplx-session-headers/resumable.js`)
 4. PROVIDERS table (`.sh` is a 4-tuple `(prefix, name, "id", fallback)`,
    `.ps1` a 3-tuple `(prefix, name, fallback)` — keep the shared strings
    identical)
