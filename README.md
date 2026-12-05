@@ -284,7 +284,12 @@ the ~115 GB weights are downloaded). Jobs still run **serially** — image and
 video share one host-wide MLX lock (`~/.mtplx/mlx-generation.lock`) so
 generation never competes with itself. H3-Video is *slow*: a 5 s clip takes
 roughly 9 min per sampling step and a 15 s clip about 1 h per step, so jobs
-need hours, and the service enforces a 6 h timeout per job. Canvas options
+need hours, and the service enforces a 6 h timeout per job. Wall-clock is
+heavily load-dependent, though: the per-step numbers above are a benchmark
+pass, while the 2026-12-05 end-to-end test (keyframed 5 s 16×9 clip, idle
+host, empty queue) finished the draft preview in ~5 min and the **full
+render in ~15 min**. Treat "hours" as the busy-host bound, not the typical
+case. Canvas options
 are limited to `16x9 / 9x16 / 1x1 / 4x3 / 3x4` (H3 is trained for a 768-px
 short edge). Exposed with `tailscale funnel --bg --set-path /video
 http://127.0.0.1:8005`, managed by launchd agent `com.anlanglu.mtplx-video`,
@@ -328,14 +333,24 @@ image service; (2) review them with `POST /image/v1/review` (the host's
 vision tower checks artifacts and, given `reference_base64`, likeness 0–10
 — seconds to minutes, no MLX lock); (3) get the user's OK on the still
 keyframe; (4) submit a job with `"preview": true` — a draft canvas render
-(`DRAFT_SIZES` in the service, ≈⅓ the tokens per step) that lands in
-~15–30 min and shows motion, gait, composition and identity-in-motion at
+(`DRAFT_SIZES` in the service, ≈⅓ the tokens per step) that lands in minutes
+(the older ~15–30 min estimate was for a loaded host; ~5 min observed idle,
+2026-12-05) and shows motion, gait, composition and identity-in-motion at
 draft-grade sharpness (H3 is trained for a 768-px short edge — a preview
 is for approving the *clip*, not judging final quality); (5) only after
 that, the full render, same keyframe and prompt. Preview jobs queue like
 any job (a draft holds the queue slot for its length) and their status
 carries `"preview": true`; the client plugin surfaces both as
 `review_image` and `generate_video(preview: true)`.
+
+The gates run **hands-free** — no waiting at each gate for a pre-approving
+user. A chat model cannot watch the MP4 itself, so approve the draft by
+extracting frames (`ffmpeg -ss <t> -i <preview>.mp4 -frames:v 1 -q:v 2
+f.jpg`) and `review_image`-ing them against the keyframe as `reference`
+(likeness + artifacts); then render the full clip with the **preview's
+seed** so the approved motion carries over. Verified end-to-end
+2026-12-05 (beach-run clip: keyframe review 8/10 → draft frames consistent
+→ full render in ~15 min on an idle host).
 
 ### Image-to-3D generation (host-side job service)
 
