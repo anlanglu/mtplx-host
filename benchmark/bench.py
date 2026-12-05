@@ -170,6 +170,7 @@ def main():
     ap.add_argument("--no-concurrency", action="store_true")
     ap.add_argument("--needle-tokens", type=int, default=48)
     ap.add_argument("--tag", default="")
+    ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args()
     key = a.key
     os.makedirs(OUT, exist_ok=True)
@@ -202,7 +203,12 @@ def main():
     res["footprint_loaded_gb"] = round(footprint_gb(pid), 2)
     print(f"[{key}] loaded in {res['load_s']}s, footprint {res['footprint_loaded_gb']} GB", flush=True)
 
-    rng = random.Random(7)
+    # A fresh seed every run: the same prompts twice hit oMLX's on-disk prompt
+    # cache (~/.omlx/cache), which makes prefill ~100x too fast and peak memory
+    # too low. --seed N pins it when a repeat is really wanted.
+    seed = a.seed or int(time.time())
+    res["seed"] = seed
+    rng = random.Random(seed)
     # calibrate chars/token and warm up
     probe = make_text(6000, rng)
     w = chat(port, model, [{"role": "user", "content": probe + "\nSay OK."}], 8)
