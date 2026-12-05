@@ -102,7 +102,15 @@ body names the exact failure). Order the failures show up in:
    system one: `/opt/homebrew/Cellar/omlx/<ver>/libexec/bin/python3.11 -m pip`.
    A `brew upgrade omlx` replaces that environment, so note the install
    here and in the README, and repeat it after upgrades.
-5. oMLX caches a failed load for the life of the daemon ("unavailable after
+5. **"Model 'mtplx-...' not found. Available models: <pack name>"** from
+   clients. The router forwards the client's model id (the conf's `MODEL_ID`)
+   unchanged, but oMLX only answers to the pack directory name. The launcher
+   sets oMLX's per-model `model_alias` = `MODEL_ID` in `model_settings.json`
+   (applies at daemon start; `/v1/models` then lists the alias). The admin
+   API (`/admin/api/models/<id>/load`) still wants the PACK name, not the
+   alias ("Model not found"). Test every new oMLX model through the router
+   with its real client id, not only on the engine port.
+6. oMLX caches a failed load for the life of the daemon ("unavailable after
    a previous load failure"); restart the daemon (`pkill -f omlx-server`;
    the router re-launches it on the next request) after fixing the cause.
 
