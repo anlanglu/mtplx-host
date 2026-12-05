@@ -2,28 +2,32 @@
 # Download every model file Sean's 21 workflows need into the host ComfyUI
 # install (~/.mtplx/comfyui/ComfyUI/models). ~230 GB total; run it detached:
 #
-#   nohup ./fetch_models.sh > ~/.mtplx/logs/comfy-fetch.log 2>&1 &
+#   nohup ./fetch_models.sh > ~/.mtplx/logs/comfy-fetch.nohup.log 2>&1 &
 #
-# Idempotent: `hf download` skips files that are already complete, every file
-# gets up to 6 attempts, and each family prints a "-DONE-" marker line when
-# all of its files are present (completion = marker/size check, never hope).
-# Gated repos (FLUX.3 Klein, LTX 2.5) need the license accepted once with the
-# host's HF account (hf auth login), like TRELLIS and H3-Video before them.
+# Strategy (measured 2026-12-05): the xet CDN throttles PER CONNECTION —
+# hf download / a single curl stream crawls at ~1 MB/s, but 8 parallel range
+# connections on one pinned CDN IP sustain ~60 MB/s. So every file is
+# downloaded in parallel chunks (64 MB each, up to 8) onto the fastest of the
+# us.aws.cdn.hf.co IPs (4 MB probe each, the q4ou-curl-fetch.sh pattern),
+# then concatenated. 230 GB should take hours, not days.
+#
+# Idempotent: a file at its expected size is skipped; each file gets 3
+# attempts; each family prints a FAMILY-DONE marker when complete. Gated
+# repos (FLUX.3 Klein, LTX 2.5) need the license accepted once with the
+# host's HF account (hf auth login) — the token in ~/.cache/huggingface/token
+# is sent with every request.
 #
 #   ./fetch_models.sh --check            # list what is missing, download nothing
 #   ./fetch_models.sh ming fibo          # only these families (or: all)
-#
-# The xet CDN is slow from this host (~1-3 MB/s, sometimes worse): if a family
-# crawls, kill it and re-run — it resumes. The curl-fetch scripts in ~/.mtplx
-# (q4ou-curl-fetch.sh template) are the fallback for single huge files.
 set -u
 
 COMFY_ROOT="${COMFY_ROOT:-$HOME/.mtplx/comfyui}"
 MODELS="$COMFY_ROOT/ComfyUI/models"
-HF="$COMFY_ROOT/.venv/bin/hf"
-[ -x "$HF" ] || HF="$(command -v hf || true)"
 LOG="${COMFY_FETCH_LOG:-$HOME/.mtplx/logs/comfy-fetch.log}"
 mkdir -p "$(dirname "$LOG")"
+TOK="$(cat "$HOME/.cache/huggingface/token" 2>/dev/null || true)"
+CHUNK_MB=64
+MAX_PAR=8
 
 # family|repo|path-in-repo|dest under models/ — dest defaults to the repo path
 # when it already starts with the right subfolder (G's mirrors need the move).
@@ -119,41 +123,142 @@ if [ "$CHECK" = 1 ]; then
   exit 0
 fi
 
-[ -x "$HF" ] || { echo "no hf CLI: install huggingface_hub into $COMFY_ROOT/.venv first"; exit 1; }
+# --- HF API: expected size per repo path (one call per repo, cached) -------
+SIZEDIR="$(mktemp -d)"
+trap 'rm -rf "$SIZEDIR"' EXIT
+repo_sizes() { # repo -> "path size" lines (cached per repo)
+  local repo="$1" f
+  f="$SIZEDIR/$(printf '%s' "$repo" | tr '/' '_')"
+  [ -s "$f" ] || curl -s -m 30 ${TOK:+-H "Authorization: Bearer $TOK"} \
+    "https://huggingface.co/api/models/$repo?blobs=true" > "$f" 2>/dev/null
+  cat "$f"
+}
 
-done_fams=""
+size_of() { # repo path -> bytes (empty when the API fails)
+  repo_sizes "$1" | awk -v p="$2" '$1==p {print $2; exit}'
+}
+
+# --- fastest CDN IP (q4ou-curl-fetch.sh pattern) ----------------------------
+fastest_ip() { # location-url -> ip ("" when probing fails)
+  local loc="$1" ips best="" bestv=0 ip v
+  ips=$(dig +short us.aws.cdn.hf.co 2>/dev/null | grep -E "^[0-9]" | sort -u | head -8)
+  for ip in $ips; do
+    v=$(curl -s -o /dev/null -w "%{speed_download}" -m 8 -r 0-4194304 \
+        --resolve "us.aws.cdn.hf.co:443:$ip" "$loc" 2>/dev/null | cut -d. -f1)
+    [ -z "$v" ] && continue
+    if [ "$v" -gt "$bestv" ]; then bestv=$v; best=$ip; fi
+  done
+  echo "$best"
+}
+
+# --- one file: parallel range chunks -> concat ------------------------------
+fetch_one() { # repo path dest -> 0 ok
+  local repo="$1" path="$2" dest="$3" target="$MODELS/$3"
+  local want url loc ip parts n try s e i total chunk
+  want=$(size_of "$repo" "$path")
+  if [ -n "$want" ] && [ -s "$target" ] && [ "$(stat -f%z "$target" 2>/dev/null || echo 0)" = "$want" ]; then
+    return 0
+  fi
+  mkdir -p "$(dirname "$target")"
+  for try in 1 2 3; do
+    loc=$(curl -s -o /dev/null -D - -m 30 ${TOK:+-H "Authorization: Bearer $TOK"} \
+          "https://huggingface.co/$repo/resolve/main/$path" | tr -d "\r" \
+          | awk 'tolower($1)=="location:" {print $2}')
+    if [ -z "$loc" ]; then
+      url="https://huggingface.co/$repo/resolve/main/$path"; ip=""
+    else
+      case "$loc" in
+        /*) url="https://huggingface.co$loc"; ip="" ;;
+        *)  url="$loc"
+            case "$loc" in *us.aws.cdn.hf.co*) ip=$(fastest_ip "$loc") ;; esac ;;
+      esac
+    fi
+    total="${want:-0}"
+    if [ "$total" = 0 ]; then
+      total=$(curl -sIL -m 30 ${TOK:+-H "Authorization: Bearer $TOK"} "$url" \
+        | awk 'tolower($1)=="content-length:" {v=$2} END {print v}' | tr -d "\r" | tail -1)
+    fi
+    # curl extras: token header (gated repos) + pinned CDN ip
+    local -a extra=()
+    [ -n "$TOK" ] && extra+=(-H "Authorization: Bearer $TOK")
+    [ -n "$ip" ] && extra+=(--resolve "us.aws.cdn.hf.co:443:$ip")
+    if [ -z "$total" ] || [ "$total" = 0 ]; then
+      # no size known: single stream, follow redirects
+      log "   $path: unknown size, single stream (attempt $try)"
+      curl -sfL -m 14400 ${extra[@]+"${extra[@]}"} -o "$target" "$url" && [ -s "$target" ] && return 0
+      sleep 10; continue
+    fi
+    chunk=$((CHUNK_MB * 1024 * 1024))
+    n=$(( (total + chunk - 1) / chunk ))
+    [ "$n" -gt "$MAX_PAR" ] && n="$MAX_PAR"
+    [ "$n" -lt 1 ] && n=1
+    chunk=$(( (total + n - 1) / n ))
+    parts="$target.parts"; rm -rf "$parts"; mkdir -p "$parts"
+    log "   $path: $((total/1024/1024)) MB in $n parallel chunk(s), ip=${ip:-direct} (attempt $try)"
+    i=0
+    while [ $i -lt $n ]; do
+      s=$((i * chunk)); e=$((s + chunk - 1)); [ "$e" -ge "$total" ] && e=$((total - 1))
+      ( curl -sfL -m 14400 ${extra[@]+"${extra[@]}"} -r "$s-$e" -o "$parts/$(printf %02d $i)" "$url" ) &
+      i=$((i + 1))
+    done
+    wait
+    if ls "$parts" 2>/dev/null | grep -q .; then
+      cat "$parts"/?? > "$target" 2>/dev/null
+      rm -rf "$parts"
+      local have; have=$(stat -f%z "$target" 2>/dev/null || echo 0)
+      if [ -n "$want" ] && [ "$have" != "$want" ]; then
+        log "   $path: size $have != $want, retrying"
+        continue
+      fi
+      [ "$have" -gt 0 ] && return 0
+    fi
+    sleep 10
+  done
+  return 1
+}
+
+safetensors_ok() { # header sanity for .safetensors (the template's check)
+  case "$1" in *.safetensors) ;; *) return 0 ;; esac
+  python3 - "$MODELS/$1" <<'EOF'
+import json, struct, sys
+p = sys.argv[1]
+try:
+    with open(p, "rb") as f:
+        n = struct.unpack("<Q", f.read(8))[0]
+        assert 8 < n < 100_000_000
+        json.loads(f.read(n))
+except Exception as e:
+    print(f"CORRUPT {p}: {e}", file=sys.stderr)
+    sys.exit(1)
+EOF
+}
+
+# --- main loop: family by family --------------------------------------------
+IN_scope_fams=""
 for line in "${FILES[@]}"; do
   IFS='|' read -r fam repo path dest <<< "$line"
   wanted "$fam" || continue
-  case " $done_fams " in *" $fam "*) continue ;; esac
-  done_fams+=" $fam"
+  case " $IN_scope_fams " in *" $fam "*) continue ;; esac
+  IN_scope_fams+=" $fam"
   log "== family $fam"
 done
 
-# download pass (grouped by family so a family finishes before the next starts)
 for line in "${FILES[@]}"; do
   IFS='|' read -r fam repo path dest <<< "$line"
   wanted "$fam" || continue
   dest="${dest:-$path}"
   target="$MODELS/$dest"
-  [ -s "$target" ] && continue
-  mkdir -p "$(dirname "$target")"
-  ok=0
-  for try in 1 2 3 4 5 6; do
-    log "-- $fam: $repo/$path (attempt $try)"
-    if "$HF" download "$repo" "$path" --local-dir "$MODELS" >>"$LOG" 2>&1; then
-      # hf places the file at <MODELS>/<path>; move it when dest differs
-      src="$MODELS/$path"
-      if [ "$src" != "$target" ]; then
-        [ -f "$src" ] && mv "$src" "$target"
-        # clean the now-empty split_files tree
-        find "$MODELS/split_files" -type d -empty -delete 2>/dev/null
-      fi
-      [ -s "$target" ] && { ok=1; break; }
+  if [ -s "$target" ]; then
+    want=$(size_of "$repo" "$path")
+    if [ -n "$want" ] && [ "$(stat -f%z "$target" 2>/dev/null || echo 0)" = "$want" ]; then continue; fi
+  fi
+  if fetch_one "$repo" "$path" "$dest"; then
+    if safetensors_ok "$dest"; then log "OK $fam: $dest"; else
+      log "BAD $fam: $dest (header check failed)"; rm -f "$target"
     fi
-    sleep 15
-  done
-  [ "$ok" = 1 ] && log "OK $fam: $dest" || log "FAIL $fam: $dest (see log above)"
+  else
+    log "FAIL $fam: $dest (3 attempts)"
+  fi
 done
 
 # GitHub-sourced file (RealESRGAN export model), resumable curl
@@ -167,7 +272,7 @@ if wanted flux_fill && [ ! -s "$MODELS/upscale_models/RealESRGAN_x4plus.pth" ]; 
 fi
 
 # per-family completion markers: a family is DONE when every its file exists
-for fam in $done_fams; do
+for fam in $IN_scope_fams; do
   if missing_files | awk -F'\t' -v f="$fam" '$1==f{found=1} END{exit !found}'; then
     log "INCOMPLETE $fam"
   else
