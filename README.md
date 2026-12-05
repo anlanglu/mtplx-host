@@ -28,7 +28,7 @@ with the vision tower, port 8007).
 **Qwen4:** Qwen's first open Qwen4 checkpoint (35B MoE, 3B active, 20B n-gram
 PLE, MTP, vision) is architecture `qwen4_moe`, which neither mtplx 2.13.3 nor
 sushi 1.9.0 can load; oMLX (`jundot/omlx`) added it day-one, so
-`qwen4.conf` sets `ENGINE=omlx` and the launcher learned an omlx branch: one
+`qwen4.conf` sets `ENGINE=omlx` (the Qwen4 packs ship their own tokenizer code, so the confs set `TRUST_REMOTE_CODE=yes`, and oMLX's Python needs `pip install xgrammar` via `/opt/homebrew/Cellar/omlx/<ver>/libexec/bin/python3.11 -m pip`; repeat after `brew upgrade omlx`) and the launcher learned an omlx branch: one
 oMLX daemon per model via a private scan dir under
 `~/.mtplx/omlx-models/<model>/`, loopback bind, and readiness = the admin
 API reporting the pack loaded (oMLX lazy-loads and evicts under memory

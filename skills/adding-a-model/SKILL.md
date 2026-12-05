@@ -134,6 +134,27 @@ fine to ship (mark them PROVISIONAL) but revisit with
 `benchmark/run.sh media`/`fit` — leases from media jobs require a router
 with no traffic; never leave a lease held.
 
+### Benchmark and size the conf (do this before declaring done)
+
+`cd ~/repos/mtplx-host/benchmark && python3 driver.py <key>[,<key2>]` on the
+host (it holds a 94 GB router lease, so chat waits; the lease queues FIFO
+behind in-flight requests, so quiet clients first). `python3 fit.py` prints
+`BASE_GB`, `KV_KIB`, context and the reason it stopped. The default ladder
+stops at 250k ("ladder top"); if a model passes it and claims more, run a
+second pass: `driver.py <key> --rungs 250000,350000,450000,520000 --max-ctx
+540000 --no-concurrency --tag _long` and read `results/<host>/<key>_long.json`
+(fit does not read tagged files). Pick CONTEXT_WINDOW ~10% below the largest
+passing rung, set KV_KIB to the raw fitted value, put the measurements in
+the conf comment, set `OMLX_MEMORY_GUARD_GB` above the peak at that window
+(Qwen4: 520k was killed by the guard), and update the installer `CONTEXT`
+map (both scripts) plus the website card window text. `bench.py` addresses
+oMLX models by PACK name (the router maps MODEL_ID); if a bench run dies at
+once with "port already in use", an orphan daemon from a failed router start
+holds the port: `pkill -f omlx-server`. Fix a failing launcher with the
+oMLX section above before benchmarking. Also: `set -e` + `pipefail` in
+`mtplx-serve.sh` make any background helper exit silently on its first
+failed command; give every command that can fail early an `|| ...`.
+
 ## 5. Router integration (`mtplx-host/mtplx-router.py`)
 
 - Specs load automatically from `model-config/*.conf` at import →
