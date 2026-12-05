@@ -59,6 +59,30 @@
   "retrieval_ok_up_to": 246821,
   "slowest_prefill_tok_s": 932.0
  },
+ "qwen4": {
+  "idle_gb": 49.81,
+  "base_gb": 58.0,
+  "kv_kib": 39,
+  "kv_kib_raw": 42.1,
+  "context": 262144,
+  "full_reserve_gb": 69.8,
+  "limited_by": "ladder top",
+  "tested_up_to": 520000,
+  "retrieval_ok_up_to": 522280,
+  "slowest_prefill_tok_s": 3148.0
+ },
+ "qwen4u": {
+  "idle_gb": 33.21,
+  "base_gb": 38.0,
+  "kv_kib": 44,
+  "kv_kib_raw": 48.0,
+  "context": 262144,
+  "full_reserve_gb": 51.3,
+  "limited_by": "ladder top",
+  "tested_up_to": 520000,
+  "retrieval_ok_up_to": 522280,
+  "slowest_prefill_tok_s": 3148.0
+ },
  "sushi": {
   "idle_gb": 67.01,
   "base_gb": 71.5,

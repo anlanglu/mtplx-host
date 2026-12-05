@@ -143,7 +143,7 @@ behind in-flight requests, so quiet clients first). `python3 fit.py` prints
 stops at 250k ("ladder top"); if a model passes it and claims more, run a
 second pass: `driver.py <key> --rungs 250000,350000,450000,520000 --max-ctx
 540000 --no-concurrency --tag _long` and read `results/<host>/<key>_long.json`
-(fit does not read tagged files). Pick CONTEXT_WINDOW ~10% below the largest
+(fit does not read tagged files). A repeated run with identical prompts is served from oMLX's on-disk prompt cache (`~/.omlx/cache`, 100+ GB) and looks ~100x faster with low memory peaks; bench.py now seeds the prompts from the clock, never trust a rerun made with `--seed`. Pick CONTEXT_WINDOW ~10% below the largest
 passing rung, set KV_KIB to the raw fitted value, put the measurements in
 the conf comment, set `OMLX_MEMORY_GUARD_GB` above the peak at that window
 (Qwen4: 520k was killed by the guard), and update the installer `CONTEXT`

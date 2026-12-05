@@ -1,0 +1,148 @@
+{
+ "key": "qwen4",
+ "model_id": "Qwen4-35B-A3B-oQ6e-mtp",
+ "port": 8008,
+ "parallel": 4,
+ "config": {
+  "CONTEXT_WINDOW": "540000",
+  "KV_QUANT": "q8",
+  "BASE_GB": "55",
+  "KV_KIB": "45",
+  "PARALLEL": "4"
+ },
+ "hardware": {
+  "type": "meta",
+  "ts": 1796432062.750262,
+  "chip": "Apple M5 Max",
+  "model": "Mac17,10",
+  "cores_total": "18 (6 Super and 12 Performance)",
+  "gpu_cores": "40",
+  "ram_gb": 128,
+  "macos": "27.3",
+  "gpu_wired_limit_mb": 0,
+  "swap_total_gb": 3.0,
+  "disk_free_gb": 6833,
+  "sampler": {
+   "slow_s": 15.0,
+   "fast_s": 5.0
+  }
+ },
+ "tested_ctx_window": 540000,
+ "started": "2026-12-04 16:54:22",
+ "rungs": [
+  {
+   "peak_sampled_gb": 63.26,
+   "peak_phys_gb": 64.15,
+   "target": 250000,
+   "answer": "9R8M7A",
+   "prompt_tokens": 250408,
+   "ttft_s": 74.44,
+   "prefill_tok_s": 3364.0,
+   "decode_tok_s": 16.9,
+   "needle_ok": true,
+   "peak_gb": 64.15,
+   "settled_gb": 50.82,
+   "swap_gb": 1.8
+  },
+  {
+   "peak_sampled_gb": 68.31,
+   "peak_phys_gb": 70.58,
+   "target": 350000,
+   "answer": "RSW6J9",
+   "prompt_tokens": 350988,
+   "ttft_s": 113.74,
+   "prefill_tok_s": 3086.0,
+   "decode_tok_s": 9.3,
+   "needle_ok": true,
+   "peak_gb": 70.58,
+   "settled_gb": 52.02,
+   "swap_gb": 1.8
+  },
+  {
+   "peak_sampled_gb": 76.19,
+   "peak_phys_gb": 76.74,
+   "target": 450000,
+   "answer": "LRP82G",
+   "prompt_tokens": 451095,
+   "ttft_s": 160.81,
+   "prefill_tok_s": 2805.0,
+   "decode_tok_s": 6.8,
+   "needle_ok": true,
+   "peak_gb": 76.74,
+   "settled_gb": 53.26,
+   "swap_gb": 1.77
+  },
+  {
+   "peak_sampled_gb": 73.48,
+   "peak_phys_gb": 82.88,
+   "target": 520000,
+   "answer": "2M465Z",
+   "prompt_tokens": 521098,
+   "ttft_s": 191.57,
+   "prefill_tok_s": 2720.0,
+   "decode_tok_s": 7.3,
+   "needle_ok": true,
+   "peak_gb": 82.88,
+   "settled_gb": 54.5,
+   "swap_gb": 1.77
+  }
+ ],
+ "load_s": 10.4,
+ "start_rc": 0,
+ "footprint_loaded_gb": 49.67,
+ "seed": 1796432076,
+ "chars_per_token": 5.05,
+ "footprint_warm_gb": 49.81,
+ "raw_probe": {
+  "id": "chatcmpl-96700811",
+  "object": "chat.completion",
+  "created": 1796432079,
+  "model": "Qwen4-35B-A3B-oQ6e-mtp",
+  "choices": [
+   {
+    "index": 0,
+    "message": {
+     "role": "assistant",
+     "content": "pong",
+     "reasoning_content": "The user asked me to reply with the single word \"pong\". I should just do that."
+    },
+    "finish_reason": "stop"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 29,
+   "completion_tokens": 21,
+   "total_tokens": 50,
+   "input_tokens": 29,
+   "output_tokens": 21,
+   "prompt_tokens_details": {
+    "cached_tokens": 25
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 19
+   },
+   "time_to_first_token": 0.07,
+   "total_time": 0.23,
+   "prompt_eval_duration": 0.07,
+   "generation_duration": 0.16,
+   "prompt_tokens_per_second": 61.26,
+   "generation_tokens_per_second": 127.98
+  }
+ },
+ "decode_short": {
+  "completion_tokens": 320,
+  "decode_tok_s": 197.6,
+  "ttft_s": 0.06
+ },
+ "decode_after_30k": {
+  "prompt_tokens": 30182,
+  "completion_tokens": 320,
+  "decode_tok_s": 154.0,
+  "prefill_tok_s": 4364.0
+ },
+ "footprint_end_gb": 56.15,
+ "phys_footprint_peak_gb": 82.88,
+ "swap_start_gb": 1.8,
+ "swap_end_gb": 1.77,
+ "finished": "2026-12-04 17:04:04"
+}
