@@ -13,13 +13,17 @@ small. The default is 5 s at 8 steps (~1.5-2.5 h); 15 s clips take
 order-of-magnitude longer and are capped by --max-duration and the job
 timeout.
 
-    POST /v1/jobs                 -> {job_id, status, position}
+    POST /v1/jobs                 -> {job_id, status, position, seed}
     GET  /v1/jobs/<id>            -> status (and position while queued)
     GET  /v1/jobs/<id>/video      -> video/mp4 when done
     GET  /v1/jobs/<id>/frame      -> first-frame PNG when done (if extracted)
     GET  /health                  -> {status: "ok", ready: bool,
                                       keyframe_ready: bool, queue: N,
                                       running: id|null}
+
+Every job gets a seed — the caller's, or a fresh random one at submit time —
+and the seed is echoed on submit and on every status read, so a clip can be
+reproduced by resubmitting with the same seed.
 
 Jobs that are still running keep a "running" status with a queue position;
 if the service restarts mid-job the job is re-queued (only while it is
@@ -123,6 +127,8 @@ DRAFT_SIZES = {
     "4x3": (512, 384),
     "3x4": (384, 512),
 }
+
+SEED_LIMIT = 2 ** 32          # the CLI's seed range; requests wrap into it
 
 
 # ---------------------------------------------------------------------------
@@ -873,7 +879,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         seed = req.get("seed")
-        if seed is not None and not isinstance(seed, int):
+        if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int)):
             self._error(400, "'seed' must be an integer")
             return
 
@@ -950,6 +956,14 @@ class Handler(BaseHTTPRequestHandler):
                     )
                     return
                 position = self.store.depth()
+                # Every job carries a seed: the caller's (wrapped into the
+                # CLI's range) or a fresh random one, so the seed reported in
+                # job status is the seed actually used and a finished clip can
+                # be reproduced by resubmitting with it.
+                if isinstance(seed, int):
+                    job_seed = seed % SEED_LIMIT
+                else:
+                    job_seed = secrets.randbelow(SEED_LIMIT)
                 data = {
                     "job_id": job_id,
                     "status": "queued",
@@ -959,17 +973,16 @@ class Handler(BaseHTTPRequestHandler):
                     "duration": duration,
                     "steps": steps,
                     "canvas": canvas,
+                    "seed": job_seed,
                     "keyframe": keyframe_name,
                     "keyframe_anchor": anchor,
                 }
-                if isinstance(seed, int):
-                    data["seed"] = seed
                 if preview:
                     data["preview"] = True
                 self.store.store(data)
                 self.store.enqueue(job_id)
-            log.info("job %s queued at position %d (key=%s)",
-                     job_id, position, self.client_key)
+            log.info("job %s queued at position %d (key=%s, seed=%d)",
+                     job_id, position, self.client_key, job_seed)
             self._json(202, {
                 "job_id": job_id,
                 "status": "queued",
@@ -977,6 +990,7 @@ class Handler(BaseHTTPRequestHandler):
                 "duration": duration,
                 "steps": steps,
                 "canvas": canvas,
+                "seed": job_seed,
                 "preview": bool(preview),
             })
         except Exception:
