@@ -228,6 +228,9 @@ omlx_trigger_load() {
   # then POST the admin load (blocks until the pack is resident, minutes for
   # a big pack; a short curl timeout abandons the load). Output goes to the
   # model log so a failure is visible there.
+  # set -e / pipefail are on: every command that may fail while the daemon is
+  # still starting needs `|| ...` or the helper silently exits (that was the
+  # bug that left oMLX models unloaded).
   local n id ids
   for n in $(seq 1 90); do
     ids=$(curl -fsS -m 3 "http://127.0.0.1:$PORT/v1/models" 2>/dev/null \
@@ -236,12 +239,12 @@ try:
     for m in json.load(sys.stdin).get("data", []):
         print(m.get("id", ""))
 except Exception:
-    pass' 2>/dev/null)
+    pass' 2>/dev/null) || ids=""
     if [ -n "$ids" ]; then
       for id in $ids; do
         echo "[mtplx-serve] loading $id" >>"$LOG"
         curl -sS -m 900 -X POST \
-          "http://127.0.0.1:$PORT/admin/api/models/$id/load" >>"$LOG" 2>&1
+          "http://127.0.0.1:$PORT/admin/api/models/$id/load" >>"$LOG" 2>&1 || true
         echo >>"$LOG"
       done
       return 0
