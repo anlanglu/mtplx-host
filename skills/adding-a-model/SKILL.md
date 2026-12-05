@@ -26,6 +26,10 @@ every 10 minutes. Host shell: `mtplx` and `brew` are not on the SSH PATH —
   it added `qwen4_moe` day one. Prefer a quant the target engine explicitly
   supports (for oMLX, oQ builds; verify exotic quants load BEFORE writing
   the conf).
+- A repo that is full-precision (check total size: BF16 ≈ 2 bytes/param) will not
+  fit the 100 GB budget: use a community MLX/oQ quant of the same model and
+  verify its `base_model` tag, and that its `.py` files hash-match a pack you
+  already approved for `trust_remote_code` (qwen4ou was added this way).
 - Naming convention: key = short (`qwen4u`), `MODEL_ORG`/`PACK` = HF org +
   repo, pack dir on host = `~/.mtplx/models/<ORG>--<PACK>`, provider =
   `mtplx-<key>`, model id = lowercase `mtplx-<something>`, display name =
@@ -36,7 +40,7 @@ every 10 minutes. Host shell: `mtplx` and `brew` are not on the SSH PATH —
 Allocate the next free port above the media services. In use:
 8000 9B, 8001 27B, 8002 35B, 8003 inkling, 8004 flashnext, 8005 video
 service, 8006 image service, 8007 sushi, 8008 qwen4, 8009 3D service,
-8010 qwen4u, 8100 router, 8199 static site. Next free: **8011+**.
+8010 qwen4u, 8011 qwen4ou, 8100 router, 8199 static site. Next free: **8012+**.
 Verify on the host: `lsof -iTCP:<port> -sTCP:LISTEN`.
 
 ## 3. Download the weights

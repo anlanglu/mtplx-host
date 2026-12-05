@@ -176,6 +176,7 @@ port_to_model = {
     8007: "mtplx-sushi (Flash-Next Unc)",
     8008: "mtplx-qwen4 (35B-A3B)",
     8010: "mtplx-qwen4u (35B-A3B uncensored)",
+    8011: "mtplx-qwen4ou (35B-A3B OpenUncensored)",
 }
 
 port_records = defaultdict(list)
