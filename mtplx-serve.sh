@@ -224,31 +224,31 @@ is_up() {
 # Idempotent: a load call on a loaded model is a no-op by design, and the
 # router-side wait loop below still decides readiness.
 omlx_trigger_load() {
-  local ids id
-  for _ in $(seq 1 30); do
-    ids=$(curl -fsS -m 3 "http://127.0.0.1:$PORT/admin/api/models" 2>/dev/null \
-      | python3 -c '
-import json, sys
+  # Wait for the daemon, list its models on the unauthenticated /v1/models,
+  # then POST the admin load (blocks until the pack is resident, minutes for
+  # a big pack; a short curl timeout abandons the load). Output goes to the
+  # model log so a failure is visible there.
+  local n id ids
+  for n in $(seq 1 90); do
+    ids=$(curl -fsS -m 3 "http://127.0.0.1:$PORT/v1/models" 2>/dev/null \
+      | python3 -c 'import json,sys
 try:
-    data = json.load(sys.stdin)
+    for m in json.load(sys.stdin).get("data", []):
+        print(m.get("id", ""))
 except Exception:
-    sys.exit(0)
-models = data if isinstance(data, list) else (data or {}).get("models") or []
-for m in models:
-    mid = m.get("id") or m.get("model_id") or m.get("name")
-    if mid:
-        print(mid)' 2>/dev/null)
+    pass' 2>/dev/null)
     if [ -n "$ids" ]; then
       for id in $ids; do
-        # A 47 GB pack takes ~10+ s to become resident and the request is
-        # abandoned (load never starts) if curl hangs up early: wait it out.
-        curl -s -m 600 -X POST \
-          "http://127.0.0.1:$PORT/admin/api/models/$id/load" >/dev/null 2>&1
+        echo "[mtplx-serve] loading $id" >>"$LOG"
+        curl -sS -m 900 -X POST \
+          "http://127.0.0.1:$PORT/admin/api/models/$id/load" >>"$LOG" 2>&1
+        echo >>"$LOG"
       done
       return 0
     fi
     sleep 2
   done
+  echo "[mtplx-serve] daemon never answered /v1/models; no load requested" >>"$LOG"
 }
 
 port_pid() { lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -t 2>/dev/null | head -1 || true; }
