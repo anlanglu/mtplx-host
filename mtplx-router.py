@@ -77,6 +77,12 @@ HOME = Path.home()
 # Where the launcher and model-config live: next to this file, so the checkout
 # can sit anywhere (on the host it is ~/repos/mtplx-host).
 SCRIPTS = Path(__file__).resolve().parent
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+try:  # background chat jobs (mtplx_chatjobs.py); the router runs without them
+    import mtplx_chatjobs
+except Exception:  # noqa: BLE001
+    mtplx_chatjobs = None
 # One launcher for every model; per-model settings live in model-config/.
 LAUNCHER = SCRIPTS / "mtplx-serve.sh"
 MODEL_CONFIG_DIR = SCRIPTS / "model-config"
@@ -1609,6 +1615,7 @@ class Handler(BaseHTTPRequestHandler):
     key_store: KeyStore
     require_auth: bool = True
     max_body: int = 16 * 1024 * 1024
+    chat_jobs = None            # mtplx_chatjobs.ChatJobs, set by cmd_serve
 
     def log_message(self, fmt: str, *args) -> None:  # noqa: A003
         log.debug("%s - %s", self.address_string(), fmt % args)
@@ -1687,6 +1694,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, info)
             return
 
+        if path == "/v1/chat/jobs" or path.startswith("/v1/chat/jobs/"):
+            self._chat_jobs_get(path)
+            return
+
         provider, backend = split_provider(path)
         allowed = self.key_store.allowed_models(self.client_key)
         if backend.rstrip("/") == "/v1/models":
@@ -1730,7 +1741,101 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._error(404, "unknown or expired lease", "not_found")
             return
+        if path.startswith("/v1/chat/jobs/"):
+            self._chat_jobs_delete(path)
+            return
         self._error(404, "unknown path", "not_found")
+
+    # -- background chat jobs (see mtplx_chatjobs.py) --------------------------
+
+    def _jobs_service(self):
+        if self.chat_jobs is None:
+            self._error(503, "background chat is not enabled on this host",
+                        "unavailable")
+            return None
+        return self.chat_jobs
+
+    def _job_id_from(self, path: str) -> tuple[str, str]:
+        rest = path[len("/v1/chat/jobs"):].strip("/")
+        head, _, tail = rest.partition("/")
+        return head, tail
+
+    def _chat_jobs_submit(self, parsed: dict) -> None:
+        svc = self._jobs_service()
+        if svc is None:
+            return
+        key = resolve_key(parsed, None)
+        if not key:
+            self._error(
+                400,
+                f"unknown model {parsed.get('model')!r}; known ids: "
+                + ", ".join(sorted(BY_MODEL_ID)),
+                "invalid_request_error",
+            )
+            return
+        allowed = self.key_store.allowed_models(self.client_key)
+        if allowed is not None and key not in allowed:
+            self._error(
+                403,
+                f"key {self.client_key} is not allowed to use model "
+                f"{BY_KEY[key].model_id}",
+                "model_not_allowed",
+            )
+            return
+        spec = BY_KEY[key]
+        if not spec.vision and count_images(parsed):
+            self._error(400, f"{spec.model_id} is text-only and cannot read "
+                             "images", "image_input_not_supported")
+            return
+        try:
+            view = svc.submit(self._bearer(), self.client_key, parsed,
+                              spec.model_id, dict(self.headers.items()))
+        except mtplx_chatjobs.JobError as exc:
+            self._error(exc.status, exc.message, exc.kind)
+            return
+        self._json(202, view)
+
+    def _chat_jobs_get(self, path: str) -> None:
+        svc = self._jobs_service()
+        if svc is None:
+            return
+        is_admin = self.client_key in ("admin", "no-auth")
+        qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        job_id, sub = self._job_id_from(path)
+        try:
+            if not job_id:
+                limit = int(qs.get("limit", ["50"])[0])
+                owner = None if is_admin else self.client_key
+                self._json(200, {"object": "list",
+                                 "data": svc.list_jobs(owner, limit)})
+                return
+            if sub == "result":
+                self._json(200, svc.result(job_id, self._bearer(),
+                                           self.client_key, is_admin))
+                return
+            if sub:
+                self._error(404, "unknown path", "not_found")
+                return
+            wait = float(qs.get("wait", ["0"])[0])
+            self._json(200, svc.status(job_id, self.client_key, is_admin, wait))
+        except ValueError:
+            self._error(400, "bad query parameter", "invalid_request_error")
+        except mtplx_chatjobs.JobError as exc:
+            self._error(exc.status, exc.message, exc.kind)
+
+    def _chat_jobs_delete(self, path: str) -> None:
+        svc = self._jobs_service()
+        if svc is None:
+            return
+        job_id, sub = self._job_id_from(path)
+        if not job_id or sub:
+            self._error(404, "unknown path", "not_found")
+            return
+        is_admin = self.client_key in ("admin", "no-auth")
+        try:
+            self._json(200, svc.delete(job_id, self.client_key, is_admin))
+        except mtplx_chatjobs.JobError as exc:
+            self._error(exc.status, exc.message, exc.kind)
 
     def do_POST(self) -> None:  # noqa: N802
         path = urllib.parse.urlparse(self.path).path
@@ -1754,6 +1859,10 @@ class Handler(BaseHTTPRequestHandler):
             parsed = json.loads(body) if body else {}
         except json.JSONDecodeError:
             self._error(400, "request body is not valid JSON", "invalid_request_error")
+            return
+
+        if path == "/v1/chat/jobs":
+            self._chat_jobs_submit(parsed)
             return
 
         if path == "/router/lease":
@@ -2351,6 +2460,19 @@ def cmd_serve(args: argparse.Namespace) -> int:
     router.start()
 
     Handler.router = router
+    if mtplx_chatjobs is not None:
+        jobs = mtplx_chatjobs.ChatJobs(
+            HOME / ".mtplx" / "chat-jobs", f"http://127.0.0.1:{args.port}",
+            retention_h=args.chat_job_retention_hours,
+        )
+        jobs.adopt()
+        jobs.start_pruner()
+        Handler.chat_jobs = jobs
+        log.info(
+            "background chat jobs %s (kept %.0f h after finishing)",
+            "on" if jobs.available() else "OFF: encryption library missing",
+            args.chat_job_retention_hours,
+        )
     server = RouterHTTPServer((args.host, args.port), Handler)
 
     RUN_DIR.mkdir(parents=True, exist_ok=True)
@@ -2744,6 +2866,8 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
         {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}}]}]}
     assert count_images(img) == 1 and count_images({"messages": []}) == 0
     assert BY_KEY["sushi"].vision
+    if mtplx_chatjobs is not None:
+        mtplx_chatjobs.selftest()
     print("selftest ok")
     return 0
 
@@ -2911,6 +3035,9 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--budget-gb", type=float, default=float(os.environ.get("MTPLX_ROUTER_BUDGET_GB", DEFAULT_BUDGET_GB)))
     s.add_argument("--margin-gb", type=float, default=float(os.environ.get("MTPLX_ROUTER_MARGIN_GB", DEFAULT_MARGIN_GB)))
     s.add_argument("--idle-timeout", type=float, default=float(os.environ.get("MTPLX_ROUTER_IDLE_S", DEFAULT_IDLE_S)))
+    s.add_argument("--chat-job-retention-hours", type=float,
+                   default=float(os.environ.get("MTPLX_CHAT_JOB_RETENTION_H", "48")),
+                   help="delete finished background chat jobs this long after they finish")
     s.add_argument("--max-wait", type=float, default=float(os.environ.get("MTPLX_ROUTER_MAX_WAIT_S", DEFAULT_MAX_WAIT_S)))
     s.add_argument("--max-queue", type=int, default=int(os.environ.get("MTPLX_ROUTER_MAX_QUEUE", DEFAULT_MAX_QUEUE)))
     s.add_argument("--no-adopt", action="store_true", help="do not take over running daemons")

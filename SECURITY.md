@@ -1,7 +1,8 @@
 # How the host protects your prompts and generated files
 
-This is the scheme for **images, video and 3D** (the job services), plus what
-happens to **chat** data. The website's *Privacy* tab says the same thing in
+This is the scheme for **images, video and 3D** (the job services) and for
+**background chat jobs** (a chat reply the host finishes even if the client
+goes away), plus what happens to ordinary **chat** data. The website's *Privacy* tab says the same thing in
 plain language; this file is the technical version. Code: `mtplx_vault.py`.
 The whole host is public for anyone to audit: https://github.com/anlanglu/mtplx-host
 (installers: https://github.com/anlanglu/mtplx-client, website:
@@ -77,9 +78,48 @@ Not protected, and we say so plainly:
 * If you lose or rotate your key, sealed jobs from the old key cannot be opened
   (they would be deleted within 48 h anyway).
 
+## Background chat jobs
+
+`POST /v1/chat/jobs` takes an ordinary chat-completions request and finishes it
+on the host even if the client disconnects (a phone app that was backgrounded,
+a laptop that went to sleep). Code: `mtplx_chatjobs.py`; the sealing is the same
+`mtplx_vault.py` used above.
+
+| Stage | On the host's disk | Readable by |
+|---|---|---|
+| Queued / running | `request.json` (messages, attached images) as a plain file in a `chmod 700` folder | the host's user account |
+| Finished (done, failed, cancelled) | `request.json.sealed`, `result.json.sealed`; `job.json` holds only metadata | only the key that created the job |
+| 48 h after finishing (`--chat-job-retention-hours`, env `MTPLX_CHAT_JOB_RETENTION_H`) | folder deleted by the pruner (every 5 min) | no one |
+
+* **Same lock, same key.** The job stores the public half derived from the
+  caller's API key; on finish the request and reply are sealed to it and the
+  plain files are removed. Only the owner's key opens the result; the admin
+  key gets 403 for another key's job, and another key gets 404. The admin can
+  list job metadata (id, status, owner name, model, times, token counts).
+* **No 1-hour post-download clock.** Unlike media jobs, a chat reply can be
+  fetched again until the 48 h mark (another device, a retry), and the client
+  may delete it sooner with `DELETE /v1/chat/jobs/<id>`. The sealed data is
+  unreadable to anyone without the key, so the longer window is a convenience,
+  not an exposure; raise or lower it with the flag above.
+* **The key is held in memory only.** A worker replays the request against the
+  router's own loopback endpoint with the owner's key, so queueing, model
+  classes, memory admission and usage logging behave exactly as for a normal
+  chat. The key is never written to disk, so a router restart cannot resume a
+  job: at start-up unfinished jobs are marked failed (and sealed) with
+  "interrupted by a host restart" and the client submits again.
+* **Fails closed.** If the `cryptography` library cannot be imported by the
+  router's Python, `POST /v1/chat/jobs` returns 503 and nothing is stored.
+* **Not protected** (as for media): a queued or running job's request is
+  plain on disk until it finishes; the host sees the prompt and key in memory
+  while it works; the model server's own prefix cache and reply debug files
+  (next section) are written for these requests exactly as for a normal chat
+  and are not sealed. Metadata in the clear: job id, status, key name, model,
+  created/finished/downloaded times, token counts, a short error string.
+* Limits: 8 unfinished jobs per key, 32 across the host, 200 stored per key.
+
 ## Chat
 
-Chat conversations live on **your** computer; the host receives them with each
+Ordinary (streaming) chat conversations live on **your** computer; the host receives them with each
 request and keeps no transcript or request log with prompt text (the usage log
 holds key name, model, token counts and timings only). Two things the model
 server writes do contain conversation content, and both are deleted 48 hours
@@ -103,6 +143,12 @@ roughly two minutes for a 100,000-token session).
   `"at_rest_encryption": true` when the library loaded. If it says `false`
   new jobs are **not** sealed; fix the venv (`pip install cryptography`) and
   restart. The three venvs used by the launchd jobs each need it.
+* Background chat jobs need `cryptography` in the **router's** Python (the
+  launchd job runs `/usr/bin/python3`; install with
+  `/usr/bin/python3 -m pip install --user cryptography`). The router logs
+  `background chat jobs on (kept 48 h after finishing)` at start-up, or `OFF:
+  encryption library missing`. `./mtplx-router.sh selftest` runs the job
+  tests when the library is present and says so when it is skipped.
 * Jobs submitted before this scheme have no `pub` or `finished` stamp. They are
   left alone by the pruner; delete them by hand when you decide to
   (`find <service-out> -maxdepth 1 -mtime +2 -exec rm -rf {} +`).

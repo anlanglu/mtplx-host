@@ -366,6 +366,33 @@ is on the host:
 `REMBG_MODEL=briaai/RMBG-2.0`; the default remover is the ungated BiRefNet).
 The first run downloads ~15 GB of weights.
 
+### Background chat jobs (replies that survive a disconnect)
+
+A normal chat is a streaming request, so if the client goes away (a phone app
+sent to the background, a closed laptop) the reply is lost. A chat job is the
+same request submitted once and finished by the host. Authenticate with a
+router key, exactly as for chat. Code: `mtplx_chatjobs.py` (security model in
+`SECURITY.md`, "Background chat jobs").
+
+| Call | What it does |
+|---|---|
+| `POST /v1/chat/jobs` | body = a chat-completions request (`model`, `messages`, tools, images as usual); `stream` is ignored. 202 + `{"id": "chatjob_...", "status": "queued"}` |
+| `GET /v1/chat/jobs/<id>` | status `queued` / `running` / `done` / `failed` / `cancelled`, `output_chars` while running, `usage`, `error`, `expires` once finished. `?wait=<s>` (max 30) long-polls until it finishes |
+| `GET /v1/chat/jobs/<id>/result` | the finished `chat.completion` JSON, opened in memory with your key; 409 if not finished or failed |
+| `GET /v1/chat/jobs` | your jobs, newest first (metadata only; the admin key sees everyone's metadata, never content) |
+| `DELETE /v1/chat/jobs/<id>` | cancels a running job (it also leaves the router queue) or deletes a finished one now |
+
+The request is finished by replaying it against the router itself, so model
+classes, queueing, memory admission and usage logging are the normal ones
+(usage rows carry the purpose `background_chat`). A busy queue is retried for
+up to 4 hours. Finished jobs are sealed to the owner's key at once and
+deleted 48 hours after they finish (`--chat-job-retention-hours`, env
+`MTPLX_CHAT_JOB_RETENTION_H`). Unfinished jobs are failed when the router
+restarts (the key was only in memory), so the client resubmits. The feature
+needs `cryptography` in the router's Python: `/usr/bin/python3 -m pip install
+--user cryptography`; without it the endpoint answers 503 and nothing is
+stored.
+
 ### Memory leases (image, video and 3D)
 
 Those three services are not router models, but their working sets are huge
