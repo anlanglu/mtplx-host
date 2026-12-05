@@ -403,9 +403,18 @@ def run_case(base, case, timeout_s, port):
 
 
 def router_idle(base_router="http://127.0.0.1:8100"):
-    """(ok, why) — the host guard from media.py; None when no router answers."""
+    """(ok, why) — the host guard from media.py; None when no router answers.
+    /router/status needs the admin key like everywhere else."""
+    headers = {}
     try:
-        st = json.loads(urllib.request.urlopen(base_router + "/router/status", timeout=5).read())
+        key = open(os.path.expanduser("~/.mtplx/router.key")).read().strip()
+        if key:
+            headers["Authorization"] = "Bearer " + key
+    except OSError:
+        pass
+    try:
+        req = urllib.request.Request(base_router + "/router/status", headers=headers)
+        st = json.loads(urllib.request.urlopen(req, timeout=5).read())
     except Exception:
         return None, "no router on this machine"
     if st.get("active"):
