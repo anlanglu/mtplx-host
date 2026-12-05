@@ -156,11 +156,9 @@ fastest_ips() { # location-url -> up to TOP_IPS ips, fastest first, one per line
 # --- one file: parallel range chunks -> concat ------------------------------
 fetch_one() { # repo path dest -> 0 ok
   local repo="$1" path="$2" dest="$3" target="$MODELS/$3"
-  local want url loc ips nips try s e i total chunk ipx nip
+  local want url loc ips nips try s e i total chunk have sets ipx nip
   want=$(size_of "$repo" "$path")
-  if [ -n "$want" ] && [ -s "$target" ] && [ "$(stat -f%z "$target" 2>/dev/null || echo 0)" = "$want" ]; then
-    return 0
-  fi
+  [ -n "$want" ] || log "   $path: size API failed for $repo (will use HEAD content-length)"
   mkdir -p "$(dirname "$target")"
   for try in 1 2 3; do
     loc=$(curl -s -o /dev/null -D - -m 30 ${TOK:+-H "Authorization: Bearer $TOK"} \
@@ -175,11 +173,14 @@ fetch_one() { # repo path dest -> 0 ok
             case "$loc" in *us.aws.cdn.hf.co*) ips=$(fastest_ips "$loc") ;; esac ;;
       esac
     fi
+    # authoritative size: the API value, else the stream's content-length
     total="${want:-0}"
     if [ "$total" = 0 ]; then
       total=$(curl -sIL -m 30 ${TOK:+-H "Authorization: Bearer $TOK"} "$url" \
         | awk 'tolower($1)=="content-length:" {v=$2} END {print v}' | tr -d "\r" | tail -1)
     fi
+    have=$(stat -f%z "$target" 2>/dev/null || echo 0)
+    if [ -n "$total" ] && [ "$have" = "$total" ]; then return 0; fi
     # curl extras: token header (gated repos); the CDN ip is per-chunk below
     local -a extra=()
     [ -n "$TOK" ] && extra+=(-H "Authorization: Bearer $TOK")
@@ -196,8 +197,9 @@ fetch_one() { # repo path dest -> 0 ok
     chunk=$(( (total + n - 1) / n ))
     nips=$(printf '%s\n' $ips | grep -c . 2>/dev/null || echo 0)
     [ "$nips" -lt 1 ] && nips=0
+    sets=$nips; [ "$sets" -lt 1 ] && sets=1
     parts="$target.parts"; rm -rf "$parts"; mkdir -p "$parts"
-    log "   $path: $((total/1024/1024)) MB in $n parallel chunk(s) over $((nips + 1)) connection set(s), attempt $try"
+    log "   $path: $((total/1024/1024)) MB in $n parallel chunk(s) over $sets connection set(s), attempt $try"
     i=0
     while [ $i -lt $n ]; do
       s=$((i * chunk)); e=$((s + chunk - 1)); [ "$e" -ge "$total" ] && e=$((total - 1))
@@ -216,12 +218,12 @@ fetch_one() { # repo path dest -> 0 ok
     if ls "$parts" 2>/dev/null | grep -q .; then
       cat "$parts"/?? > "$target" 2>/dev/null
       rm -rf "$parts"
-      local have; have=$(stat -f%z "$target" 2>/dev/null || echo 0)
-      if [ -n "$want" ] && [ "$have" != "$want" ]; then
-        log "   $path: size $have != $want, retrying"
+      have=$(stat -f%z "$target" 2>/dev/null || echo 0)
+      if [ "$have" != "$total" ]; then
+        log "   $path: size $have != $total, retrying"
         continue
       fi
-      [ "$have" -gt 0 ] && return 0
+      return 0
     fi
     sleep 10
   done
