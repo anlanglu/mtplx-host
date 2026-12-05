@@ -377,16 +377,42 @@ router key, exactly as for chat. Code: `mtplx_chatjobs.py` (security model in
 | Call | What it does |
 |---|---|
 | `POST /v1/chat/jobs` | body = a chat-completions request (`model`, `messages`, tools, images as usual); `stream` is ignored. 202 + `{"id": "chatjob_...", "status": "queued"}` |
-| `GET /v1/chat/jobs/<id>` | status `queued` / `running` / `done` / `failed` / `cancelled`, `output_chars` while running, `usage`, `error`, `expires` once finished. `?wait=<s>` (max 30) long-polls until it finishes |
+| `GET /v1/chat/jobs/<id>` | `status` (`queued` / `running` / `done` / `failed` / `cancelled`), `phase` (`waiting` for the main queue to clear, `queued`, `running`), `output_chars`, `preempted`, `usage`, `error`, `expires`. `?wait=<s>` (max 30) long-polls until it finishes |
+| `GET /v1/chat/jobs/<id>/events` | the reply as live SSE with `id:` numbers; reconnect with `?from=<n>` or the standard `Last-Event-ID` header to continue. A reader that arrives after the job finished gets the sealed result replayed. Owner only |
 | `GET /v1/chat/jobs/<id>/result` | the finished `chat.completion` JSON, opened in memory with your key; 409 if not finished or failed |
 | `GET /v1/chat/jobs` | your jobs, newest first (metadata only; the admin key sees everyone's metadata, never content) |
 | `DELETE /v1/chat/jobs/<id>` | cancels a running job (it also leaves the router queue) or deletes a finished one now |
 
+**Resumable chat (for clients that stream, e.g. OpenCode).** Send an ordinary
+streaming request to `/<provider>/v1/chat/completions` with the header
+`x-mtplx-resume: <key>` (any string up to 128 characters of `A-Za-z0-9_.:-`,
+e.g. a hash of the session id and request). The request runs as a job and
+streams as usual. If the client drops and retries with the same key it
+reattaches to the running job and gets the whole reply, with no second
+generation; a retry after the job finished gets the reply replayed. Without
+the encryption library, or for any request the job service cannot take, the
+header is ignored and it is a normal chat. A resumable job is deleted 15
+minutes after the client has read the reply, or 2 hours after it finished if
+nobody did.
+
+**Background queue.** A job nobody is watching never costs a real chat time:
+- A job is *foreground* while someone is attached to it (an open events
+  stream, or the live reader of a resumable chat), otherwise *background*.
+- A background job does not enter the router queue while real chats are
+  waiting; it waits (`phase: waiting`) and starts when the main queue is empty.
+  With nothing waiting it just runs to completion.
+- If a real chat has waited 60 s (`--chat-job-grace`) behind a running or
+  queued background job, that job is cancelled and starts over later. Only a
+  chat genuinely blocked by it counts (its model's slots full, or memory held
+  by background-only models); a model load never triggers it.
+- After 15 min of waiting (`--chat-job-promote`), or after 2 preemptions, a job
+  joins the regular queue and is never preempted again, so every job finishes.
+
 The request is finished by replaying it against the router itself, so model
 classes, queueing, memory admission and usage logging are the normal ones
-(usage rows carry the purpose `background_chat`). A busy queue is retried for
-up to 4 hours. Finished jobs are sealed to the owner's key at once and
-deleted 48 hours after they finish (`--chat-job-retention-hours`, env
+(usage rows carry the purpose `background_chat` or `resumable_chat`). Finished
+background jobs are sealed to the owner's key at once and deleted 48 hours
+after they finish (`--chat-job-retention-hours`, env
 `MTPLX_CHAT_JOB_RETENTION_H`). Unfinished jobs are failed when the router
 restarts (the key was only in memory), so the client resubmits. The feature
 needs `cryptography` in the router's Python: `/usr/bin/python3 -m pip install

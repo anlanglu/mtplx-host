@@ -91,6 +91,12 @@ a laptop that went to sleep). Code: `mtplx_chatjobs.py`; the sealing is the same
 | Finished (done, failed, cancelled) | `request.json.sealed`, `result.json.sealed`; `job.json` holds only metadata | only the key that created the job |
 | 48 h after finishing (`--chat-job-retention-hours`, env `MTPLX_CHAT_JOB_RETENTION_H`) | folder deleted by the pruner (every 5 min) | no one |
 
+A *resumable* job (a streaming chat sent with the `x-mtplx-resume` header, see
+the README) follows the same stages but is deleted sooner: 15 minutes after the
+client has read the whole reply, or 2 hours after it finished if nobody did.
+Its resume key (the client's own string, normally a hash) is kept in the clear
+in `job.json` so a retry can find the job.
+
 * **Same lock, same key.** The job stores the public half derived from the
   caller's API key; on finish the request and reply are sealed to it and the
   plain files are removed. Only the owner's key opens the result; the admin
@@ -101,6 +107,11 @@ a laptop that went to sleep). Code: `mtplx_chatjobs.py`; the sealing is the same
   may delete it sooner with `DELETE /v1/chat/jobs/<id>`. The sealed data is
   unreadable to anyone without the key, so the longer window is a convenience,
   not an exposure; raise or lower it with the flag above.
+* **The reply text is in memory while it is generated.** To let a client
+  reconnect mid-reply, the host keeps the chunks received so far in this
+  process's memory (never on disk) until the job finishes; after that only the
+  sealed copy exists. Readers of the live stream (`/events`, or the resumable
+  chat) are owner-only.
 * **The key is held in memory only.** A worker replays the request against the
   router's own loopback endpoint with the owner's key, so queueing, model
   classes, memory admission and usage logging behave exactly as for a normal
@@ -115,7 +126,12 @@ a laptop that went to sleep). Code: `mtplx_chatjobs.py`; the sealing is the same
   (next section) are written for these requests exactly as for a normal chat
   and are not sealed. Metadata in the clear: job id, status, key name, model,
   created/finished/downloaded times, token counts, a short error string.
-* Limits: 8 unfinished jobs per key, 32 across the host, 200 stored per key.
+* **Queue behaviour** (not a privacy matter, but it explains what you may see):
+  background jobs wait for the main queue to clear, yield to a real chat that
+  has waited 60 s behind them (they start over later), and after 15 minutes of
+  waiting or 2 preemptions join the regular queue for good. A cancelled run is
+  discarded; nothing partial is stored.
+* Limits: 16 unfinished jobs per key, 64 across the host, 200 stored per key.
 
 ## Chat
 

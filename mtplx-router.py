@@ -1157,6 +1157,7 @@ class Router:
                                     "client": head.client,
                                     "path": head.backend_path,
                                     "started": now,
+                                    "job": head.meta.get("job"),
                                 }
                                 head.event.set()
                                 self.lock.notify_all()
@@ -1225,6 +1226,45 @@ class Router:
             except Exception:  # noqa: BLE001
                 log.exception("scheduler error")
                 time.sleep(1.0)
+
+    def head_blockers(self) -> dict | None:
+        """Why the request at the head of the queue cannot start yet.
+
+        Read-only; used by background chat jobs to decide whether a running
+        background job is what a waiting chat is stuck behind. ``kind`` is
+        ``slots`` (its model is at its parallel limit; ``models`` = that
+        model), ``memory`` (no room and nothing idle to evict; ``models`` =
+        the other models holding memory with requests in flight), ``loading``
+        (a model is starting or stopping: nothing a job could change) or
+        ``ok`` (it can be admitted on the next scheduler pass).
+        """
+        with self.lock:
+            if not self.pending:
+                return None
+            head = self.pending[0]
+            st = self.models[head.key]
+            spec = st.spec
+            out = {"seq": head.seq, "key": head.key, "created": head.created,
+                   "kind": "ok", "models": []}
+            if st.status in ("starting", "stopping"):
+                out["kind"] = "loading"
+                return out
+            if st.status == "ready":
+                if st.active >= spec.parallel:
+                    out.update(kind="slots", models=[head.key])
+                    return out
+                need = kv_bytes(head.tokens, spec)
+            else:
+                need = spec.base_bytes + kv_bytes(head.tokens, spec)
+            if self._fits(need):
+                return out
+            if self._victim(exclude=head.key) is not None:
+                out["kind"] = "ok"          # the scheduler will evict an idle model
+                return out
+            out.update(kind="memory", models=[
+                k for k, m in self.models.items()
+                if k != head.key and m.status == "ready" and m.active > 0])
+            return out
 
     # -- reporting --------------------------------------------------------
 
@@ -1813,6 +1853,17 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, svc.result(job_id, self._bearer(),
                                            self.client_key, is_admin))
                 return
+            if sub == "events":
+                start = int(qs.get("from", ["0"])[0])
+                last_id = (self.headers.get("Last-Event-ID") or "").strip()
+                if last_id.isdigit():
+                    start = int(last_id) + 1      # SSE reconnect convention
+                svc.reader_check(job_id, self.client_key)
+                gen = svc.iter_events(job_id, self._bearer(), self.client_key,
+                                      start=start, with_ids=True)
+                self._stream_job_frames(gen, svc, job_id, counted=False,
+                                        consume=False)
+                return
             if sub:
                 self._error(404, "unknown path", "not_found")
                 return
@@ -1836,6 +1887,67 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, svc.delete(job_id, self.client_key, is_admin))
         except mtplx_chatjobs.JobError as exc:
             self._error(exc.status, exc.message, exc.kind)
+
+    def _stream_job_frames(self, gen, svc, job_id: str, counted: bool,
+                           consume: bool) -> None:
+        """Write a job's SSE frames to this connection. Headers go out first
+        so the client sees a live stream while the job waits in the queue. A
+        dropped connection just detaches the reader; the job carries on."""
+        started = False
+        try:
+            self._sse_start()
+            started = True
+            for frame in gen:
+                self.wfile.write(frame)
+                self.wfile.flush()
+            if consume:
+                svc.mark_consumed(job_id)
+        except mtplx_chatjobs.JobError as exc:
+            try:
+                self._sse({"error": {"message": exc.message, "type": exc.kind}})
+            except OSError:
+                pass
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            log.info("job reader for %s disconnected; the job continues", job_id)
+        finally:
+            gen.close()
+            if counted and not started:
+                svc.release_reader(job_id)
+
+    def _resumable_chat(self, parsed: dict, provider, resume_hdr: str) -> bool:
+        """Opt-in resumable chat: the request runs as a job so that a client
+        that drops and retries with the same ``x-mtplx-resume`` key reattaches
+        to the reply instead of starting over. Returns False to fall back to a
+        normal streaming chat (no encryption library, unknown model, caps...)."""
+        svc = self.chat_jobs
+        if svc is None or not svc.available() or not self.require_auth:
+            return False
+        raw = self._bearer()
+        rk = mtplx_chatjobs.clean_resume_key(resume_hdr)
+        key = resolve_key(parsed, provider)
+        if not raw or not rk or not key or self.router.dry_run:
+            return False
+        allowed = self.key_store.allowed_models(self.client_key)
+        if allowed is not None and key not in allowed:
+            return False
+        spec = BY_KEY[key]
+        if not spec.vision and count_images(parsed):
+            return False
+        existing = svc.find_resumable(self.client_key, rk)
+        counted = existing is None
+        if existing is not None:
+            job_id = existing["id"]
+        else:
+            try:
+                view = svc.submit(raw, self.client_key, parsed, spec.model_id,
+                                  dict(self.headers.items()), mode="resumable",
+                                  resume_key=rk, model_key=key)
+            except mtplx_chatjobs.JobError:
+                return False
+            job_id = view["id"]
+        gen = svc.iter_events(job_id, raw, self.client_key, counted=counted)
+        self._stream_job_frames(gen, svc, job_id, counted=counted, consume=True)
+        return True
 
     def do_POST(self) -> None:  # noqa: N802
         path = urllib.parse.urlparse(self.path).path
@@ -1864,6 +1976,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/v1/chat/jobs":
             self._chat_jobs_submit(parsed)
             return
+
+        resume_hdr = self.headers.get("x-mtplx-resume")
+        if (resume_hdr and parsed.get("stream") and self.chat_jobs is not None
+                and backend.rstrip("/").endswith("/chat/completions")):
+            if self._resumable_chat(parsed, provider, resume_hdr):
+                return
 
         if path == "/router/lease":
             if not self._lease_authorized():
@@ -1939,6 +2057,15 @@ class Handler(BaseHTTPRequestHandler):
                 purpose_hdr = hval
                 break
         purpose = re.sub(r"[^a-z0-9_-]", "", purpose_hdr.lower())[:32]
+        # Background chat jobs tag their loopback requests so the job manager
+        # can tell its own requests from real chats (see mtplx_chatjobs.py).
+        # Not a trust boundary: a client can only demote or mislabel itself.
+        job_hdr = jobclass_hdr = ""
+        for hname, hval in headers.items():
+            if hname.lower() == "x-mtplx-job":
+                job_hdr = re.sub(r"[^A-Za-z0-9_-]", "", hval)[:48]
+            elif hname.lower() == "x-mtplx-class":
+                jobclass_hdr = re.sub(r"[^a-z]", "", hval.lower())[:12]
         deadline = time.time() + self.router.max_wait_s
 
         # Streaming clients get headers and keepalives immediately, so a long
@@ -1994,6 +2121,10 @@ class Handler(BaseHTTPRequestHandler):
             )
             if purpose:
                 req.meta["purpose"] = purpose
+            if job_hdr:
+                req.meta["job"] = job_hdr
+            if jobclass_hdr:
+                req.meta["jobclass"] = jobclass_hdr
 
             # -- usage tracking: queued -------------------------------------
             self.router.usage.record(UsageEntry(
@@ -2463,15 +2594,18 @@ def cmd_serve(args: argparse.Namespace) -> int:
     if mtplx_chatjobs is not None:
         jobs = mtplx_chatjobs.ChatJobs(
             HOME / ".mtplx" / "chat-jobs", f"http://127.0.0.1:{args.port}",
-            retention_h=args.chat_job_retention_hours,
+            retention_h=args.chat_job_retention_hours, router=router,
+            grace_s=args.chat_job_grace, promote_s=args.chat_job_promote,
         )
         jobs.adopt()
-        jobs.start_pruner()
+        jobs.start()
         Handler.chat_jobs = jobs
         log.info(
-            "background chat jobs %s (kept %.0f h after finishing)",
+            "background chat jobs %s (kept %.0f h after finishing; yield to a "
+            "waiting chat after %.0f s; join the regular queue after %.0f s)",
             "on" if jobs.available() else "OFF: encryption library missing",
-            args.chat_job_retention_hours,
+            args.chat_job_retention_hours, args.chat_job_grace,
+            args.chat_job_promote,
         )
     server = RouterHTTPServer((args.host, args.port), Handler)
 
@@ -2726,6 +2860,30 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     r3.enqueue("35b", 1000, b"{}", "/v1/chat/completions", {},
                provider="mtplx-35b", model_id="mtplx-qwen36-35b-a3b-optimized-balance")
     assert r3.queue_full()
+
+    # head_blockers(): why the head of the queue cannot start (read by the
+    # background chat job policy)
+    rb = Router(dry_run=True, adopt=False)
+    assert rb.head_blockers() is None
+    for k in ("9b", "27b"):
+        rb.models[k].status = "ready"
+        rb.models[k].base_bytes = BY_KEY[k].base_bytes
+        rb.models[k].last_used = 1.0
+    sp = BY_KEY["27b"]
+    rb.enqueue("27b", 1000, b"{}", "/v1/chat/completions", {},
+               provider=sp.provider, model_id=sp.model_id)
+    rb.models["27b"].active = sp.parallel
+    hb = rb.head_blockers()
+    assert hb["kind"] == "slots" and hb["models"] == ["27b"], hb
+    rb.models["27b"].active = 0
+    rb._fits = lambda need: False                  # no room, and...
+    rb.models["9b"].active = 1                     # ...the only other model is busy
+    hb = rb.head_blockers()
+    assert hb["kind"] == "memory" and hb["models"] == ["9b"], hb
+    rb.models["9b"].active = 0                     # an idle model can be evicted
+    assert rb.head_blockers()["kind"] == "ok"
+    rb.models["27b"].status = "starting"
+    assert rb.head_blockers()["kind"] == "loading"
 
     # an unfinished download is rejected before anything is evicted
     missing = Spec(
@@ -3038,6 +3196,12 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--chat-job-retention-hours", type=float,
                    default=float(os.environ.get("MTPLX_CHAT_JOB_RETENTION_H", "48")),
                    help="delete finished background chat jobs this long after they finish")
+    s.add_argument("--chat-job-grace", type=float,
+                   default=float(os.environ.get("MTPLX_CHAT_JOB_GRACE_S", "60")),
+                   help="a real chat waits this long behind background chat jobs before they yield")
+    s.add_argument("--chat-job-promote", type=float,
+                   default=float(os.environ.get("MTPLX_CHAT_JOB_PROMOTE_S", "900")),
+                   help="a background chat job waiting this long joins the regular queue")
     s.add_argument("--max-wait", type=float, default=float(os.environ.get("MTPLX_ROUTER_MAX_WAIT_S", DEFAULT_MAX_WAIT_S)))
     s.add_argument("--max-queue", type=int, default=int(os.environ.get("MTPLX_ROUTER_MAX_QUEUE", DEFAULT_MAX_QUEUE)))
     s.add_argument("--no-adopt", action="store_true", help="do not take over running daemons")
