@@ -1,0 +1,524 @@
+#!/usr/bin/env python3
+"""Run Sean's 21 ComfyUI workflows against a local ComfyUI and record the numbers.
+
+The Mac-side twin of `benchmark/media.py`, same shape: one job at a time,
+fixed cases, wall time + memory per case, results JSON under
+`benchmark/results/<host>/comfy-*.json`. What is being compared is the
+HARDWARE: both machines run the identical workflow graphs (vendored from
+comfyui-agent-kit-v2) with the identical prompts, seeds and sizes from
+`cases.json`, so Sean's RTX 5090 box and this M5 Max host produce numbers
+that differ only by system. `compare.py` joins the two result files.
+
+Runs on macOS (host) and Windows (Sean's box — he has the kit and OpenCode;
+this script is stdlib-only, Python 3.10+). It talks to ComfyUI's HTTP API
+directly (default http://127.0.0.1:8188), the same API the comfyui MCP server
+uses; no MCP, no extra packages.
+
+usage:
+  comfy_bench.py                 # all 21 cases, in cases.json order
+  comfy_bench.py --only ltx_2_5  # one family or case name (comma-separated)
+  comfy_bench.py --check         # ComfyUI up? graphs + fixtures present?
+  comfy_bench.py --list          # the case table
+  comfy_bench.py --resume        # keep finished cases from the previous run
+  comfy_bench.py --base URL --out FILE --timeout S --force
+
+Fairness rules (same spirit as media.py):
+  - the host's router must be idle (no active requests, empty queue, no
+    leases) unless --force; Sean's machine has no router, so the guard
+    skips itself when port 8100 does not answer;
+  - ComfyUI's own queue must be empty before each case;
+  - cases run grouped by family (cases.json order) so model swaps are
+    minimal; the first case of each family is recorded `cold: true`
+    (it pays the model load — compare warm numbers, or run --resume
+    twice and keep the second run).
+"""
+import argparse, copy, hashlib, json, os, platform, re, subprocess, sys
+import threading, time, urllib.request, urllib.parse, uuid
+
+SUITE = os.path.dirname(os.path.abspath(__file__))
+CASES = os.path.join(SUITE, "cases.json")
+VIDEO_TYPES = ("t2v", "i2v")
+SAVE_ADVANCED = ("SaveImageAdvanced", "SaveVideo", "SaveAudioAdvanced")
+
+
+# ------------------------------------------------------------------ helpers
+def http(base, method, path, body=None, raw=None, headers=None, timeout=60):
+    url = base + path
+    data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
+    hdr = {"Content-Type": "application/json"}
+    hdr.update(headers or {})
+    req = urllib.request.Request(url, data, hdr, method=method)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        out = r.read()
+    return out if raw is not None else json.loads(out)
+
+
+def sh(cmd, timeout=60):
+    return subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout)
+
+
+def sysctl(name):
+    return sh(f"sysctl -n {name} 2>/dev/null").stdout.strip()
+
+
+def hwinfo():
+    """{chip, ram_gb} — the same shape as the rest of the benchmark results."""
+    if platform.system() == "Darwin":
+        chip = sysctl("machdep.cpu.brand_string") or "Apple Silicon"
+        ram = int(sysctl("hw.memsize") or 0)
+        return {"chip": chip, "ram_gb": round(ram / 2**30)}
+    chip = ""
+    r = sh("nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null")
+    if r.returncode == 0 and r.stdout.strip():
+        chip = r.stdout.splitlines()[0].strip()
+    if not chip:
+        chip = platform.processor() or platform.machine() or "pc"
+    ram = 0
+    try:  # Windows: GlobalMemoryStatusEx via ctypes; macOS: sysctl
+        import ctypes
+        class MEMORYSTATUSEX(ctypes.Structure):
+            _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                        ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                        ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                        ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+        st = MEMORYSTATUSEX(); st.dwLength = ctypes.sizeof(st)
+        ctypes.windll.psapi.GlobalMemoryStatusEx(ctypes.byref(st))
+        ram = st.ullTotalPhys
+    except Exception:
+        ram = int(sysctl("hw.memsize") or 0)
+    return {"chip": chip, "ram_gb": round(ram / 2**30) if ram else 0}
+
+
+def host_id(hw):
+    """M5Max-128GB / RTX5090-64GB — same convention as bench.host_id."""
+    chip = re.sub(r"(?i)^apple |^nvidia geforce ", "", hw.get("chip") or "unknown")
+    chip = "".join(c for c in chip if c.isalnum())
+    return f"{chip}-{hw.get('ram_gb')}GB"
+
+
+def listener_pid(port):
+    if platform.system() == "Darwin":
+        out = sh(f"lsof -tiTCP:{port} -sTCP:LISTEN | head -1").stdout.strip()
+        return int(out) if out else 0
+    out = sh(f'netstat -aon | findstr ":{port}" | findstr LISTENING').stdout
+    for line in out.splitlines():
+        parts = line.split()
+        if parts:
+            return int(parts[-1])
+    return 0
+
+
+def tree_pids(root):
+    out = sh("ps -axo pid=,ppid=" if platform.system() == "Darwin"
+             else "wmic process get processid,parentprocessid /format:csv").stdout
+    kids = {}
+    for line in out.splitlines():
+        try:
+            if platform.system() == "Darwin":
+                p, pp = map(int, line.split())
+            else:  # csv: Node,CommandLine,...,ParentProcessId,ProcessId -> last two are messy; use tasklist fallback
+                parts = [x.strip() for x in line.split(",")]
+                if len(parts) < 3 or not parts[-1].isdigit():
+                    continue
+                p, pp = int(parts[-1]), int(parts[-2])
+        except ValueError:
+            continue
+        kids.setdefault(pp, []).append(p)
+    seen, todo = set(), [root]
+    while todo:
+        p = todo.pop()
+        if p not in seen:
+            seen.add(p)
+            todo += kids.get(p, [])
+    return seen
+
+
+class MemSampler(threading.Thread):
+    """Peak memory while a case runs. macOS: vm_stat + ioreg + footprint (as
+    media.py). Windows: nvidia-smi VRAM + GlobalMemoryStatusEx; per-process
+    footprint is macOS-only and stays null."""
+
+    def __init__(self, port):
+        super().__init__(daemon=True)
+        self.port, self.stop_ev = port, threading.Event()
+        self.macos = platform.system() == "Darwin"
+        self.pid = listener_pid(port) if self.macos else 0
+        self.base = self._sys_gb()
+        self.sys_peak = self.tree_peak = self.gpu_peak = 0.0
+        self.gpu_min = self._gpu_gb()
+
+    def _sys_gb(self):
+        if self.macos:
+            out = sh("vm_stat").stdout
+            m = re.search(r"page size of (\d+)", out)
+            if not m:
+                return 0.0
+            ps = int(m.group(1))
+            g = lambda k: int(re.search(rf"{k}:\s+(\d+)\.", out).group(1)) * ps / 1e9  # noqa: E731
+            return g("Anonymous pages") + g("Pages wired down") + g("Pages occupied by compressor")
+        try:
+            import ctypes
+            class MSX(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                            ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                            ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                            ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                            ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+            st = MSX(); st.dwLength = ctypes.sizeof(st)
+            ctypes.windll.psapi.GlobalMemoryStatusEx(ctypes.byref(st))
+            return (st.ullTotalPhys - st.ullAvailPhys) / 1e9
+        except Exception:
+            return 0.0
+
+    def _gpu_gb(self):
+        if self.macos:
+            out = sh("ioreg -r -d 1 -c AGXAccelerator").stdout
+            m = re.search(r'"Alloc system memory"=(\d+)', out)
+            return int(m.group(1)) / 1e9 if m else 0.0
+        r = sh("nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits 2>/dev/null")
+        try:
+            return float(r.stdout.splitlines()[0].strip()) / 1024
+        except Exception:
+            return 0.0
+
+    def run(self):
+        while not self.stop_ev.is_set():
+            self.sys_peak = max(self.sys_peak, self._sys_gb())
+            g = self._gpu_gb()
+            self.gpu_peak, self.gpu_min = max(self.gpu_peak, g), min(self.gpu_min, g)
+            if self.macos and self.pid:
+                total = 0.0
+                for p in tree_pids(self.pid):
+                    out = sh(f"footprint -p {p} -f bytes", 30).stdout
+                    m = re.search(r"phys_footprint:\s*([0-9]+) B", out)
+                    total += int(m.group(1)) / 1e9 if m else 0.0
+                self.tree_peak = max(self.tree_peak, total)
+            self.stop_ev.wait(2.0)
+
+    def finish(self):
+        self.stop_ev.set(); self.join(15)
+        mem = {"sampler": "macos" if self.macos else "windows",
+               "system_rise_gb": round(max(0.0, self.sys_peak - self.base), 2),
+               "gpu_alloc_peak_gb": round(self.gpu_peak, 2),
+               "vram_peak_gb": round(self.gpu_peak, 2) if not self.macos else None}
+        if self.macos:
+            mem["tree_peak_gb"] = round(self.tree_peak, 2)
+        return mem
+
+
+# ------------------------------------------------------- graph manipulation
+def upload_image(base, path):
+    """Same scheme as the kit's server.py: content-hashed name, overwrite."""
+    data = open(path, "rb").read()
+    ext = os.path.splitext(path)[1].lower()
+    name = f"agent_{hashlib.sha256(data).hexdigest()[:32]}{ext}"
+    boundary = uuid.uuid4().hex
+    parts = [
+        f'--{boundary}\r\nContent-Disposition: form-data; name="image"; filename="{name}"\r\n'
+        f"Content-Type: image/{ext.lstrip('.') or 'octet-stream'}\r\n\r\n".encode(), data,
+        f'\r\n--{boundary}\r\nContent-Disposition: form-data; name="overwrite"\r\n\r\ntrue\r\n'.encode(),
+        f"--{boundary}--\r\n".encode(),
+    ]
+    res = http(base, "POST", "/upload/image", raw=b"".join(parts),
+               headers={"Content-Type": f"multipart/form-data; boundary={boundary}"}, timeout=120)
+    sub = res.get("subfolder") or ""
+    return (f"{sub}/{res['name']}" if sub else res["name"]), name
+
+
+def apply_values(graph, case, values):
+    """Replicates the kit server's apply_values: unlink optional image nodes
+    that were not filled, then set every value at its registry targets."""
+    g = copy.deepcopy(graph)
+    targets = case["targets"]
+    for pname in case.get("image_params", []):
+        if pname in values:
+            continue
+        for t in targets.get(pname, []):
+            gone = t["node"]
+            g.pop(gone, None)
+            for node in g.values():
+                for k in [k for k, v in node["inputs"].items()
+                          if isinstance(v, list) and len(v) == 2 and str(v[0]) == gone]:
+                    del node["inputs"][k]
+    for pname, val in values.items():
+        for t in targets.get(pname, []):
+            node = g.get(t["node"])
+            if node is None:
+                raise RuntimeError(f"case {case['name']}: node {t['node']} missing in graph")
+            node["inputs"][t["input"]] = val
+    return g
+
+
+def _choices(spec):
+    if spec[0] == "COMFY_DYNAMICCOMBO_V3":
+        return [o["key"] for o in spec[1]["options"]]
+    if isinstance(spec[0], list):
+        return spec[0]
+    if spec[0] == "COMBO" and len(spec) > 1:
+        return spec[1].get("options", [])
+    return None
+
+
+def _expanded_widgets(inputs, values):
+    result = {}
+
+    def visit(fields, prefix=""):
+        for section in ("required", "optional"):
+            for name, spec in fields.get(section, {}).items():
+                key = prefix + name
+                result[key] = spec
+                if spec[0] == "COMFY_DYNAMICCOMBO_V3":
+                    selected = values.get(key, spec[1].get("default", spec[1]["options"][0]["key"]))
+                    branch = next((o for o in spec[1]["options"] if o["key"] == selected), None)
+                    if branch:
+                        visit(branch["inputs"], key + ".")
+    visit(inputs)
+    return result
+
+
+def fill_dynamic_defaults(base, graph, cache):
+    """Kit runtime_controls.fill_dynamic_defaults: Save*Advanced nodes carry
+    dotted composite widgets that must be filled from /object_info."""
+    for node in graph.values():
+        cls = node["class_type"]
+        if cls not in SAVE_ADVANCED:
+            continue
+        if cls not in cache:
+            cache[cls] = http(base, "GET", "/object_info/" + cls, timeout=30)[cls]["input"]
+        values, expanded = node["inputs"], _expanded_widgets(cache[cls], node["inputs"])
+        if cls == "SaveAudioAdvanced":
+            for key, spec in expanded.items():
+                allowed = _choices(spec)
+                if "." in key and key in values and allowed is not None and values[key] not in allowed:
+                    del values[key]
+        for key, spec in expanded.items():
+            if key not in values and "." in key:
+                opts = spec[1] if len(spec) > 1 else {}
+                value = opts.get("default")
+                if value is None:
+                    ch = _choices(spec)
+                    if ch:
+                        value = ch[0]
+                if value is not None:
+                    values[key] = value
+        for key in list(values):
+            if "." in key and key not in expanded:
+                del values[key]
+    return graph
+
+
+def set_save_prefix(graph, label):
+    for node in graph.values():
+        if "filename_prefix" in node.get("inputs", {}):
+            node["inputs"]["filename_prefix"] = "bench/" + label
+
+
+# ------------------------------------------------------------------- runner
+def wait_queue_empty(base, timeout=300):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        q = http(base, "GET", "/queue", timeout=10)
+        if not q.get("queue_running") and not q.get("queue_pending"):
+            return True
+        time.sleep(3)
+    return False
+
+
+def run_case(base, case, timeout_s, port):
+    t0 = time.time()
+    rec = {"case": case["name"], "family": case["family"], "job_type": case["job_type"],
+           "seed": case.get("seed"), "values": case["values"], "images_used": {},
+           "status": "error", "error": None, "outputs": []}
+    graph_path = os.path.join(SUITE, case["file"])
+    graph = json.load(open(graph_path))
+    values = dict(case["values"])
+    for pname, rel in case.get("images", {}).items():
+        path = os.path.join(SUITE, rel)
+        if not os.path.isfile(path):
+            rec["error"] = f"fixture missing: {rel}"
+            rec["wall_s"] = round(time.time() - t0, 1)
+            return rec
+        data = open(path, "rb").read()
+        rec["images_used"][pname] = {"file": rel, "sha256_12": hashlib.sha256(data).hexdigest()[:12],
+                                     "bytes": len(data)}
+        values[pname], _ = upload_image(base, path)
+    if not wait_queue_empty(base):
+        rec["error"] = "ComfyUI queue never emptied"
+        rec["wall_s"] = round(time.time() - t0, 1)
+        return rec
+    g = apply_values(graph, case, values)
+    cache = {}
+    try:
+        g = fill_dynamic_defaults(base, g, cache)
+    except Exception as e:  # noqa: BLE001 — object_info fetch failed; graph may still run
+        rec.setdefault("notes", []).append(f"fill_dynamic_defaults: {e}")
+    set_save_prefix(g, case["name"])
+    samp = MemSampler(port)
+    samp.start()
+    try:
+        res = http(base, "POST", "/prompt", body={"prompt": g, "client_id": f"bench-{uuid.uuid4().hex[:8]}"},
+                   timeout=120)
+        if res.get("node_errors"):
+            raise RuntimeError("ComfyUI rejected the graph: " + json.dumps(res["node_errors"])[:1200])
+        prompt_id = res["prompt_id"]
+        rec["submit_s"] = round(time.time() - t0, 1)
+        deadline = time.time() + timeout_s
+        hist = {}
+        while time.time() < deadline:
+            hist = http(base, "GET", "/history/" + prompt_id, timeout=30)
+            if prompt_id in hist:
+                break
+            time.sleep(2)
+        else:
+            rec["status"] = "timeout"
+            rec["error"] = f"gave up after {timeout_s}s"
+            return rec
+        h = hist[prompt_id]
+        st = h.get("status", {})
+        msgs = st.get("messages", [])
+        if st.get("status_str") == "error":
+            err = ""
+            for m in msgs:
+                if m[0] == "execution_error":
+                    err = f"{m[1].get('node_type')}: {m[1].get('exception_message', '')}"
+            rec["error"] = (err or json.dumps(st))[:1200]
+        elif any(m[0] == "execution_interrupted" for m in msgs):
+            rec["status"] = "cancelled"
+        else:
+            rec["status"] = "done"
+            for node_id, out in (h.get("outputs") or {}).items():
+                for items in out.values():
+                    if isinstance(items, list):
+                        for it in items:
+                            if isinstance(it, dict) and it.get("filename"):
+                                sub = it.get("subfolder") or ""
+                                rec["outputs"].append((sub + "/" if sub else "") + it["filename"])
+    except Exception as e:  # noqa: BLE001
+        rec["error"] = f"{type(e).__name__}: {e}"[:1200]
+    rec["wall_s"] = round(time.time() - t0, 1)
+    time.sleep(2)
+    rec["mem"] = samp.finish()
+    return rec
+
+
+def router_idle(base_router="http://127.0.0.1:8100"):
+    """(ok, why) — the host guard from media.py; None when no router answers."""
+    try:
+        st = json.loads(urllib.request.urlopen(base_router + "/router/status", timeout=5).read())
+    except Exception:
+        return None, "no router on this machine"
+    if st.get("active"):
+        return False, f"{len(st['active'])} active request(s)"
+    if st.get("queue"):
+        return False, f"{len(st['queue'])} queued"
+    if st.get("leases"):
+        return False, f"{len(st['leases'])} lease(s)"
+    return True, "idle"
+
+
+# --------------------------------------------------------------------- main
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--base", default=os.environ.get("COMFY_BASE_URL", "http://127.0.0.1:8188"))
+    ap.add_argument("--only", default="", help="family or case name(s), comma-separated")
+    ap.add_argument("--list", action="store_true")
+    ap.add_argument("--check", action="store_true")
+    ap.add_argument("--resume", action="store_true", help="keep finished cases from the previous run")
+    ap.add_argument("--force", action="store_true", help="skip the router-idle guard")
+    ap.add_argument("--timeout", type=int, default=0, help="per-case timeout seconds (default: 30 min image / 6 h video)")
+    ap.add_argument("--out", default="")
+    args = ap.parse_args()
+
+    doc = json.load(open(CASES))
+    cases = doc["cases"]
+    if args.only:
+        want = {w.strip() for w in args.only.split(",") if w.strip()}
+        cases = [c for c in cases if c["name"] in want or c["family"] in want]
+        if not cases:
+            sys.exit(f"--only matched nothing: {sorted(want)}")
+
+    if args.list:
+        for c in cases:
+            imgs = ",".join(c.get("images", {})) or "-"
+            print(f"{c['family']:16s} {c['name']:58s} {c['job_type']:26s} ~{c['friend_seconds']}s  img:{imgs}")
+        return
+
+    hw = hwinfo()
+    hid = host_id(hw)
+    port = urllib.parse.urlparse(args.base).port or 8188
+    out = args.out or os.path.normpath(os.path.join(SUITE, "..", "results", hid,
+                                                    "comfy-all.json" if not args.only
+                                                    else "comfy-" + re.sub(r"[^A-Za-z0-9]+", "-", args.only).strip("-") + ".json"))
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+
+    # --check / startup facts
+    try:
+        stats = http(args.base, "GET", "/system_stats", timeout=15)
+        cv = (stats.get("system") or {}).get("comfyui_version", "?")
+    except Exception as e:  # noqa: BLE001
+        cv = None
+        if not args.check:
+            sys.exit(f"ComfyUI not reachable at {args.base}: {e}\n(start it, or pass --base)")
+    missing = [c["name"] for c in cases if not os.path.isfile(os.path.join(SUITE, c["file"]))]
+    missing += [f"{c['name']}:{rel}" for c in cases for rel in c.get("images", {}).values()
+                if not os.path.isfile(os.path.join(SUITE, rel))]
+    if args.check:
+        print(f"base={args.base} comfyui={cv or 'DOWN'} queue={'empty' if cv and wait_queue_empty(args.base, 10) else '?'}")
+        print(f"cases={len(cases)} missing_files={missing or 'none'}")
+        ok, why = router_idle()
+        print(f"router guard: {why}" + ("" if ok in (None, True) or args.force else " (would refuse; --force overrides)"))
+        return
+    if missing:
+        sys.exit(f"missing files: {missing}")
+
+    if not args.force:
+        ok, why = router_idle()
+        if ok is False:
+            sys.exit(f"router not idle ({why}); run when the host is idle or pass --force")
+
+    prev = []
+    if args.resume and os.path.isfile(out):
+        try:
+            prev = json.load(open(out)).get("runs", [])
+        except Exception:  # noqa: BLE001
+            prev = []
+    done = {r["case"] for r in prev if r.get("status") == "done"}
+    seen_family = {r["family"] for r in prev}
+
+    runs = list(prev)
+    blob = {"suite": "comfy", "comfyui_version": cv, "comfy_base": args.base,
+            "host": hid, "hardware": hw, "kit": doc.get("kit"),
+            "started": time.strftime("%F %T"), "runs": runs}
+
+    def save():
+        blob["finished"] = time.strftime("%F %T")
+        json.dump(blob, open(out, "w"), indent=1)
+
+    save()
+    for case in cases:
+        if case["name"] in done:
+            print(f"[{case['family']}] {case['name']} ... done (resume)", flush=True)
+            continue
+        timeout = args.timeout or (6 * 3600 if case["job_type"].startswith(VIDEO_TYPES) else 1800)
+        cold = case["family"] not in seen_family
+        seen_family.add(case["family"])
+        print(f"[{case['family']}] {case['name']} ... (timeout {timeout}s, cold={cold})", flush=True)
+        rec = run_case(args.base, case, timeout, port)
+        rec["cold"] = cold
+        runs.append(rec)
+        save()
+        mem = rec.get("mem", {})
+        print(f"  -> {rec['status']} {rec.get('wall_s')}s"
+              + (f" sys+{mem.get('system_rise_gb')}GB" if mem.get("system_rise_gb") else "")
+              + (f" tree {mem.get('tree_peak_gb')}GB" if mem.get("tree_peak_gb") else "")
+              + (f" vram {mem.get('vram_peak_gb')}GB" if mem.get("vram_peak_gb") else "")
+              + (f" ERROR {rec['error']}" if rec.get("error") else ""), flush=True)
+
+    selected = {c["name"] for c in cases}
+    n_done = sum(1 for r in runs if r.get("status") == "done" and r["case"] in selected)
+    print(f"\n{len(runs) - len(prev)} case(s) run this invocation; {n_done}/{len(selected)} selected cases done -> {out}")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,211 @@
+{
+ "1": {
+  "inputs": {
+   "unet_name": "krea2_turbo_fp8_scaled.safetensors",
+   "weight_dtype": "default"
+  },
+  "class_type": "UNETLoader",
+  "_meta": {
+   "title": "Krea 2 Turbo - FP8"
+  }
+ },
+ "2": {
+  "inputs": {
+   "clip_name": "qwen3vl_4b_fp8_scaled.safetensors",
+   "type": "krea2",
+   "device": "default"
+  },
+  "class_type": "CLIPLoader",
+  "_meta": {
+   "title": "Krea text encoder - FP8"
+  }
+ },
+ "3": {
+  "inputs": {
+   "vae_name": "qwen_image_vae.safetensors"
+  },
+  "class_type": "VAELoader",
+  "_meta": {
+   "title": "Load VAE"
+  }
+ },
+ "4": {
+  "inputs": {
+   "text": "An editorial photograph of a red fox standing in a misty pine forest at sunrise, natural fur detail, warm rim light, soft fog, earthy colors, subtle film grain, cinematic composition, no lettering.",
+   "clip": [
+    "11",
+    1
+   ]
+  },
+  "class_type": "CLIPTextEncode",
+  "_meta": {
+   "title": "YOUR PROMPT"
+  }
+ },
+ "5": {
+  "inputs": {
+   "conditioning": [
+    "4",
+    0
+   ]
+  },
+  "class_type": "ConditioningZeroOut",
+  "_meta": {
+   "title": "Conditioning Zero Out"
+  }
+ },
+ "6": {
+  "inputs": {
+   "width": 1024,
+   "height": 1024,
+   "batch_size": 1
+  },
+  "class_type": "EmptyLatentImage",
+  "_meta": {
+   "title": "OUTPUT SIZE - start at 1024"
+  }
+ },
+ "7": {
+  "inputs": {
+   "seed": 424242,
+   "steps": 8,
+   "cfg": 1,
+   "sampler_name": "euler",
+   "scheduler": "simple",
+   "denoise": 1,
+   "model": [
+    "11",
+    0
+   ],
+   "positive": [
+    "4",
+    0
+   ],
+   "negative": [
+    "5",
+    0
+   ],
+   "latent_image": [
+    "6",
+    0
+   ]
+  },
+  "class_type": "KSampler",
+  "_meta": {
+   "title": "Generate - 8 steps / CFG 1"
+  }
+ },
+ "8": {
+  "inputs": {
+   "tile_size": 512,
+   "overlap": 64,
+   "temporal_size": 64,
+   "temporal_overlap": 8,
+   "samples": [
+    "7",
+    0
+   ],
+   "vae": [
+    "3",
+    0
+   ]
+  },
+  "class_type": "VAEDecodeTiled",
+  "_meta": {
+   "title": "Decode - conserve VRAM"
+  }
+ },
+ "9": {
+  "inputs": {
+   "filename_prefix": "Krea2_4090/Text_to_Image",
+   "images": [
+    "15",
+    0
+   ]
+  },
+  "class_type": "SaveImage",
+  "_meta": {
+   "title": "Saved result"
+  }
+ },
+ "11": {
+  "class_type": "LoraLoader",
+  "inputs": {
+   "model": [
+    "1",
+    0
+   ],
+   "lora_name": "krea2_style_reference.safetensors",
+   "strength_model": 0.0,
+   "clip": [
+    "2",
+    0
+   ],
+   "strength_clip": 0.0
+  },
+  "_meta": {
+   "title": "Optional compatible LoRA - OFF by default"
+  }
+ },
+ "12": {
+  "class_type": "LoadImage",
+  "inputs": {
+   "image": "krea2_edit_test_source.png"
+  }
+ },
+ "13": {
+  "class_type": "LoadImage",
+  "inputs": {
+   "image": "inpaint_test_mask.png"
+  }
+ },
+ "14": {
+  "class_type": "OptionalRegionComposite",
+  "inputs": {
+   "generated_image": [
+    "8",
+    0
+   ],
+   "enabled": false,
+   "mode": "object",
+   "target": "",
+   "points": "[]",
+   "box": "[]",
+   "expand": 8,
+   "blur": 4,
+   "invert": false,
+   "threshold": 0.3,
+   "object_index": 0,
+   "original_image": [
+    "12",
+    0
+   ],
+   "mask_image": [
+    "13",
+    0
+   ],
+   "painted_mask": [
+    "12",
+    1
+   ]
+  },
+  "_meta": {
+   "title": "Optional selected-area editing - OFF by default"
+  }
+ },
+ "15": {
+  "class_type": "OptionalImageFinishing",
+  "inputs": {
+   "image": [
+    "14",
+    0
+   ],
+   "enabled": false,
+   "options": "{}",
+   "filename_prefix": "Finishing/result"
+  },
+  "_meta": {
+   "title": "Optional local finishing - OFF by default"
+  }
+ }
+}

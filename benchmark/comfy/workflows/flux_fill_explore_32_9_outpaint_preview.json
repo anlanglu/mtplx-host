@@ -1,0 +1,271 @@
+{
+ "1": {
+  "inputs": {
+   "unet_name": "flux1-fill-dev.safetensors",
+   "weight_dtype": "fp8_e4m3fn"
+  },
+  "class_type": "UNETLoader",
+  "_meta": {
+   "title": "FLUX Fill \u2014 GPU model"
+  }
+ },
+ "2": {
+  "inputs": {
+   "clip_name1": "clip_l.safetensors",
+   "clip_name2": "t5xxl_fp16.safetensors",
+   "type": "flux",
+   "device": "default"
+  },
+  "class_type": "DualCLIPLoader",
+  "_meta": {
+   "title": "Text encoders"
+  }
+ },
+ "3": {
+  "inputs": {
+   "vae_name": "ae.safetensors"
+  },
+  "class_type": "VAELoader",
+  "_meta": {
+   "title": "Image decoder"
+  }
+ },
+ "4": {
+  "inputs": {
+   "image": "snoopy-pumpkin.jpg"
+  },
+  "class_type": "LoadImage",
+  "_meta": {
+   "title": "1. CHOOSE A 16:9 ORIGINAL"
+  }
+ },
+ "5": {
+  "inputs": {
+   "upscale_method": "lanczos",
+   "width": 1024,
+   "height": 576,
+   "crop": "disabled",
+   "image": [
+    "4",
+    0
+   ]
+  },
+  "class_type": "ImageScale",
+  "_meta": {
+   "title": "Working image: 1024 x 576"
+  }
+ },
+ "6": {
+  "inputs": {
+   "left": 512,
+   "top": 0,
+   "right": 512,
+   "bottom": 0,
+   "feathering": 32,
+   "image": [
+    "5",
+    0
+   ]
+  },
+  "class_type": "ImagePadForOutpaint",
+  "_meta": {
+   "title": "2. EXPAND LEFT AND RIGHT"
+  }
+ },
+ "7": {
+  "inputs": {
+   "text": "A continuous hand-drawn autumn landscape in the same Peanuts cartoon style as the original image, muted gray-green sky, low leafy bushes and golden yellow grass extending naturally across a very wide panorama. Quiet empty background on both sides, consistent horizon, lighting, outlines and paper texture. The existing central scene stays unchanged.",
+   "clip": [
+    "16",
+    1
+   ]
+  },
+  "class_type": "CLIPTextEncode",
+  "_meta": {
+   "title": "3. DESCRIBE THE BACKGROUND"
+  }
+ },
+ "8": {
+  "inputs": {
+   "guidance": 30,
+   "conditioning": [
+    "7",
+    0
+   ]
+  },
+  "class_type": "FluxGuidance",
+  "_meta": {
+   "title": "Prompt guidance: start at 30"
+  }
+ },
+ "9": {
+  "inputs": {
+   "conditioning": [
+    "7",
+    0
+   ]
+  },
+  "class_type": "ConditioningZeroOut",
+  "_meta": {
+   "title": "Negative conditioning"
+  }
+ },
+ "10": {
+  "inputs": {
+   "strength": 1,
+   "model": [
+    "16",
+    0
+   ]
+  },
+  "class_type": "DifferentialDiffusion",
+  "_meta": {
+   "title": "Soft seam blending"
+  }
+ },
+ "11": {
+  "inputs": {
+   "noise_mask": true,
+   "positive": [
+    "8",
+    0
+   ],
+   "negative": [
+    "9",
+    0
+   ],
+   "vae": [
+    "3",
+    0
+   ],
+   "pixels": [
+    "6",
+    0
+   ],
+   "mask": [
+    "6",
+    1
+   ]
+  },
+  "class_type": "InpaintModelConditioning",
+  "_meta": {
+   "title": "Generate the masked sides"
+  }
+ },
+ "12": {
+  "inputs": {
+   "seed": 125519750924975,
+   "steps": 24,
+   "cfg": 1,
+   "sampler_name": "euler",
+   "scheduler": "normal",
+   "denoise": 1,
+   "model": [
+    "10",
+    0
+   ],
+   "positive": [
+    "11",
+    0
+   ],
+   "negative": [
+    "11",
+    1
+   ],
+   "latent_image": [
+    "11",
+    2
+   ]
+  },
+  "class_type": "KSampler",
+  "_meta": {
+   "title": "4. TINKER: SEED / STEPS"
+  }
+ },
+ "13": {
+  "inputs": {
+   "samples": [
+    "12",
+    0
+   ],
+   "vae": [
+    "3",
+    0
+   ]
+  },
+  "class_type": "VAEDecode",
+  "_meta": {
+   "title": "Decode generated side areas"
+  }
+ },
+ "14": {
+  "inputs": {
+   "x": 0,
+   "y": 0,
+   "resize_source": false,
+   "destination": [
+    "6",
+    0
+   ],
+   "source": [
+    "13",
+    0
+   ],
+   "mask": [
+    "6",
+    1
+   ]
+  },
+  "class_type": "ImageCompositeMasked",
+  "_meta": {
+   "title": "Restore original center"
+  }
+ },
+ "15": {
+  "inputs": {
+   "filename_prefix": "Wallpapers/preview",
+   "images": [
+    "17",
+    0
+   ]
+  },
+  "class_type": "SaveImage",
+  "_meta": {
+   "title": "32:9 PREVIEW \u2014 2048 x 576"
+  }
+ },
+ "16": {
+  "class_type": "LoraLoader",
+  "inputs": {
+   "model": [
+    "1",
+    0
+   ],
+   "lora_name": "krea2_style_reference.safetensors",
+   "strength_model": 0.0,
+   "clip": [
+    "2",
+    0
+   ],
+   "strength_clip": 0.0
+  },
+  "_meta": {
+   "title": "Optional compatible LoRA - OFF by default"
+  }
+ },
+ "17": {
+  "class_type": "OptionalImageFinishing",
+  "inputs": {
+   "image": [
+    "14",
+    0
+   ],
+   "enabled": false,
+   "options": "{}",
+   "filename_prefix": "Finishing/result"
+  },
+  "_meta": {
+   "title": "Optional local finishing - OFF by default"
+  }
+ }
+}

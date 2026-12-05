@@ -1,0 +1,122 @@
+# ComfyUI cross-benchmark (vs Sean's RTX 5090 box)
+
+Sean runs **comfyui-agent-kit-v2**: 21 validated ComfyUI workflows (image,
+edit, video, outpaint) behind an MCP server on a Windows RTX 5090 32 GB.
+This suite runs the **same 21 workflow graphs** against a ComfyUI on this
+Mac (PyTorch MPS), with the same prompts, seeds and sizes, so
+`compare.py` can put the two machines side by side. The comparison is
+hardware-vs-hardware: same engine family (ComfyUI + torch), same graphs,
+different GPU.
+
+Everything here is vendored from the kit (2026-12-05) — `workflows/` (the
+21 API graphs), `custom_nodes/` (the two optional finishing/masking nodes
+every graph references), and the registry facts baked into `cases.json`.
+The kit itself is not needed at runtime.
+
+## Files
+
+| file | what |
+|---|---|
+| `cases.json` | the bench definition: 21 cases, fixed values + registry targets, fixtures, Sean's `typical_seconds` estimates. Generated — edit `make_cases.py`, not this. |
+| `make_cases.py` | regenerates `cases.json` from a kit checkout (`--kit DIR`, default `$COMFY_KIT` or `~/Downloads/comfyui-agent-kit-v2`). Re-run after a kit update and commit the diff. |
+| `comfy_bench.py` | the runner. Stdlib-only, Python 3.10+, macOS **and** Windows. Talks to ComfyUI's HTTP API (`--base`, default `http://127.0.0.1:8188`) — no MCP needed. |
+| `fetch_models.sh` | host-side: downloads every model file the 21 workflows need (~230 GB) into `~/.mtplx/comfyui/ComfyUI/models`. `--check` lists what is missing. |
+| `compare.py` | joins two result files (ours + Sean's) into a markdown table + JSON. |
+| `workflows/`, `custom_nodes/`, `fixtures/` | vendored graphs, nodes, and the three input images (below). |
+
+Results land in `benchmark/results/<chip>-<RAM>GB/comfy-*.json` — the same
+folder and spirit as `media-*.json` (this Mac: `M5Max-128GB`; Sean's box
+will be e.g. `RTX5090-64GB`).
+
+## Running on this host
+
+One-time setup (all under `~/.mtplx/comfyui/`, nothing committed):
+
+```bash
+git clone https://github.com/comfyanonymous/ComfyUI.git ~/.mtplx/comfyui/ComfyUI
+cd ~/.mtplx/comfyui/ComfyUI && git checkout v0.47.0   # the version Sean validated on
+/opt/homebrew/bin/python3.12 -m venv ~/.mtplx/comfyui/.venv
+~/.mtplx/comfyui/.venv/bin/pip install -U pip
+~/.mtplx/comfyui/.venv/bin/pip install torch torchvision torchaudio   # MPS is built in
+~/.mtplx/comfyui/.venv/bin/pip install -r requirements.txt huggingface_hub
+cp -R ~/repos/mtplx-host/benchmark/comfy/custom_nodes/* ComfyUI/custom_nodes/
+# gated repos (FLUX.3 Klein, LTX 2.5): accept the licenses once with the host's HF account
+~/.mtplx/comfyui/.venv/bin/hf auth login
+# models (~230 GB, resumable, idempotent — run detached):
+nohup ~/repos/mtplx-host/benchmark/comfy/fetch_models.sh > ~/.mtplx/logs/comfy-fetch.log 2>&1 &
+```
+
+Run + serve:
+
+```bash
+cd ~/.mtplx/comfyui/ComfyUI && ~/.mtplx/comfyui/.venv/bin/python main.py --port 8188 &
+cd ~/repos/mtplx-host/benchmark
+./run.sh comfy              # all 21 cases (videos are slow; --only to slice)
+./run.sh comfy --only ltx_2_5 --resume
+./run.sh comfy --check      # ComfyUI up? graphs + fixtures present?
+```
+
+The runner refuses to start while the router is busy (same fairness rule as
+`media.py`; `--force` overrides). Cases run grouped by family; the first case
+of each family is recorded `cold: true` because it pays the model load —
+compare warm numbers, or run twice with `--resume` and keep the second run.
+
+## Running on Sean's side
+
+He already has ComfyUI + the kit on the 5090 box. Copy this whole
+`benchmark/` directory (or just `comfy/`) to his machine and run:
+
+```powershell
+py -3 comfy\comfy_bench.py            # his ComfyUI must be up on 8188 (run_nvidia_gpu.bat)
+py -3 comfy\compare.py <his.json> <ours.json>
+```
+
+No router guard fires on his machine (port 8100 does not answer), and the
+memory sampler switches to `nvidia-smi` VRAM + system RAM. He sends back
+`results/<his-host>/comfy-all.json`; we commit it next to ours and compare.
+Fixtures are committed, so both sides hash-verify the same input images
+(`images_used.sha256_12` in each result record).
+
+## What gets replaced on macOS
+
+| Sean's (Windows/NVIDIA) | Here (macOS/M5 Max) | Notes |
+|---|---|---|
+| ComfyUI Windows **portable** 7z | `git clone` + venv | the kit's README: any self-started ComfyUI works over HTTP |
+| `run_nvidia_gpu.bat` (CUDA) | `python main.py --port 8188` (MPS) | torch MPS is built into the pip wheels |
+| `setup.ps1` / `unload_comfy.ps1` | this suite's scripts | the bench does not need the MCP server or the unload tooling |
+| 7-Zip, winget, chocolatey | brew / pip / git | |
+| `RealESRGAN_x4plus.pth` (GitHub) | same file | still downloaded by `fetch_models.sh` (the FLUX Fill export workflow uses it) |
+| int8_convrot / nvfp4_awq / w4a8 / fp8_scaled files | **same files first**, fp16/bf16 alternates if MPS chokes | the replacement table below is filled in as families are smoke-tested |
+
+### MPS replacement table (update as discovered)
+
+| family | quant in the kit | runs on MPS? | replacement |
+|---|---|---|---|
+| ming | bf16 + w4a8 encoder | ? | |
+| ideogram | fp8_scaled | ? | |
+| fibo | int8_convrot | ? | |
+| qwen_image_2_1 | int8_convrot | ? | |
+| minimax_h3_image | int8_convrot + nvfp4_awq + w4a8 | ? | |
+| minimax_h3_video | int8_convrot | ? | |
+| krea_2 | fp8_scaled | ? | |
+| flux_3_klein | int8_convrot + w4a8 | ? | |
+| ltx_2_5 | int8_convrot | ? | |
+| flux_fill | fp16/bf16 (t5xxl, fill dev) | likely | |
+
+Rule: try the kit's exact file first (same weights = fairest comparison);
+only when MPS fails or falls back to CPU, download the family's fp16/bf16
+(or fp8) alternate from the same or a Comfy-Org repo, note it here, and
+record it in the case's `notes` when regenerating `cases.json`.
+
+## Fairness rules (both sides)
+
+- One job at a time; ComfyUI's queue must be empty before a case.
+- Identical graphs, prompts, seeds (`12345`), sizes and steps — all pinned
+  in `cases.json` from the kit registry, so a workflow-file drift cannot
+  silently change the work.
+- Wall time from submit to history-done is the comparable number. Memory
+  columns differ in kind (Mac: system rise + process tree + GPU alloc;
+  Windows: VRAM + system) — printed, never ratioed.
+- First-run effects: each family's first case is `cold` (model load). Sean's
+  registry `typical_seconds` are estimates at default settings validated at
+  reduced size — they are a placeholder column until his real run lands.

@@ -5,6 +5,7 @@
 #   benchmark/run.sh quick           # 1k-64k ladder, no concurrency: sanity check on a new host
 #   benchmark/run.sh 9b,27b          # only these confs
 #   benchmark/run.sh media           # image + 3D jobs (add `video` for the slow one)
+#   benchmark/run.sh comfy           # Sean's 21 ComfyUI workflows (cross-benchmark; see comfy/README.md)
 #   benchmark/run.sh fit             # just recompute recommendations from stored results
 #   benchmark/run.sh apply           # same, and rewrite model-config/*.conf
 #
@@ -17,6 +18,7 @@ case "${1:-all}" in
   fit)   exec python3 fit.py ;;
   apply) exec python3 fit.py --apply ;;
   media) shift; exec python3 media.py "$@" ;;
+  comfy) shift; exec python3 comfy/comfy_bench.py "$@" ;;
   quick) python3 driver.py all --rungs 1000,8000,32000,64000 --no-concurrency ;;
   *)     python3 driver.py "${1:-all}" "${@:2}" ;;
 esac

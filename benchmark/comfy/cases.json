@@ -1,0 +1,1921 @@
+{
+ "generated": "2026-12-05 10:15:04",
+ "kit": "comfyui-agent-kit-v2",
+ "seed_policy": "fixed seed 12345 on every case, both machines",
+ "cases": [
+  {
+   "name": "qwen_2_1_quality_text_to_image",
+   "family": "qwen_image_2_1",
+   "job_type": "t2i",
+   "file": "workflows/qwen_2_1_quality_text_to_image.json",
+   "friend_seconds": 20,
+   "seed": 12345,
+   "values": {
+    "prompt": "A red ceramic teapot on a wooden table, studio light",
+    "negative_prompt": "",
+    "seed": 12345,
+    "size_aspect_ratio": "1:1 (Square)",
+    "size_megapixels": 1,
+    "prompt_enhancer_on": false,
+    "steps": 25,
+    "cfg": 1,
+    "region_enabled": false,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "denoise": 1
+   },
+   "targets": {
+    "prompt": [
+     {
+      "node": "459:471",
+      "input": "prompt"
+     },
+     {
+      "node": "459:474",
+      "input": "on_false"
+     }
+    ],
+    "negative_prompt": [
+     {
+      "node": "459:452",
+      "input": "negative_prompt"
+     }
+    ],
+    "seed": [
+     {
+      "node": "459:458",
+      "input": "seed"
+     },
+     {
+      "node": "459:471",
+      "input": "sampling_mode.seed"
+     }
+    ],
+    "size_aspect_ratio": [
+     {
+      "node": "13",
+      "input": "aspect_ratio"
+     }
+    ],
+    "size_megapixels": [
+     {
+      "node": "13",
+      "input": "megapixels"
+     }
+    ],
+    "prompt_enhancer_on": [
+     {
+      "node": "459:474",
+      "input": "switch"
+     }
+    ],
+    "steps": [
+     {
+      "node": "459:458",
+      "input": "steps"
+     }
+    ],
+    "cfg": [
+     {
+      "node": "459:458",
+      "input": "cfg"
+     }
+    ],
+    "region_enabled": [
+     {
+      "node": "487",
+      "input": "enabled"
+     }
+    ],
+    "sampler": [
+     {
+      "node": "459:458",
+      "input": "sampler_name"
+     }
+    ],
+    "scheduler": [
+     {
+      "node": "459:458",
+      "input": "scheduler"
+     }
+    ],
+    "denoise": [
+     {
+      "node": "459:458",
+      "input": "denoise"
+     }
+    ]
+   },
+   "images": {},
+   "image_params": [
+    "region_mask",
+    "region_source"
+   ],
+   "notes": "Seconds is an estimate at default settings (validated at reduced size: 7.4s). All models local. Reduced test: 0.25 MP, 6 steps. Save node 461 SaveImageAdvanced (filename_prefix). Optional selected-are"
+  },
+  {
+   "name": "qwen_2_1_turbo_text_to_image",
+   "family": "qwen_image_2_1",
+   "job_type": "t2i",
+   "file": "workflows/qwen_2_1_turbo_text_to_image.json",
+   "friend_seconds": 10,
+   "seed": 12345,
+   "values": {
+    "prompt": "A red ceramic teapot on a wooden table, studio light",
+    "negative_prompt": "",
+    "seed": 12345,
+    "size_aspect_ratio": "1:1 (Square)",
+    "size_megapixels": 1,
+    "prompt_enhancer_on": false,
+    "region_enabled": false,
+    "sampler": "euler"
+   },
+   "targets": {
+    "prompt": [
+     {
+      "node": "459:471",
+      "input": "prompt"
+     },
+     {
+      "node": "459:474",
+      "input": "on_false"
+     }
+    ],
+    "negative_prompt": [
+     {
+      "node": "459:452",
+      "input": "negative_prompt"
+     }
+    ],
+    "seed": [
+     {
+      "node": "459:471",
+      "input": "sampling_mode.seed"
+     }
+    ],
+    "size_aspect_ratio": [
+     {
+      "node": "13",
+      "input": "aspect_ratio"
+     }
+    ],
+    "size_megapixels": [
+     {
+      "node": "13",
+      "input": "megapixels"
+     }
+    ],
+    "prompt_enhancer_on": [
+     {
+      "node": "459:474",
+      "input": "switch"
+     }
+    ],
+    "region_enabled": [
+     {
+      "node": "494",
+      "input": "enabled"
+     }
+    ],
+    "sampler": [
+     {
+      "node": "459:487",
+      "input": "sampler_name"
+     }
+    ]
+   },
+   "images": {},
+   "image_params": [
+    "region_mask",
+    "region_source"
+   ],
+   "notes": "Seconds is an estimate at default settings (validated at reduced size: 4.8s). All models local. Reduced test: 0.25 MP, default turbo steps. Save node 461 SaveImageAdvanced (filename_prefix). Optional "
+  },
+  {
+   "name": "qwen_2_1_quality_image_editing_2_image_slots",
+   "family": "qwen_image_2_1",
+   "job_type": "edit",
+   "file": "workflows/qwen_2_1_quality_image_editing_2_image_slots.json",
+   "friend_seconds": 20,
+   "seed": 12345,
+   "values": {
+    "prompt": "Change the teapot from red to blue, keep everything else the same",
+    "negative_prompt": "",
+    "seed": 12345,
+    "width": 1024,
+    "height": 1024,
+    "prompt_enhancer_on": false,
+    "steps": 25,
+    "cfg": 1,
+    "region_enabled": false,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "denoise": 1
+   },
+   "targets": {
+    "prompt": [
+     {
+      "node": "459:484",
+      "input": "on_false"
+     },
+     {
+      "node": "459:500",
+      "input": "prompt"
+     }
+    ],
+    "negative_prompt": [
+     {
+      "node": "459:474",
+      "input": "negative_prompt"
+     }
+    ],
+    "seed": [
+     {
+      "node": "459:458",
+      "input": "seed"
+     },
+     {
+      "node": "459:500",
+      "input": "sampling_mode.seed"
+     }
+    ],
+    "width": [
+     {
+      "node": "459:456",
+      "input": "width"
+     }
+    ],
+    "height": [
+     {
+      "node": "459:456",
+      "input": "height"
+     }
+    ],
+    "prompt_enhancer_on": [
+     {
+      "node": "459:484",
+      "input": "switch"
+     }
+    ],
+    "steps": [
+     {
+      "node": "459:458",
+      "input": "steps"
+     }
+    ],
+    "cfg": [
+     {
+      "node": "459:458",
+      "input": "cfg"
+     }
+    ],
+    "region_enabled": [
+     {
+      "node": "504",
+      "input": "enabled"
+     }
+    ],
+    "sampler": [
+     {
+      "node": "459:458",
+      "input": "sampler_name"
+     }
+    ],
+    "scheduler": [
+     {
+      "node": "459:458",
+      "input": "scheduler"
+     }
+    ],
+    "denoise": [
+     {
+      "node": "459:458",
+      "input": "denoise"
+     }
+    ],
+    "image_1": [
+     {
+      "node": "470",
+      "input": "image"
+     }
+    ]
+   },
+   "images": {
+    "image_1": "fixtures/fixture_sq.png"
+   },
+   "image_params": [
+    "image_1",
+    "image_2",
+    "region_mask"
+   ],
+   "notes": "Seconds is an estimate at default settings (validated at reduced size: 7.6s). All models local. LoadImage defaults point at images not in ComfyUI/input (set your own). Reduced test: resolution/width/h"
+  },
+  {
+   "name": "qwen_2_1_turbo_image_editing",
+   "family": "qwen_image_2_1",
+   "job_type": "edit",
+   "file": "workflows/qwen_2_1_turbo_image_editing.json",
+   "friend_seconds": 10,
+   "seed": 12345,
+   "values": {
+    "prompt": "Change the teapot from red to blue, keep everything else the same",
+    "negative_prompt": "",
+    "seed": 12345,
+    "width": 1024,
+    "height": 1024,
+    "prompt_enhancer_on": false,
+    "region_enabled": false,
+    "sampler": "euler"
+   },
+   "targets": {
+    "prompt": [
+     {
+      "node": "459:484",
+      "input": "on_false"
+     },
+     {
+      "node": "459:500",
+      "input": "prompt"
+     }
+    ],
+    "negative_prompt": [
+     {
+      "node": "459:474",
+      "input": "negative_prompt"
+     }
+    ],
+    "seed": [
+     {
+      "node": "459:500",
+      "input": "sampling_mode.seed"
+     },
+     {
+      "node": "459:504",
+      "input": "noise_seed"
+     }
+    ],
+    "width": [
+     {
+      "node": "459:456",
+      "input": "width"
+     }
+    ],
+    "height": [
+     {
+      "node": "459:456",
+      "input": "height"
+     }
+    ],
+    "prompt_enhancer_on": [
+     {
+      "node": "459:484",
+      "input": "switch"
+     }
+    ],
+    "region_enabled": [
+     {
+      "node": "510",
+      "input": "enabled"
+     }
+    ],
+    "sampler": [
+     {
+      "node": "459:503",
+      "input": "sampler_name"
+     }
+    ],
+    "image_1": [
+     {
+      "node": "470",
+      "input": "image"
+     }
+    ]
+   },
+   "images": {
+    "image_1": "fixtures/fixture_sq.png"
+   },
+   "image_params": [
+    "image_1",
+    "region_mask"
+   ],
+   "notes": "Seconds is an estimate at default settings (validated at reduced size: 1.9s). All models local. LoadImage defaults point at images not in ComfyUI/input (set your own). Reduced test: resolution/width/h"
+  },
+  {
+   "name": "qwen_2_1_quality_image_inspired_2_image_slots",
+   "family": "qwen_image_2_1",
+   "job_type": "inspiration",
+   "file": "workflows/qwen_2_1_quality_image_inspired_2_image_slots.json",
+   "friend_seconds": 20,
+   "seed": 12345,
+   "values": {
+    "prompt": "Using this picture as the style and composition reference, make a winter scene with the same layout",
+    "negative_prompt": "",
+    "seed": 12345,
+    "width": 1024,
+    "height": 1024,
+    "prompt_enhancer_on": false,
+    "steps": 25,
+    "cfg": 1,
+    "region_enabled": false,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "denoise": 1
+   },
+   "targets": {
+    "prompt": [
+     {
+      "node": "459:484",
+      "input": "on_false"
+     },
+     {
+      "node": "459:500",
+      "input": "prompt"
+     }
+    ],
+    "negative_prompt": [
+     {
+      "node": "459:474",
+      "input": "negative_prompt"
+     }
+    ],
+    "seed": [
+     {
+      "node": "459:458",
+      "input": "seed"
+     },
+     {
+      "node": "459:500",
+      "input": "sampling_mode.seed"
+     }
+    ],
+    "width": [
+     {
+      "node": "459:456",
+      "input": "width"
+     }
+    ],
+    "height": [
+     {
+      "node": "459:456",
+      "input": "height"
+     }
+    ],
+    "prompt_enhancer_on": [
+     {
+      "node": "459:484",
+      "input": "switch"
+     }
+    ],
+    "steps": [
+     {
+      "node": "459:458",
+      "input": "steps"
+     }
+    ],
+    "cfg": [
+     {
+      "node": "459:458",
+      "input": "cfg"
+     }
+    ],
+    "region_enabled": [
+     {
+      "node": "504",
+      "input": "enabled"
+     }
+    ],
+    "sampler": [
+     {
+      "node": "459:458",
+      "input": "sampler_name"
+     }
+    ],
+    "scheduler": [
+     {
+      "node": "459:458",
+      "input": "scheduler"
+     }
+    ],
+    "denoise": [
+     {
+      "node": "459:458",
+      "input": "denoise"
+     }
+    ],
+    "image_1": [
+     {
+      "node": "470",
+      "input": "image"
+     }
+    ]
+   },
+   "images": {
+    "image_1": "fixtures/fixture_sq.png"
+   },
+   "image_params": [
+    "image_1",
+    "image_2",
+    "region_mask"
+   ],
+   "notes": "Seconds is an estimate at default settings (validated at reduced size: 5.4s). All models local. LoadImage defaults point at images not in ComfyUI/input (set your own). Reduced test: resolution/width/h"
+  },
+  {
+   "name": "minimax_h3_image_text_to_image_built_in_template",
+   "family": "minimax_h3_image",
+   "job_type": "t2i",
+   "file": "workflows/minimax_h3_image_text_to_image_built_in_template.json",
+   "friend_seconds": 100,
+   "seed": 12345,
+   "values": {
+    "prompt": "A red ceramic teapot on a wooden table, studio light",
+    "seed": 12345,
+    "prompt_enhancer_on": true,
+    "size_aspect_ratio": "1:1 (Square)",
+    "size_megapixels": 16,
+    "region_enabled": false,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "cfg": 1,
+    "denoise": 1
+   },
+   "targets": {
+    "prompt": [
+     {
+      "node": "23:24",
+      "input": "value"
+     }
+    ],
+    "seed": [
+     {
+      "node": "23:7",
+      "input": "seed"
+     }
+    ],
+    "prompt_enhancer_on": [
+     {
+      "node": "23:22",
+      "input": "switch"
+     }
+    ],
+    "size_aspect_ratio": [
+     {
+      "node": "14",
+      "input": "aspect_ratio"
+     }
+    ],
+    "size_megapixels": [
+     {
+      "node": "14",
+      "input": "megapixels"
+     }
+    ],
+    "region_enabled": [
+     {
+      "node": "31",
+      "input": "enabled"
+     }
+    ],
+    "sampler": [
+     {
+      "node": "23:7",
+      "input": "sampler_name"
+     }
+    ],
+    "scheduler": [
+     {
+      "node": "23:7",
+      "input": "scheduler"
+     }
+    ],
+    "cfg": [
+     {
+      "node": "23:7",
+      "input": "cfg"
+     }
+    ],
+    "denoise": [
+     {
+      "node": "23:7",
+      "input": "denoise"
+     }
+    ]
+   },
+   "images": {},
+   "image_params": [
+    "region_mask",
+    "region_source"
+   ],
+   "notes": "Seconds is an estimate at default settings (validated at reduced size: 34.6s). Template default clip qwen3vl_32b_minimax_h3_int8_convrot.safetensors is NOT local: set clip_name (subgraph node 23) to q"
+  },
+  {
+   "name": "minimax_h3_image_edit_built_in_template",
+   "family": "minimax_h3_image",
+   "job_type": "edit",
+   "file": "workflows/minimax_h3_image_edit_built_in_template.json",
+   "friend_seconds": 20,
+   "seed": 12345,
+   "values": {
+    "prompt": "Change the teapot from red to blue, keep everything else the same",
+    "seed": 12345,
+    "steps": 6,
+    "prompt_enhancer_on": true,
+    "max_megapixels": 16,
+    "region_enabled": false,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "cfg": 1,
+    "denoise": 1
+   },
+   "targets": {
+    "prompt": [
+     {
+      "node": "43",
+      "input": "value"
+     }
+    ],
+    "seed": [
+     {
+      "node": "38",
+      "input": "seed"
+     }
+    ],
+    "steps": [
+     {
+      "node": "38",
+      "input": "steps"
+     }
+    ],
+    "prompt_enhancer_on": [
+     {
+      "node": "61",
+      "input": "value"
+     }
+    ],
+    "max_megapixels": [
+     {
+      "node": "56",
+      "input": "resize_type.megapixels"
+     }
+    ],
+    "region_enabled": [
+     {
+      "node": "65",
+      "input": "enabled"
+     }
+    ],
+    "sampler": [
+     {
+      "node": "38",
+      "input": "sampler_name"
+     }
+    ],
+    "scheduler": [
+     {
+      "node": "38",
+      "input": "scheduler"
+     }
+    ],
+    "cfg": [
+     {
+      "node": "38",
+      "input": "cfg"
+     }
+    ],
+    "denoise": [
+     {
+      "node": "38",
+      "input": "denoise"
+     }
+    ],
+    "image": [
+     {
+      "node": "45",
+      "input": "image"
+     }
+    ]
+   },
+   "images": {
+    "image": "fixtures/fixture_sq.png"
+   },
+   "image_params": [
+    "image",
+    "region_mask"
+   ],
+   "notes": "Seconds is an estimate at default settings (validated at reduced size: 6.2s). Template default clip qwen3vl_32b_minimax_h3_int8_convrot.safetensors NOT local: set node 30 clip_name to qwen3vl_32b_mini"
+  },
+  {
+   "name": "flux_3_klein_image_inspired",
+   "family": "flux_3_klein",
+   "job_type": "inspiration",
+   "file": "workflows/flux_3_klein_image_inspired.json",
+   "friend_seconds": 50,
+   "seed": 12345,
+   "values": {
+    "prompt": "Using this picture as the style and composition reference, make a winter scene with the same layout",
+    "seed": 12345,
+    "steps": 16,
+    "cfg": 1,
+    "width": 1024,
+    "height": 1024,
+    "reference_megapixels": 1,
+    "prompt_upsampler_on": false,
+    "region_enabled": false,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "denoise": 1
+   },
+   "targets": {
+    "prompt": [
+     {
+      "node": "49",
+      "input": "prompt"
+     }
+    ],
+    "seed": [
+     {
+      "node": "7",
+      "input": "seed"
+     }
+    ],
+    "steps": [
+     {
+      "node": "7",
+      "input": "steps"
+     }
+    ],
+    "cfg": [
+     {
+      "node": "7",
+      "input": "cfg"
+     }
+    ],
+    "width": [
+     {
+      "node": "44",
+      "input": "width"
+     }
+    ],
+    "height": [
+     {
+      "node": "44",
+      "input": "height"
+     }
+    ],
+    "reference_megapixels": [
+     {
+      "node": "17",
+      "input": "resolution.megapixels"
+     }
+    ],
+    "prompt_upsampler_on": [
+     {
+      "node": "51",
+      "input": "switch"
+     }
+    ],
+    "region_enabled": [
+     {
+      "node": "57",
+      "input": "enabled"
+     }
+    ],
+    "sampler": [
+     {
+      "node": "7",
+      "input": "sampler_name"
+     }
+    ],
+    "scheduler": [
+     {
+      "node": "7",
+      "input": "scheduler"
+     }
+    ],
+    "denoise": [
+     {
+      "node": "7",
+      "input": "denoise"
+     }
+    ],
+    "reference_image": [
+     {
+      "node": "11",
+      "input": "image"
+     }
+    ]
+   },
+   "images": {
+    "reference_image": "fixtures/fixture_sq.png"
+   },
+   "image_params": [
+    "reference_image",
+    "region_mask"
+   ],
+   "notes": "Seconds is an estimate at default settings (validated at reduced size: 17.7s). All models local (incl. qwen3.5_9b flux3 prompt upsampler). Reduced: 4 steps, 512x512, ref 0.25 MP. Positive CLIPTextEnco"
+  },
+  {
+   "name": "flux_3_klein_text_to_image",
+   "family": "flux_3_klein",
+   "job_type": "t2i",
+   "file": "workflows/flux_3_klein_text_to_image.json",
+   "friend_seconds": 20,
+   "seed": 12345,
+   "values": {
+    "prompt": "A red ceramic teapot on a wooden table, studio light",
+    "seed": 12345,
+    "steps": 16,
+    "size_aspect_ratio": "1:1 (Square)",
+    "size_megapixels": 1,
+    "prompt_upsampler_on": true,
+    "scheduler": "simple",
+    "region_enabled": false,
+    "sampler": "euler",
+    "cfg": 1,
+    "denoise": 1
+   },
+   "targets": {
+    "prompt": [
+     {
+      "node": "18:17",
+      "input": "value"
+     }
+    ],
+    "seed": [
+     {
+      "node": "18:7",
+      "input": "seed"
+     }
+    ],
+    "steps": [
+     {
+      "node": "18:7",
+      "input": "steps"
+     }
+    ],
+    "size_aspect_ratio": [
+     {
+      "node": "19",
+      "input": "aspect_ratio"
+     }
+    ],
+    "size_megapixels": [
+     {
+      "node": "19",
+      "input": "megapixels"
+     }
+    ],
+    "prompt_upsampler_on": [
+     {
+      "node": "18:16",
+      "input": "switch"
+     }
+    ],
+    "scheduler": [
+     {
+      "node": "18:7",
+      "input": "scheduler"
+     }
+    ],
+    "region_enabled": [
+     {
+      "node": "31",
+      "input": "enabled"
+     }
+    ],
+    "sampler": [
+     {
+      "node": "18:7",
+      "input": "sampler_name"
+     }
+    ],
+    "cfg": [
+     {
+      "node": "18:7",
+      "input": "cfg"
+     }
+    ],
+    "denoise": [
+     {
+      "node": "18:7",
+      "input": "denoise"
+     }
+    ]
+   },
+   "images": {},
+   "image_params": [
+    "region_mask",
+    "region_source"
+   ],
+   "notes": "Seconds is an estimate at default settings (validated at reduced size: 6.0s). All models local. Reduced: 4 steps, 0.25 MP, upsampler left ON. Optional selected-area controls: region_enabled=false by d"
+  },
+  {
+   "name": "krea_2_turbo_text_to_image",
+   "family": "krea_2",
+   "job_type": "t2i",
+   "file": "workflows/krea_2_turbo_text_to_image.json",
+   "friend_seconds": 20,
+   "seed": 12345,
+   "values": {
+    "prompt": "A red ceramic teapot on a wooden table, studio light",
+    "seed": 12345,
+    "steps": 8,
+    "cfg": 1,
+    "width": 1024,
+    "height": 1024,
+    "region_enabled": false,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "denoise": 1
+   },
+   "targets": {
+    "prompt": [
+     {
+      "node": "4",
+      "input": "text"
+     }
+    ],
+    "seed": [
+     {
+      "node": "7",
+      "input": "seed"
+     }
+    ],
+    "steps": [
+     {
+      "node": "7",
+      "input": "steps"
+     }
+    ],
+    "cfg": [
+     {
+      "node": "7",
+      "input": "cfg"
+     }
+    ],
+    "width": [
+     {
+      "node": "6",
+      "input": "width"
+     }
+    ],
+    "height": [
+     {
+      "node": "6",
+      "input": "height"
+     }
+    ],
+    "region_enabled": [
+     {
+      "node": "14",
+      "input": "enabled"
+     }
+    ],
+    "sampler": [
+     {
+      "node": "7",
+      "input": "sampler_name"
+     }
+    ],
+    "scheduler": [
+     {
+      "node": "7",
+      "input": "scheduler"
+     }
+    ],
+    "denoise": [
+     {
+      "node": "7",
+      "input": "denoise"
+     }
+    ]
+   },
+   "images": {},
+   "image_params": [
+    "region_mask",
+    "region_source"
+   ],
+   "notes": "Seconds is an estimate at default settings (validated at reduced size: 7.0s). All models local. Reduced: 4 steps 512x512. Negative = ConditioningZeroOut (no text). Optional selected-area controls: reg"
+  },
+  {
+   "name": "krea_2_turbo_image_inspired_style_reference_lora",
+   "family": "krea_2",
+   "job_type": "inspiration",
+   "file": "workflows/krea_2_turbo_image_inspired_style_reference_lora.json",
+   "friend_seconds": 20,
+   "seed": 12345,
+   "values": {
+    "prompt": "Using this picture as the style and composition reference, make a winter scene with the same layout",
+    "seed": 12345,
+    "steps": 8,
+    "cfg": 1,
+    "reference_style_strength": 0.8,
+    "width": 1024,
+    "height": 1024,
+    "region_enabled": false,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "denoise": 1
+   },
+   "targets": {
+    "prompt": [
+     {
+      "node": "7",
+      "input": "prompt"
+     }
+    ],
+    "seed": [
+     {
+      "node": "12",
+      "input": "seed"
+     }
+    ],
+    "steps": [
+     {
+      "node": "12",
+      "input": "steps"
+     }
+    ],
+    "cfg": [
+     {
+      "node": "12",
+      "input": "cfg"
+     }
+    ],
+    "reference_style_strength": [
+     {
+      "node": "4",
+      "input": "strength_model"
+     }
+    ],
+    "width": [
+     {
+      "node": "10",
+      "input": "width"
+     }
+    ],
+    "height": [
+     {
+      "node": "10",
+      "input": "height"
+     }
+    ],
+    "region_enabled": [
+     {
+      "node": "18",
+      "input": "enabled"
+     }
+    ],
+    "sampler": [
+     {
+      "node": "12",
+      "input": "sampler_name"
+     }
+    ],
+    "scheduler": [
+     {
+      "node": "12",
+      "input": "scheduler"
+     }
+    ],
+    "denoise": [
+     {
+      "node": "12",
+      "input": "denoise"
+     }
+    ],
+    "reference_image": [
+     {
+      "node": "5",
+      "input": "image"
+     }
+    ]
+   },
+   "images": {
+    "reference_image": "fixtures/fixture_sq.png"
+   },
+   "image_params": [
+    "reference_image",
+    "region_mask"
+   ],
+   "notes": "Seconds is an estimate at default settings (validated at reduced size: 5.6s). All models/LoRAs local. Keep nodes 10 and 11 width/height equal. Reduced: 4 steps 512. Optional selected-area controls: re"
+  },
+  {
+   "name": "ming_image_0_2_design_text_to_image",
+   "family": "ming",
+   "job_type": "t2i",
+   "file": "workflows/ming_image_0_2_design_text_to_image.json",
+   "friend_seconds": 30,
+   "seed": 12345,
+   "values": {
+    "prompt": "A red ceramic teapot on a wooden table, studio light",
+    "seed": 12345,
+    "steps": 12,
+    "aspect_ratio": "1:1 (Square)",
+    "sampler": "euler",
+    "scheduler": "simple"
+   },
+   "targets": {
+    "prompt": [
+     {
+      "node": "80:40",
+      "input": "text"
+     }
+    ],
+    "seed": [
+     {
+      "node": "80:26",
+      "input": "noise_seed"
+     }
+    ],
+    "steps": [
+     {
+      "node": "80:21",
+      "input": "steps"
+     }
+    ],
+    "aspect_ratio": [
+     {
+      "node": "75",
+      "input": "aspect_ratio"
+     }
+    ],
+    "sampler": [
+     {
+      "node": "80:18",
+      "input": "sampler_name"
+     }
+    ],
+    "scheduler": [
+     {
+      "node": "80:21",
+      "input": "scheduler"
+     }
+    ]
+   },
+   "images": {},
+   "image_params": [],
+   "notes": "Built from the built-in 'Ming Image 0.1 Design T2I' template with loaders pointed at the 0.2 bf16 design model and w4a8 Ling encoder; prompt-enhancer branch (qwen3.8 27B) removed, prompt goes straight"
+  },
+  {
+   "name": "fibo_2_0_dev_text_to_image",
+   "family": "fibo",
+   "job_type": "t2i",
+   "file": "workflows/fibo_2_0_dev_text_to_image.json",
+   "friend_seconds": 30,
+   "seed": 12345,
+   "values": {
+    "prompt": "{\"short_description\": \"A red ceramic teapot on a wooden table\", \"objects\": [{\"description\": \"a glossy red ceramic teapot\", \"location\": \"center\"}], \"background_setting\": \"wooden table\", \"lighting\": {\"conditions\": \"studio light\"}, \"aesthetics\": {\"composition\": \"centered\"}}",
+    "seed": 12345,
+    "negative_prompt": "{\"short_description\":\"\",\"objects\":[{\"description\":\"the main subject\",\"texture\":\"smooth, featureless, plastic-like, airbrushed, no fine surface detail\",\"appearance_details\":\"soft blurred edges, simplified shapes, no fine detail\",\"skin_tone_and_texture\":\"waxy airbrushed skin, poreless, plastic smooth\"}],\"background_setting\":\"a plain seamless studio backdrop, perfectly smooth gradient, blurred and featureless, no visible texture\",\"lighting\":{},\"aesthetics\":{\"artifacts\":[\"oversaturated colours\",\"neon colour cast\",\"overexposed highlights\",\"lens flare\",\"slight blur\",\"motion blur\",\"haze\"]},\"photographic_characteristics\":{\"depth_of_field\":\"shallow, heavy bokeh obscuring most of the frame\",\"focus\":\"soft, slightly out of focus, lacking fine texture\"},\"style_medium\":\"\",\"context\":\"\",\"artistic_style\":\"\"}",
+    "steps": 50,
+    "cfg": 5,
+    "width": 1024,
+    "height": 1024,
+    "sampler": "euler",
+    "scheduler": "simple"
+   },
+   "targets": {
+    "prompt": [
+     {
+      "node": "4",
+      "input": "prompt"
+     }
+    ],
+    "seed": [
+     {
+      "node": "5",
+      "input": "seed"
+     }
+    ],
+    "negative_prompt": [
+     {
+      "node": "4",
+      "input": "negative_prompt"
+     }
+    ],
+    "steps": [
+     {
+      "node": "5",
+      "input": "steps"
+     }
+    ],
+    "cfg": [
+     {
+      "node": "5",
+      "input": "cfg"
+     }
+    ],
+    "width": [
+     {
+      "node": "4",
+      "input": "width"
+     }
+    ],
+    "height": [
+     {
+      "node": "4",
+      "input": "height"
+     }
+    ],
+    "sampler": [
+     {
+      "node": "5",
+      "input": "sampler_name"
+     }
+    ],
+    "scheduler": [
+     {
+      "node": "5",
+      "input": "scheduler"
+     }
+    ]
+   },
+   "images": {},
+   "image_params": [],
+   "notes": "No built-in Fibo T2I template exists (only edit templates). This graph is the edit template's loaders/sampler with TextEncodeFibo2 given NO images (it then defaults to 1024). int8_convrot Dev model + "
+  },
+  {
+   "name": "ideogram_v4_text_to_image",
+   "family": "ideogram",
+   "job_type": "t2i",
+   "file": "workflows/ideogram_v4_text_to_image.json",
+   "friend_seconds": 30,
+   "seed": 12345,
+   "values": {
+    "prompt": "{\"high_level_description\": \"A red ceramic teapot on a wooden table\", \"style_description\": {\"aesthetics\": \"clean product photo\", \"lighting\": \"soft studio light\", \"photo\": \"50mm lens, shallow depth of field\", \"medium\": \"photograph\"}, \"compositional_deconstruction\": {\"background\": \"plain wooden table, blurred\", \"elements\": [{\"type\": \"obj\", \"bbox\": [250, 300, 800, 700], \"desc\": \"a single glossy red ceramic teapot\"}]}}",
+    "seed": 12345,
+    "aspect_ratio": "1:1 (Square)",
+    "megapixels": 1,
+    "step_preset": "Default",
+    "cfg": 7
+   },
+   "targets": {
+    "prompt": [
+     {
+      "node": "98:24",
+      "input": "text"
+     }
+    ],
+    "seed": [
+     {
+      "node": "98:18",
+      "input": "noise_seed"
+     }
+    ],
+    "aspect_ratio": [
+     {
+      "node": "37",
+      "input": "aspect_ratio"
+     }
+    ],
+    "megapixels": [
+     {
+      "node": "37",
+      "input": "megapixels"
+     }
+    ],
+    "step_preset": [
+     {
+      "node": "98:156",
+      "input": "choice"
+     }
+    ],
+    "cfg": [
+     {
+      "node": "98:155",
+      "input": "cfg"
+     }
+    ]
+   },
+   "images": {},
+   "image_params": [],
+   "notes": "Built from built-in 'Ideogram v4: Text to Image' template (fp8_scaled conditional + unconditional models, qwen3vl_8b_fp8_scaled encoder, flux2-vae). Magic-prompt subgraph removed; the prompt field is "
+  },
+  {
+   "name": "flux_fill_explore_32_9_outpaint_preview",
+   "family": "flux_fill",
+   "job_type": "outpaint (extend image sides)",
+   "file": "workflows/flux_fill_explore_32_9_outpaint_preview.json",
+   "friend_seconds": 40,
+   "seed": 12345,
+   "values": {
+    "prompt": "The pond and far shore continue naturally on both sides, calm water, overcast sky",
+    "seed": 12345,
+    "steps": 24,
+    "cfg": 1,
+    "working_width": 1024,
+    "working_height": 576,
+    "pad_left": 512,
+    "pad_right": 512,
+    "guidance": 30,
+    "sampler": "euler",
+    "scheduler": "normal",
+    "denoise": 1
+   },
+   "targets": {
+    "prompt": [
+     {
+      "node": "7",
+      "input": "text"
+     }
+    ],
+    "seed": [
+     {
+      "node": "12",
+      "input": "seed"
+     }
+    ],
+    "steps": [
+     {
+      "node": "12",
+      "input": "steps"
+     }
+    ],
+    "cfg": [
+     {
+      "node": "12",
+      "input": "cfg"
+     }
+    ],
+    "working_width": [
+     {
+      "node": "5",
+      "input": "width"
+     }
+    ],
+    "working_height": [
+     {
+      "node": "5",
+      "input": "height"
+     }
+    ],
+    "pad_left": [
+     {
+      "node": "6",
+      "input": "left"
+     }
+    ],
+    "pad_right": [
+     {
+      "node": "6",
+      "input": "right"
+     }
+    ],
+    "guidance": [
+     {
+      "node": "8",
+      "input": "guidance"
+     }
+    ],
+    "sampler": [
+     {
+      "node": "12",
+      "input": "sampler_name"
+     }
+    ],
+    "scheduler": [
+     {
+      "node": "12",
+      "input": "scheduler"
+     }
+    ],
+    "denoise": [
+     {
+      "node": "12",
+      "input": "denoise"
+     }
+    ],
+    "source_image": [
+     {
+      "node": "4",
+      "input": "image"
+     }
+    ]
+   },
+   "images": {
+    "source_image": "fixtures/fixture_wide.png"
+   },
+   "image_params": [
+    "source_image"
+   ],
+   "notes": "Seconds is an estimate at default settings (validated at reduced size: 11.9s). Reduced: 512x288 working image, 256 px pads, 6 steps. Output is 2x width. flux1-fill-dev fp8 local. Default image snoopy-"
+  },
+  {
+   "name": "flux_fill_generate_and_export_32_9_preview_5120x1440_7680x2160",
+   "family": "flux_fill",
+   "job_type": "outpaint (extend image sides)",
+   "file": "workflows/flux_fill_generate_and_export_32_9_preview_5120x1440_7680x2160.json",
+   "friend_seconds": 10,
+   "seed": 12345,
+   "values": {
+    "prompt": "The pond and far shore continue naturally on both sides, calm water, overcast sky",
+    "seed": 12345,
+    "steps": 24,
+    "cfg": 1,
+    "working_width": 1024,
+    "working_height": 576,
+    "pad_left": 512,
+    "pad_right": 512,
+    "guidance": 30,
+    "sampler": "euler",
+    "scheduler": "normal",
+    "denoise": 1
+   },
+   "targets": {
+    "prompt": [
+     {
+      "node": "7",
+      "input": "text"
+     }
+    ],
+    "seed": [
+     {
+      "node": "12",
+      "input": "seed"
+     }
+    ],
+    "steps": [
+     {
+      "node": "12",
+      "input": "steps"
+     }
+    ],
+    "cfg": [
+     {
+      "node": "12",
+      "input": "cfg"
+     }
+    ],
+    "working_width": [
+     {
+      "node": "5",
+      "input": "width"
+     }
+    ],
+    "working_height": [
+     {
+      "node": "5",
+      "input": "height"
+     }
+    ],
+    "pad_left": [
+     {
+      "node": "6",
+      "input": "left"
+     }
+    ],
+    "pad_right": [
+     {
+      "node": "6",
+      "input": "right"
+     }
+    ],
+    "guidance": [
+     {
+      "node": "8",
+      "input": "guidance"
+     }
+    ],
+    "sampler": [
+     {
+      "node": "12",
+      "input": "sampler_name"
+     }
+    ],
+    "scheduler": [
+     {
+      "node": "12",
+      "input": "scheduler"
+     }
+    ],
+    "denoise": [
+     {
+      "node": "12",
+      "input": "denoise"
+     }
+    ],
+    "source_image": [
+     {
+      "node": "4",
+      "input": "image"
+     }
+    ]
+   },
+   "images": {
+    "source_image": "fixtures/fixture_wide.png"
+   },
+   "image_params": [
+    "source_image"
+   ],
+   "notes": "Seconds is an estimate at default settings (validated at reduced size: 3.2s). Superset of 01 (adds Real-ESRGAN x4 + two exports). Time shown was cache-warmed (sampler reused from 01); expect ~12 s sam"
+  },
+  {
+   "name": "minimax_h3_text_to_video_turbo_8_step",
+   "family": "minimax_h3_video",
+   "job_type": "t2v",
+   "file": "workflows/minimax_h3_text_to_video_turbo_8_step.json",
+   "friend_seconds": 110,
+   "seed": 12345,
+   "values": {
+    "prompt": "A paper boat drifting on a pond, gentle ripples, overcast light",
+    "seed": 12345,
+    "duration_seconds": 5,
+    "steps": 8,
+    "turbo_lora_toggle": false,
+    "size_aspect_ratio": "16:9 (Widescreen)",
+    "size_megapixels": 0.4,
+    "size_multiple": 32,
+    "sampler": "res_multistep",
+    "scheduler": "simple"
+   },
+   "targets": {
+    "prompt": [
+     {
+      "node": "140:131",
+      "input": "prompt"
+     }
+    ],
+    "seed": [
+     {
+      "node": "140:129",
+      "input": "noise_seed"
+     }
+    ],
+    "duration_seconds": [
+     {
+      "node": "140:133",
+      "input": "value"
+     }
+    ],
+    "steps": [
+     {
+      "node": "140:138",
+      "input": "value"
+     }
+    ],
+    "turbo_lora_toggle": [
+     {
+      "node": "140:139",
+      "input": "value"
+     }
+    ],
+    "size_aspect_ratio": [
+     {
+      "node": "115",
+      "input": "aspect_ratio"
+     }
+    ],
+    "size_megapixels": [
+     {
+      "node": "115",
+      "input": "megapixels"
+     }
+    ],
+    "size_multiple": [
+     {
+      "node": "115",
+      "input": "multiple"
+     }
+    ],
+    "sampler": [
+     {
+      "node": "140:123",
+      "input": "sampler_name"
+     }
+    ],
+    "scheduler": [
+     {
+      "node": "140:124",
+      "input": "scheduler"
+     }
+    ]
+   },
+   "images": {},
+   "image_params": [],
+   "notes": "Seconds is an estimate at default settings (validated at reduced size: 18.1s). All models local. Identical to built-in template video_minimax_h3_t2v (subgraph titled Image to Video but has no image in"
+  },
+  {
+   "name": "minimax_h3_image_to_video_built_in_template",
+   "family": "minimax_h3_video",
+   "job_type": "i2v",
+   "file": "workflows/minimax_h3_image_to_video_built_in_template_optional_end.json",
+   "friend_seconds": 120,
+   "seed": 12345,
+   "values": {
+    "prompt": "The paper boat drifts slowly across the pond, gentle ripples, slow push-in camera",
+    "seed": 12345,
+    "duration_seconds": 5,
+    "steps": 8,
+    "size_aspect_ratio": "1:1 (Square)",
+    "size_megapixels": 0.4,
+    "sampler": "res_multistep",
+    "scheduler": "simple"
+   },
+   "targets": {
+    "prompt": [
+     {
+      "node": "105:104",
+      "input": "prompt"
+     }
+    ],
+    "seed": [
+     {
+      "node": "105:15",
+      "input": "noise_seed"
+     }
+    ],
+    "duration_seconds": [
+     {
+      "node": "105:111",
+      "input": "value"
+     }
+    ],
+    "steps": [
+     {
+      "node": "105:125",
+      "input": "value"
+     }
+    ],
+    "size_aspect_ratio": [
+     {
+      "node": "115",
+      "input": "aspect_ratio"
+     }
+    ],
+    "size_megapixels": [
+     {
+      "node": "115",
+      "input": "megapixels"
+     }
+    ],
+    "sampler": [
+     {
+      "node": "105:17",
+      "input": "sampler_name"
+     }
+    ],
+    "scheduler": [
+     {
+      "node": "105:9",
+      "input": "scheduler"
+     }
+    ],
+    "first_frame": [
+     {
+      "node": "114",
+      "input": "image"
+     }
+    ]
+   },
+   "images": {
+    "first_frame": "fixtures/fixture_sq.png"
+   },
+   "image_params": [
+    "first_frame",
+    "last_frame"
+   ],
+   "notes": "Seconds is an estimate at default settings (validated at reduced size: 19.6s). Not in the workflows folder; open from Templates. All models local. Default image transparent_rgb_gaming_mouse.png. Optio"
+  },
+  {
+   "name": "ltx_2_5_distilled_text_to_video_4090_defaults",
+   "family": "ltx_2_5",
+   "job_type": "t2v",
+   "file": "workflows/ltx_2_5_distilled_text_to_video_4090_defaults.json",
+   "friend_seconds": 160,
+   "seed": 12345,
+   "values": {
+    "prompt": "A paper boat drifting on a pond, gentle ripples, overcast light",
+    "seed": 12345,
+    "duration_seconds": 3,
+    "fps": 24,
+    "size_aspect_ratio": "16:9 (Widescreen)",
+    "size_megapixels": 0.4,
+    "size_multiple": 32,
+    "sampler": "euler_ancestral",
+    "sampler_stage_2": "euler_ancestral"
+   },
+   "targets": {
+    "prompt": [
+     {
+      "node": "405:376",
+      "input": "value"
+     }
+    ],
+    "seed": [
+     {
+      "node": "405:339",
+      "input": "noise_seed"
+     }
+    ],
+    "duration_seconds": [
+     {
+      "node": "405:362",
+      "input": "value"
+     }
+    ],
+    "fps": [
+     {
+      "node": "405:361",
+      "input": "value"
+     }
+    ],
+    "size_aspect_ratio": [
+     {
+      "node": "409",
+      "input": "aspect_ratio"
+     }
+    ],
+    "size_megapixels": [
+     {
+      "node": "409",
+      "input": "megapixels"
+     }
+    ],
+    "size_multiple": [
+     {
+      "node": "409",
+      "input": "multiple"
+     }
+    ],
+    "sampler": [
+     {
+      "node": "405:341",
+      "input": "sampler_name"
+     }
+    ],
+    "sampler_stage_2": [
+     {
+      "node": "405:352",
+      "input": "sampler_name"
+     }
+    ]
+   },
+   "images": {},
+   "image_params": [],
+   "notes": "Seconds is an estimate at default settings (validated at reduced size: 27.4s). All models local. Reduced: 0.1 MP (~384x224 then x2 upscaler pass), 1 s. First run includes model load. Same graph as roo"
+  },
+  {
+   "name": "ltx_2_5_distilled_image_to_video_4090_defaults",
+   "family": "ltx_2_5",
+   "job_type": "i2v",
+   "file": "workflows/ltx_2_5_distilled_image_to_video_4090_defaults.json",
+   "friend_seconds": 160,
+   "seed": 12345,
+   "values": {
+    "prompt": "The paper boat drifts slowly across the pond, gentle ripples, slow push-in camera",
+    "seed": 12345,
+    "duration_seconds": 3,
+    "fps": 24,
+    "size_aspect_ratio": "16:9 (Widescreen)",
+    "size_megapixels": 0.4,
+    "size_multiple": 32,
+    "sampler": "euler_ancestral",
+    "sampler_stage_2": "euler_ancestral"
+   },
+   "targets": {
+    "prompt": [
+     {
+      "node": "398:376",
+      "input": "value"
+     }
+    ],
+    "seed": [
+     {
+      "node": "398:339",
+      "input": "noise_seed"
+     }
+    ],
+    "duration_seconds": [
+     {
+      "node": "398:362",
+      "input": "value"
+     }
+    ],
+    "fps": [
+     {
+      "node": "398:361",
+      "input": "value"
+     }
+    ],
+    "size_aspect_ratio": [
+     {
+      "node": "403",
+      "input": "aspect_ratio"
+     }
+    ],
+    "size_megapixels": [
+     {
+      "node": "403",
+      "input": "megapixels"
+     }
+    ],
+    "size_multiple": [
+     {
+      "node": "403",
+      "input": "multiple"
+     }
+    ],
+    "sampler": [
+     {
+      "node": "398:352",
+      "input": "sampler_name"
+     }
+    ],
+    "sampler_stage_2": [
+     {
+      "node": "398:341",
+      "input": "sampler_name"
+     }
+    ],
+    "first_frame": [
+     {
+      "node": "395",
+      "input": "image"
+     }
+    ]
+   },
+   "images": {
+    "first_frame": "fixtures/fixture_wide.png"
+   },
+   "image_params": [
+    "first_frame"
+   ],
+   "notes": "Seconds is an estimate at default settings (validated at reduced size: 26.1s). All models local. Default first-frame image not in input folder. Reduced: 0.1 MP, 1 s. 05b and root video_ltx2_5_i2v.json"
+  },
+  {
+   "name": "ltx_2_5_distilled_first_last_frame_to_video",
+   "family": "ltx_2_5",
+   "job_type": "i2v (first+last frame)",
+   "file": "workflows/ltx_2_5_distilled_first_last_frame_to_video.json",
+   "friend_seconds": 80,
+   "seed": 12345,
+   "values": {
+    "prompt": "The paper boat drifts slowly across the pond, gentle ripples, slow push-in camera",
+    "seed": 12345,
+    "duration_seconds": 5,
+    "width": 1280,
+    "height": 720,
+    "fps": 24
+   },
+   "targets": {
+    "prompt": [
+     {
+      "node": "251:252",
+      "input": "value"
+     }
+    ],
+    "seed": [
+     {
+      "node": "251:196",
+      "input": "noise_seed"
+     }
+    ],
+    "duration_seconds": [
+     {
+      "node": "251:198",
+      "input": "value"
+     }
+    ],
+    "width": [
+     {
+      "node": "251:215",
+      "input": "value"
+     }
+    ],
+    "height": [
+     {
+      "node": "251:216",
+      "input": "value"
+     }
+    ],
+    "fps": [
+     {
+      "node": "251:205",
+      "input": "value"
+     }
+    ],
+    "first_frame": [
+     {
+      "node": "31",
+      "input": "image"
+     }
+    ],
+    "last_frame": [
+     {
+      "node": "39",
+      "input": "image"
+     }
+    ]
+   },
+   "images": {
+    "first_frame": "fixtures/fixture_wide.png",
+    "last_frame": "fixtures/fixture_wide2.png"
+   },
+   "image_params": [
+    "first_frame",
+    "last_frame"
+   ],
+   "notes": "Seconds is an estimate at default settings (validated at reduced size: 13.1s). All models local. Identical to built-in template video_ltx2_5_flf2v. Reduced: 384x384, 1 s. Default frames robot_hand*.pn"
+  }
+ ]
+}

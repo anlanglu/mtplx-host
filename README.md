@@ -610,6 +610,12 @@ benchmark/run.sh fit          # recompute recommendations from stored results
 benchmark/run.sh apply        # ...and rewrite BASE_GB / KV_KIB / CONTEXT_WINDOW
 ```
 
+`benchmark/run.sh comfy` is a separate suite: it runs Sean's 21 ComfyUI
+workflows (vendored from his comfyui-agent-kit-v2) against a ComfyUI on this
+host via torch MPS, to compare this machine with his RTX 5090 box on the same
+graphs. Setup, the macOS replacement table and Sean's-side instructions are
+in `benchmark/comfy/README.md`.
+
 `fit.py` documents its rules at the top of the file: `KV_KIB` is the fitted
 per-token slope, `BASE_GB` is the smallest base that keeps the router's
 reservation above every measured peak (+1.5 GB), and `CONTEXT_WINDOW` is the
