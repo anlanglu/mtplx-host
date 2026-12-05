@@ -177,6 +177,8 @@ def main():
     conf_path = scratch_launcher(key, a.max_ctx)
     conf = read_conf(conf_path)
     port, model = int(conf["PORT"]), conf["MODEL_ID"]
+    if conf.get("ENGINE") == "omlx":
+        model = conf["PACK"]   # oMLX serves the pack directory name; the router maps MODEL_ID to it
     parallel = int(conf.get("PARALLEL", 4))
     res = {"key": key, "model_id": model, "port": port, "parallel": parallel,
            "config": {k: conf.get(k) for k in ("CONTEXT_WINDOW", "KV_QUANT", "BASE_GB", "KV_KIB", "PARALLEL")},
