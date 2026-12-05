@@ -521,6 +521,36 @@ def take_usage(obj, tap: dict) -> None:
     tap["real_completion"] = int(u.get("completion_tokens") or 0)
     d = u.get("prompt_tokens_details") or {}
     tap["real_cached"] = int(d.get("cached_tokens") or u.get("cached_tokens") or 0)
+    # The oMLX engine reports its own timings; keep them for the speed log.
+    if "generation_tokens_per_second" in u:
+        tap["_eng"] = {k: u.get(k) for k in (
+            "time_to_first_token", "total_time", "prompt_tokens_per_second",
+            "generation_tokens_per_second")}
+
+
+def write_engine_log(port: int, tap: dict) -> None:
+    """Append one speed record to request-log-<port>.jsonl for engines (oMLX)
+    that do not write their own. The dashboard reads that file; the fields
+    match what the MTPLX engine writes. No message text, only numbers."""
+    eng = tap.pop("_eng", None)
+    if not eng:
+        return
+    try:
+        rec = {
+            "logged_at_s": time.time(),
+            "prompt_tokens": tap.get("real_prompt", 0),
+            "cached_tokens": tap.get("real_cached", 0),
+            "completion_tokens": tap.get("real_completion", 0),
+            "ttft_s": eng.get("time_to_first_token") or 0,
+            "request_elapsed_s": eng.get("total_time") or 0,
+            "prompt_tps": eng.get("prompt_tokens_per_second") or 0,
+            "decode_tok_s": eng.get("generation_tokens_per_second") or 0,
+            "source": "router",
+        }
+        with open(LOG_DIR / f"request-log-{port}.jsonl", "a") as f:
+            f.write(json.dumps(rec) + "\n")
+    except Exception:  # noqa: BLE001
+        pass
 
 
 # A lease reserves a slice of the memory budget for a non-LLM job (image,
@@ -2446,6 +2476,7 @@ class Handler(BaseHTTPRequestHandler):
             if conn is not None:
                 conn.close()
             # Record done
+            write_engine_log(spec.port, tap)
             req_start = req.created
             resp_end = time.time()
             duration = resp_end - req_start
@@ -2560,6 +2591,7 @@ class Handler(BaseHTTPRequestHandler):
             if conn is not None:
                 conn.close()
             if req is not None:
+                write_engine_log(spec.port, tap)
                 req_start = req.created
                 resp_end = time.time()
                 duration = resp_end - req_start
