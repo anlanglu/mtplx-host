@@ -224,34 +224,25 @@ is_up() {
 # Idempotent: a load call on a loaded model is a no-op by design, and the
 # router-side wait loop below still decides readiness.
 omlx_trigger_load() {
-  # Wait for the daemon, list its models on the unauthenticated /v1/models,
-  # then POST the admin load (blocks until the pack is resident, minutes for
-  # a big pack; a short curl timeout abandons the load). Output goes to the
-  # model log so a failure is visible there.
-  # set -e / pipefail are on: every command that may fail while the daemon is
-  # still starting needs `|| ...` or the helper silently exits (that was the
-  # bug that left oMLX models unloaded).
-  local n id ids
+  # Wait for the daemon, then POST the admin load for the pack. The admin API
+  # knows the model by its directory name ($PACK), NOT by the model_alias that
+  # /v1/models shows (alias -> "Model not found"). The POST blocks until the
+  # pack is resident, so no short timeout: hanging up abandons the load.
+  # Output goes to the model log so a failure is visible there.
+  # set -e / pipefail are on: every command that can fail while the daemon is
+  # still starting needs `|| ...` or the helper silently exits.
+  local n
   for n in $(seq 1 90); do
-    ids=$(curl -fsS -m 3 "http://127.0.0.1:$PORT/v1/models" 2>/dev/null \
-      | python3 -c 'import json,sys
-try:
-    for m in json.load(sys.stdin).get("data", []):
-        print(m.get("id", ""))
-except Exception:
-    pass' 2>/dev/null) || ids=""
-    if [ -n "$ids" ]; then
-      for id in $ids; do
-        echo "[mtplx-serve] loading $id" >>"$LOG"
-        curl -sS -m 900 -X POST \
-          "http://127.0.0.1:$PORT/admin/api/models/$id/load" >>"$LOG" 2>&1 || true
-        echo >>"$LOG"
-      done
+    if curl -fsS -m 3 "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; then
+      echo "[mtplx-serve] loading $PACK" >>"$LOG"
+      curl -sS -m 900 -X POST \
+        "http://127.0.0.1:$PORT/admin/api/models/$PACK/load" >>"$LOG" 2>&1 || true
+      echo >>"$LOG"
       return 0
     fi
     sleep 2
   done
-  echo "[mtplx-serve] daemon never answered /v1/models; no load requested" >>"$LOG"
+  echo "[mtplx-serve] daemon never answered /health; no load requested" >>"$LOG"
 }
 
 port_pid() { lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -t 2>/dev/null | head -1 || true; }
