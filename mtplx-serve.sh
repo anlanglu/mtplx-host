@@ -380,12 +380,16 @@ if changed:
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(s, indent=2) + "\n")
 PY
-      # Packs that ship their own tokenizer / chat-template code (Qwen4) need
-      # oMLX's per-model trust_remote_code, or the load fails with "contains
-      # custom code which must be executed". Opt in per conf with
-      # TRUST_REMOTE_CODE=yes, after reading the code in the pack.
-      if [ "${TRUST_REMOTE_CODE:-no}" = yes ]; then
-        OMLX_MODEL_ID="$PACK" python3 - <<'PY' || true
+      # Per-model oMLX settings (~/.omlx/model_settings.json):
+      #  - model_alias = MODEL_ID: oMLX only answers to the alias or the pack
+      #    directory name, while the router forwards the client's model id
+      #    (MODEL_ID) unchanged; without the alias every request fails with
+      #    "Model 'mtplx-...' not found. Available models: <pack>".
+      #  - trust_remote_code (conf TRUST_REMOTE_CODE=yes): packs that ship
+      #    their own tokenizer / chat-template code (Qwen4) fail to load
+      #    otherwise ("contains custom code which must be executed"). Opt in
+      #    per conf, after reading the code in the pack.
+      OMLX_MODEL_ID="$PACK" OMLX_ALIAS="$MODEL_ID" OMLX_TRUST="${TRUST_REMOTE_CODE:-no}" python3 - <<'PY' || true
 import json, os, pathlib
 p = pathlib.Path(os.environ["HOME"]) / ".omlx" / "model_settings.json"
 try:
@@ -394,15 +398,20 @@ except Exception:
     d = {}
 models = d.setdefault("models", {})
 m = models.setdefault(os.environ["OMLX_MODEL_ID"], {})
-if not m.get("trust_remote_code"):
+changed = False
+if m.get("model_alias") != os.environ["OMLX_ALIAS"]:
+    m["model_alias"] = os.environ["OMLX_ALIAS"]
+    changed = True
+if os.environ["OMLX_TRUST"] == "yes" and not m.get("trust_remote_code"):
     m["trust_remote_code"] = True
+    changed = True
+if changed:
     d.setdefault("version", 3)
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(p.name + ".mtplx.tmp")
     tmp.write_text(json.dumps(d, indent=2) + "\n")
     tmp.replace(p)
 PY
-      fi
       # Ask for the weights eagerly so is_up ("model resident") becomes
       # true before the router sends traffic; harmless if load is eager.
       # Started BEFORE the server on purpose: the common code below takes
