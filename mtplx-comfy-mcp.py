@@ -118,6 +118,7 @@ LEASE_NAME = "comfy"
 LEASE_GB = float(os.environ.get("COMFY_LEASE_GB", "32"))              # image/audio/mask
 VIDEO_LEASE_GB = float(os.environ.get("COMFY_VIDEO_LEASE_GB", "64"))  # t2v/i2v
 LEASE_GRACE_S = float(os.environ.get("COMFY_LEASE_GRACE_S", "600"))   # keep after last job
+UNLOAD_ON_IDLE = os.environ.get("COMFY_UNLOAD_ON_IDLE", "1") != "0"   # free ComfyUI's models when the lease ends
 MEASURE_EVERY_S = 15.0
 
 
@@ -155,6 +156,20 @@ def _comfy_tree_gb() -> float:
         return 0.0
 
 
+def _unload_comfy() -> bool:
+    """Ask ComfyUI to drop its models and cached memory (the kit's unload_models, /free). False if it did not."""
+    try:
+        res = server.unload_models(force=False)
+    except Exception:  # noqa: BLE001 — a failed unload must not kill the monitor
+        log.exception("comfy unload failed")
+        return False
+    if res.get("unloaded") or res.get("up") is False:
+        log.info("comfy models unloaded: freed %s GB", res.get("freed_gb", 0))
+        return True
+    log.info("comfy unload skipped: %s", res.get("refused") or res)
+    return False
+
+
 class _ComfyLease:
     """One router lease shared by the kit's serial job worker."""
 
@@ -190,14 +205,25 @@ class _ComfyLease:
                 self.idle_since = None
 
     def idle(self) -> None:
-        """Release the lease LEASE_GRACE_S after the last active job."""
+        """After LEASE_GRACE_S with no job: unload ComfyUI's models, then release the lease.
+
+        The lease is only the router's bookkeeping; ComfyUI keeps its models in memory until told to
+        drop them (POST /free). Releasing the lease alone would let the router load chat models into
+        memory ComfyUI still holds, so the unload comes first. It runs outside the lock (it can take
+        ~20 s) and the lease is only dropped if no job arrived meanwhile."""
         with self.lock:
             if self.lease is None:
                 return
             now = time.time()
             if self.idle_since is None:
                 self.idle_since = now
-            elif now - self.idle_since >= LEASE_GRACE_S:
+                return
+            if now - self.idle_since < LEASE_GRACE_S:
+                return
+        if UNLOAD_ON_IDLE and not _unload_comfy():
+            return                      # busy or failed: keep the lease and try again next round
+        with self.lock:
+            if self.lease is not None and self.idle_since is not None:
                 log.info("comfy lease released after %.0f s idle", LEASE_GRACE_S)
                 self._drop()
 

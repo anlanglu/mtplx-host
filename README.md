@@ -486,6 +486,20 @@ lower one on a single measurement:
   `GET|DELETE /router/lease/<id>`; active leases show in `/router/status`
   under `leases`.
 
+**ComfyUI** (`mtplx-comfy-mcp.py`, the MCP wrapper on 8200) takes the same kind of lease
+for every kit job: 32 GB for image/audio/mask workflows, 64 GB for video, grown from the
+measured ComfyUI footprint, kept for `COMFY_LEASE_GRACE_S` (600 s) after the last job so
+chained runs do not thrash the chat models. The lease is only bookkeeping: ComfyUI itself
+keeps its models in memory until told to drop them. So when the grace period ends the
+wrapper first **unloads ComfyUI's models** (the kit's `unload_models`, `POST /free`) and
+only then releases the lease. If a job is running or the unload fails, the lease is kept
+and the unload is retried every 15 s. Back-to-back jobs keep their models loaded; the
+first job after a quiet period reloads them. `COMFY_UNLOAD_ON_IDLE=0` turns the unload
+off (the old behaviour: lease released, models left loaded). The log
+(`~/.mtplx/logs/comfy-mcp.log`) shows `comfy models unloaded: freed N GB` and
+`comfy lease released after 600 s idle`. A job can also unload right when it ends with
+`unload_after=true`.
+
 ---
 
 ## Host Setup (MacBook)
