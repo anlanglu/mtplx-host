@@ -42,15 +42,20 @@ SAVE_ADVANCED = ("SaveImageAdvanced", "SaveVideo", "SaveAudioAdvanced")
 
 
 # ------------------------------------------------------------------ helpers
-def http(base, method, path, body=None, raw=None, headers=None, timeout=60):
+def http(base, method, path, body=None, headers=None, timeout=60, resp_raw=False):
     url = base + path
-    data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
+    if body is None:
+        data = None
+    elif isinstance(body, bytes):
+        data = body  # pre-encoded request body (multipart upload)
+    else:
+        data = json.dumps(body).encode()
     hdr = {"Content-Type": "application/json"}
     hdr.update(headers or {})
     req = urllib.request.Request(url, data, hdr, method=method)
     with urllib.request.urlopen(req, timeout=timeout) as r:
         out = r.read()
-    return out if raw is not None else json.loads(out)
+    return out if resp_raw else json.loads(out)
 
 
 def sh(cmd, timeout=60):
@@ -220,7 +225,7 @@ def upload_image(base, path):
         f'\r\n--{boundary}\r\nContent-Disposition: form-data; name="overwrite"\r\n\r\ntrue\r\n'.encode(),
         f"--{boundary}--\r\n".encode(),
     ]
-    res = http(base, "POST", "/upload/image", raw=b"".join(parts),
+    res = http(base, "POST", "/upload/image", body=b"".join(parts),
                headers={"Content-Type": f"multipart/form-data; boundary={boundary}"}, timeout=120)
     sub = res.get("subfolder") or ""
     return (f"{sub}/{res['name']}" if sub else res["name"]), name
