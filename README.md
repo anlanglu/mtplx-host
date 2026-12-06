@@ -101,7 +101,12 @@ drafts and edits; low seed-to-seed variety):
   jobs, but the router turn itself runs on the host admin key — the
   vision banks are restricted-class models, so a caller's *chat* classes
   don't matter here. Images ≤ 16 MB decoded, each. Models:
-  `mtplx-flash-next-uncensored` (default), `mtplx-qwen4-35b-a3b-uncensored`.
+  `mtplx-flash-next-uncensored`, `mtplx-qwen4-35b-a3b-uncensored`.
+  Model: the caller may name one of `REVIEW_MODEL_ALLOW`; otherwise the service uses a vision
+  model that is already loaded, or loads the smaller one (Qwen4 Uncensored, ~38 GB, before
+  Sushi, ~71.5 GB). It calls the router with the admin key but sends `x-mtplx-on-behalf-of:
+  <key name>`, which the router honours only from the admin key, so the queue, the status
+  page and the usage stats show the person who asked (access is still the admin key's).
 - `GET /v1/capabilities` — open: models and their parameter ranges
   (`model_options`), dimension bounds/steps, prompt and reference limits,
   `cancel: true` (what old services report as `false` or 404)

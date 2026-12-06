@@ -112,6 +112,29 @@ REVIEW_MODEL_ALLOW = (
     "mtplx-flash-next-uncensored",       # sushi bank (vision tower)
     "mtplx-qwen4-35b-a3b-uncensored",    # qwen4u bank (vision tower)
 )
+# When the caller does not name a model: use a vision model that is already loaded (no load,
+# no eviction); if none is, load the SMALLER one. Qwen4 Uncensored is ~38 GB, Sushi ~71.5 GB.
+REVIEW_MODEL_PREFERENCE = (
+    "mtplx-qwen4-35b-a3b-uncensored",
+    "mtplx-flash-next-uncensored",
+)
+
+
+def pick_review_model() -> str:
+    """The review model to use now (see REVIEW_MODEL_PREFERENCE). Falls back to the default
+    when the router cannot be asked."""
+    try:
+        rq = urllib.request.Request(ROUTER_URL + "/router/status",
+                                    headers={"Authorization": f"Bearer {ensure_admin_key()}"})
+        with urllib.request.urlopen(rq, timeout=5) as resp:
+            models = json.load(resp).get("models") or {}
+    except Exception:  # noqa: BLE001 — router busy or restarting: keep the old default
+        return REVIEW_MODEL_DEFAULT
+    loaded = {m.get("model_id") for m in models.values() if m.get("status") == "ready"}
+    for mid in REVIEW_MODEL_PREFERENCE:
+        if mid in loaded:
+            return mid
+    return REVIEW_MODEL_PREFERENCE[0]
 REVIEW_MAX_IMAGE_BYTES = 16 * 1024 * 1024   # per decoded image, like references
 REVIEW_MAX_QUESTION_CHARS = 4000
 REVIEW_MAX_TOKENS = 2000                # vision banks reason before answering
@@ -1232,7 +1255,7 @@ class Handler(BaseHTTPRequestHandler):
         if "reference_base64" in req and reference is None:
             return
 
-        model = req.get("model") or REVIEW_MODEL_DEFAULT
+        model = req.get("model") or pick_review_model()
         if model not in REVIEW_MODEL_ALLOW:
             self._error(400, f"'model' must be one of: {', '.join(REVIEW_MODEL_ALLOW)}")
             return
@@ -1277,7 +1300,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             rq = urllib.request.Request(
                 ROUTER_URL + "/v1/chat/completions", data=payload, method="POST",
-                headers={"Authorization": auth, "Content-Type": "application/json"})
+                headers={"Authorization": auth, "Content-Type": "application/json",
+                         # shown and counted as the person who asked, not as admin
+                         "x-mtplx-on-behalf-of": self.client_key})
             with urllib.request.urlopen(rq, timeout=REVIEW_TIMEOUT_S) as resp:
                 out = json.load(resp)
         except urllib.error.HTTPError as exc:

@@ -1758,6 +1758,27 @@ class Handler(BaseHTTPRequestHandler):
             return raw[7:].strip()
         return (self.headers.get("x-api-key") or "").strip()
 
+    @property
+    def usage_key(self) -> str:
+        """Who a request is shown and counted as: the caller's key name, or, only for the admin
+        key, the name in x-mtplx-on-behalf-of (see _on_behalf_of). Never used for access."""
+        return getattr(self, "_usage_key", None) or getattr(self, "client_key", "local")
+
+    def _on_behalf_of(self, headers: dict) -> None:
+        """The host's own services call the router with the admin key on a user's behalf (the
+        image service's /v1/review). They name that user in x-mtplx-on-behalf-of, so the queue,
+        the status page and the usage stats show the real person. Only the admin key may do it,
+        and only for a key that exists; access is still decided by the admin key."""
+        self._usage_key = None
+        if getattr(self, "client_key", None) != "admin":
+            return
+        for hname, hval in headers.items():
+            if hname.lower() == "x-mtplx-on-behalf-of":
+                name = str(hval).strip()[:80]
+                if name and name in self.key_store.names():
+                    self._usage_key = name
+                return
+
     def _authorize(self) -> bool:
         """Identify the caller. Sets self.client_key; 401s and returns False."""
         if not self.require_auth:
@@ -2174,7 +2195,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         tokens, prompt, output = estimate_tokens(parsed, spec)
         headers = {k: v for k, v in self.headers.items()}
-        client = getattr(self, "client_key", "local")
+        self._on_behalf_of(headers)
+        client = self.usage_key
         session_id = session_key(headers, parsed)
         streaming = bool(parsed.get("stream"))
         # Optional purpose tag (e.g. "enhance_prompt" from the image plugin).
@@ -2257,7 +2279,7 @@ class Handler(BaseHTTPRequestHandler):
 
             # -- usage tracking: queued -------------------------------------
             self.router.usage.record(UsageEntry(
-                seq=req.seq, key=self.client_key, provider=provider,
+                seq=req.seq, key=self.usage_key, provider=provider,
                 model_id=spec.model_id, status="queued", client=client,
                 request_start=time.time(), prompt_tokens=tokens,
                 **usage_extra(req, "est_prompt", "est_output", "ctx_limit",
@@ -2288,7 +2310,7 @@ class Handler(BaseHTTPRequestHandler):
                 if time.time() >= deadline:
                     self.router.cancel(req)
                     self.router.usage.record(UsageEntry(
-                        seq=req.seq, key=self.client_key, provider=req.provider,
+                        seq=req.seq, key=self.usage_key, provider=req.provider,
                         model_id=req.model_id, status="timeout",
                         client=req.client, request_start=req.created,
                         error=f"queue wait exceeded {int(self.router.max_wait_s)}s",
@@ -2305,7 +2327,7 @@ class Handler(BaseHTTPRequestHandler):
 
             if req.error:
                 self.router.usage.record(UsageEntry(
-                    seq=req.seq, key=self.client_key, provider=req.provider,
+                    seq=req.seq, key=self.usage_key, provider=req.provider,
                     model_id=req.model_id, status="error",
                     client=req.client, request_start=req.created,
                     error=req.error, prompt_tokens=req.tokens,
@@ -2491,7 +2513,7 @@ class Handler(BaseHTTPRequestHandler):
                     detail = raw.decode(errors="replace")[:500]
                 self._sse({"error": {"message": detail, "type": "upstream_error"}})
                 self.router.usage.record(UsageEntry(
-                    seq=req.seq, key=self.client_key, provider=req.provider,
+                    seq=req.seq, key=self.usage_key, provider=req.provider,
                     model_id=req.model_id, status="error",
                     client=req.client, request_start=req.created,
                     error=detail, prompt_tokens=req.tokens,
@@ -2506,7 +2528,7 @@ class Handler(BaseHTTPRequestHandler):
                 if first_chunk:
                     first_chunk = False
                     self.router.usage.record(UsageEntry(
-                        seq=req.seq, key=self.client_key, provider=req.provider,
+                        seq=req.seq, key=self.usage_key, provider=req.provider,
                         model_id=req.model_id, status="ttft",
                         client=req.client, request_start=req.created,
                         ttft_time=time.time(), prompt_tokens=req.tokens,
@@ -2552,7 +2574,7 @@ class Handler(BaseHTTPRequestHandler):
             duration = resp_end - req_start
             throughput = output_tokens / duration if duration > 0 and output_tokens > 0 else 0
             self.router.usage.record(UsageEntry(
-                seq=req.seq, key=self.client_key, provider=req.provider,
+                seq=req.seq, key=self.usage_key, provider=req.provider,
                 model_id=req.model_id, status="done",
                 client=req.client, request_start=req_start,
                 response_end=resp_end, output_tokens=output_tokens,
@@ -2628,7 +2650,7 @@ class Handler(BaseHTTPRequestHandler):
                     first_chunk = False
                     if req is not None:
                         self.router.usage.record(UsageEntry(
-                            seq=req.seq, key=self.client_key, provider=req.provider,
+                            seq=req.seq, key=self.usage_key, provider=req.provider,
                             model_id=req.model_id, status="ttft",
                             client=req.client, request_start=req.created,
                             ttft_time=time.time(), prompt_tokens=req.tokens,
@@ -2667,7 +2689,7 @@ class Handler(BaseHTTPRequestHandler):
                 duration = resp_end - req_start
                 throughput = output_tokens / duration if duration > 0 and output_tokens > 0 else 0
                 self.router.usage.record(UsageEntry(
-                    seq=req.seq, key=self.client_key, provider=req.provider,
+                    seq=req.seq, key=self.usage_key, provider=req.provider,
                     model_id=req.model_id, status="done",
                     client=req.client, request_start=req_start,
                     response_end=resp_end, output_tokens=output_tokens,
