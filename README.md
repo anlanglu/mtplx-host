@@ -2,7 +2,7 @@
 
 ## Overview
 
-Nine local MTPLX models run on a 128 GB MacBook via a FIFO RAM queue/router
+Ten local MTPLX models run on a 128 GB MacBook via a FIFO RAM queue/router
 (port 8100), exposed over Tailscale. Each remote user runs their own OpenCode
 so only prompts and token streams cross the wire (~1.2 MB/s upload).
 
@@ -19,6 +19,7 @@ so only prompts and token streams cross the wire (~1.2 MB/s upload).
 | `mtplx-qwen4` | Qwen4 35B-A3B *(testing; see below)* | 6 GB |
 | `mtplx-qwen4u` | Qwen4 35B-A3B Uncensored *(restricted)* | 6 GB |
 | `mtplx-qwen4ou` | Qwen4 35B-A3B OpenUncensored *(restricted)* | 6 GB |
+| `mtplx-qwen4ou8` | Qwen4 35B-A3B OpenUncensored 8-bit *(restricted)* | 6 GB |
 
 **Sushi:** `yomie4343`'s uncensored checkpoint is a Sushi-native affine pack
 (`qwen4_exp`) that mtplx 2.13.3 cannot load, so `sushi.conf` sets
@@ -47,7 +48,15 @@ A third, `vanch007/Qwen4-35B-A3B-Uncensored-oQ6e-mtp` (48.7 GB, port 8011, conf
 OpenUncensored team's ablation (their own repo is 113.6 GB BF16, over the router
 budget). It needs the same engine setup, including `TRUST_REMOTE_CODE=yes` and
 xgrammar in oMLX's Python; its Python files are byte-identical to the
-mlx-community qwen4 pack.
+mlx-community qwen4 pack. A fourth, `zviratko/Qwen4-35B-A3B-Uncensored-oQ8e-mtp`
+(62.05 GB, port 8012, conf `qwen4ou8.conf`, class `restricted`), is zviratko's
+oQ8e mixed-precision rebuild of the same OpenUncensored checkpoint — ~13 GB
+larger than the oQ6e packs, sized from the 2026-12-05 benchmark (BASE 68 / KV
+48 / window 458752 / guard 92; needles verified to 520k, cold prefill 230 s at
+520k, inside the router's 300 s limit). Decode ~97 tok/s, roughly half the
+oQ6e siblings' — the bandwidth cost of 8-bit weights. The vision tower is
+retained at BF16; an image request was verified through the router on
+2026-12-05.
 
 Flash-Next (and Sushi) take most of the memory budget and evict other models —
 the first request triggers a brief 503 on the other models. That's expected.
