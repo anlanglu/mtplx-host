@@ -10,15 +10,15 @@ so only prompts and token streams cross the wire (~1.2 MB/s upload).
 
 | Provider ID | Model | Session Bank |
 |---|---|---|
-| `mtplx` | Qwen3.5 9B (shared) | 6 GB |
-| `mtplx-27b` | Qwen3.8 27B | 8 GB |
-| `mtplx-35b` | Qwen3.6 35B-A3B | 6 GB |
+| `mtplx` | Qwen3.5 9B *(retired)* | 6 GB |
+| `mtplx-27b` | Qwen3.8 27B *(retired)* | 8 GB |
+| `mtplx-35b` | Qwen3.6 35B-A3B *(retired)* | 6 GB |
 | `mtplx-inkling` | Inkling 2 Mini | 6 GB |
-| `mtplx-flashnext` | Qwen3.8 Flash-Next 125B-A6B | 6 GB |
-| `mtplx-sushi` | Qwen3.8 Flash-Next Uncensored 125B-A6B *(restricted; see below)* | 6 GB |
-| `mtplx-qwen4` | Qwen4 35B-A3B *(testing; see below)* | 6 GB |
-| `mtplx-qwen4u` | Qwen4 35B-A3B Uncensored *(restricted)* | 6 GB |
-| `mtplx-qwen4ou` | Qwen4 35B-A3B OpenUncensored *(restricted)* | 6 GB |
+| `mtplx-flashnext` | Qwen3.8 Flash-Next 125B-A6B *(retired)* | 6 GB |
+| `mtplx-sushi` | Qwen3.8 Flash-Next Uncensored 125B-A6B *(retired)* | 6 GB |
+| `mtplx-qwen4` | Qwen4 35B-A3B *(unrestricted: every key)* | 6 GB |
+| `mtplx-qwen4u` | Qwen4 35B-A3B Uncensored *(retired)* | 6 GB |
+| `mtplx-qwen4ou` | Qwen4 35B-A3B OpenUncensored *(restricted; the installer's default)* | 6 GB |
 | `mtplx-qwen4ou8` | Qwen4 35B-A3B OpenUncensored 8-bit *(restricted)* | 6 GB |
 
 **Sushi:** `yomie4343`'s uncensored checkpoint is a Sushi-native affine pack
@@ -97,12 +97,12 @@ drafts and edits; low seed-to-seed variety):
   optional `model`. Reply `{model, review, truncated, cached?}`. Not a queue job: no MLX lock
   or lease; the router queues the one chat turn itself (600 s timeout, which covers a cold load).
   - **Models.** Only vision models that passed the host check (2026-12-06: colours of two
-    halves, reading "HOTEL 42", a small yellow circle, all five answered correctly, 15–28 s
-    including a cold load): Qwen4 Uncensored (38 GB), Qwen4 OpenUncensored (54 GB), Qwen4
-    (58 GB), Qwen4 OpenUncensored 8-bit (68 GB), Flash-Next Uncensored / Sushi (71.5 GB),
-    `REVIEW_MODELS` in `mtplx-image-service.py`. Without `model`, the service uses one that is
-    **already loaded** (no load, no eviction; often the caller's own chat model), else one that
-    is loading, else the **smallest**. Add a model only after it passes the same check
+    halves, reading "HOTEL 42", a small yellow circle; `benchmark/vision_check.py`) and are not
+    retired: Qwen4 OpenUncensored (54 GB, the default chat model), Qwen4 (58 GB), Qwen4
+    OpenUncensored 8-bit (68 GB); `REVIEW_MODELS` in `mtplx-image-service.py`. (Qwen4
+    Uncensored and Sushi also passed but are retired.) Without `model`, the service uses one
+    that is **already loaded** (no load, no eviction; usually the caller's own chat model), else
+    one that is loading, else the **smallest**. Add a model only after it passes the same check
     (`python3 benchmark/vision_check.py <model id>` on the host: one image, one-line answer).
   - **Handles.** `job:<id>/<file>` / `upload:<id>/<file>` are the caller's own ComfyUI kit
     results or uploads, opened with the caller's key from `~/.mtplx/comfy-jobs` (someone
@@ -591,7 +591,9 @@ deprecated` is refused, and a hand-edited grant containing it is ignored).
 New models should be added to `testing` or `restricted` with `model set`. Key grants live
 in `~/.mtplx/router-keys.json` (`classes` per key entry; keys without a
 grant default to `unrestricted` + `testing`). The admin key and `--no-auth`
-bypass class gating. Run `./mtplx-router.sh model list` for the current
+bypass class gating. As of 2026-12-06: `qwen4`, `inkling` unrestricted; `qwen4ou`,
+`qwen4ou8`, image, video, 3D, comfy restricted; `9b`, `27b`, `35b`, `flashnext`, `sushi`,
+`qwen4u` deprecated (retired: admin key only). Run `./mtplx-router.sh model list` for the current
 assignment (the live `~/.mtplx/model-classes.json` is not in git).
 
 ### Model daemons

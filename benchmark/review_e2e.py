@@ -61,7 +61,7 @@ def check(label, cond, detail=""):
     print(("PASS " if cond else "FAIL ") + label + ((" -- " + str(detail)) if not cond else ""))
     if not cond: fails.append(label)
 
-Q4U, Q4OU, SUSHI = "mtplx-qwen4-35b-a3b-uncensored", "mtplx-qwen4-35b-a3b-openuncensored", "mtplx-flash-next-uncensored"
+Q4U, Q4OU, SUSHI = "mtplx-qwen4-35b-a3b-openuncensored", "mtplx-qwen4-35b-a3b", "mtplx-qwen4-35b-a3b-openuncensored-8bit"  # smallest, next, largest allowed
 
 # 1. model choice
 state["models"] = {}

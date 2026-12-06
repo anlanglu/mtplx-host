@@ -2594,7 +2594,8 @@ class Handler(BaseHTTPRequestHandler):
     ) -> None:
         if req is None:
             # GETs that are not queued still need a model to talk to.
-            key = BY_PROVIDER[provider].key if provider else "27b"
+            # bare GETs (no provider prefix) go to the unrestricted default model
+            key = BY_PROVIDER[provider].key if provider else "qwen4"
             spec = BY_KEY[key]
         else:
             spec = BY_KEY[req.key]

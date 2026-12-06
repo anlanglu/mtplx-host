@@ -108,14 +108,14 @@ CANCEL_RETENTION_S = 24 * 3600
 # take minutes to load; that is the timeout, not a hang.
 ROUTER_URL = "http://127.0.0.1:8100"
 # Vision models a review may use. Every one passed the vision check on this host on 2026-12-06
-# (colours of two halves, reading "HOTEL 42", a small yellow circle; see README, "Vision review").
-# Smallest first (BASE_GB from model-config), which is also the load preference.
+# (colours of two halves, reading "HOTEL 42", a small yellow circle; benchmark/vision_check.py).
+# Retired models (Qwen4 Uncensored, Flash-Next Uncensored/Sushi, also tested) are left out.
+# Smallest first (BASE_GB from model-config), which is also the load preference; Qwen4
+# OpenUncensored is the default chat model, so it is usually already loaded.
 REVIEW_MODELS = (
-    ("mtplx-qwen4-35b-a3b-uncensored", 38.0),            # qwen4u
-    ("mtplx-qwen4-35b-a3b-openuncensored", 54.0),        # qwen4ou
+    ("mtplx-qwen4-35b-a3b-openuncensored", 54.0),        # qwen4ou (the default chat model)
     ("mtplx-qwen4-35b-a3b", 58.0),                       # qwen4
     ("mtplx-qwen4-35b-a3b-openuncensored-8bit", 68.0),   # qwen4ou8
-    ("mtplx-flash-next-uncensored", 71.5),               # sushi
 )
 REVIEW_MODEL_ALLOW = tuple(m for m, _ in REVIEW_MODELS)
 REVIEW_MODEL_DEFAULT = REVIEW_MODELS[0][0]   # when the router cannot be asked
