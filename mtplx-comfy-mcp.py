@@ -18,13 +18,25 @@ polls the media services' /health and /v1/queue like any other service):
 the kit keeps its job registry in server.JOBS, so the active jobs are
 published there. The kit does not know which friend submitted a job, so
 jobs carry the workflow name instead of an owner.
+
+And every kit job gates on a router memory lease (see below): ComfyUI runs
+outside the router's budget, so without a lease a workflow could push the
+host past it while chat models still hold their memory.
 """
+import logging
 import os
+import re
+import subprocess
 import sys
+import threading
 import time
 
 from starlette.responses import JSONResponse
 from starlette.routing import Route
+
+from mtplx_lease import MemoryLease
+
+log = logging.getLogger("comfy-mcp")
 
 KIT = os.environ.get("COMFY_KIT_DIR", os.path.expanduser("~/.mtplx/comfyui-kit-v3"))
 PORT = int(os.environ.get("COMFY_MCP_PORT", "8200"))
@@ -84,6 +96,155 @@ def build_app():
     return app
 
 
+# --- Router memory lease ----------------------------------------------------
+#
+# The router owns the host's memory budget; ComfyUI lives outside it. Every
+# kit job therefore takes a router lease (the same MemoryLease the
+# image/video/3D services use) BEFORE it touches ComfyUI, so the router
+# evicts idle chat models to make room first. The kit's worker is strictly
+# serial, so one lease covers the queue; it survives the gap between jobs
+# (grace period) so back-to-back or chained runs do not thrash the chat
+# models in and out, and it is grown from the measured ComfyUI memory
+# footprint when a job turns out to need more — never shrunk on a single
+# measurement, the same discipline as the image service.
+#
+# Sizing: image/audio/mask workflows measured 16–27 GB tree peak on the M5
+# Max bench (ming 21, fibo 20, ideogram 27, qwen 25, krea 27), so the
+# default covers them with headroom. Video workflows (t2v/i2v: LTX 22B,
+# MiniMax video) are heavier and unbenched yet — the footprint measurement
+# grows the lease when their real numbers arrive.
+
+LEASE_NAME = "comfy"
+LEASE_GB = float(os.environ.get("COMFY_LEASE_GB", "32"))              # image/audio/mask
+VIDEO_LEASE_GB = float(os.environ.get("COMFY_VIDEO_LEASE_GB", "64"))  # t2v/i2v
+LEASE_GRACE_S = float(os.environ.get("COMFY_LEASE_GRACE_S", "600"))   # keep after last job
+MEASURE_EVERY_S = 15.0
+
+
+def _lease_gb(job: dict) -> float:
+    job_type = str((job.get("_wf") or {}).get("job_type") or "")
+    return VIDEO_LEASE_GB if job_type.startswith(("t2v", "i2v")) else LEASE_GB
+
+
+def _comfy_tree_gb() -> float:
+    """phys_footprint of the ComfyUI process tree in GB (0 when unknown)."""
+    try:
+        pid = server._listener_pid()
+        if not pid:
+            return 0.0
+        out = subprocess.run(["ps", "-axo", "pid=", "ppid="],
+                             capture_output=True, text=True, timeout=10).stdout
+        kids: dict[int, list[int]] = {}
+        for line in out.splitlines():
+            try:
+                p, pp = map(int, line.split())
+            except ValueError:
+                continue
+            kids.setdefault(pp, []).append(p)
+        total, stack = 0.0, [pid]
+        while stack:
+            p = stack.pop()
+            stack.extend(kids.get(p, ()))
+            fp = subprocess.run(["footprint", "-p", str(p), "-f", "bytes"],
+                                capture_output=True, text=True, timeout=30).stdout
+            m = re.search(r"phys_footprint:\s*([0-9]+) B", fp)
+            if m:
+                total += int(m.group(1)) / 1e9
+        return total
+    except Exception:  # noqa: BLE001 — measurement is best-effort
+        return 0.0
+
+
+class _ComfyLease:
+    """One router lease shared by the kit's serial job worker."""
+
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+        self.lease: MemoryLease | None = None
+        self.gb = 0.0
+        self.idle_since: float | None = None
+
+    def acquire(self, gb: float, notes: list | None = None) -> None:
+        with self.lock:
+            self.idle_since = None
+            if self.lease is not None:
+                if gb <= self.gb:
+                    return
+                log.info("comfy lease %s -> %.0f GB (bigger job)", self.lease.lease_id, gb)
+                self._drop()
+            lease = MemoryLease(LEASE_NAME, gb)
+            if lease.acquire():
+                self.lease, self.gb = lease, gb
+                log.info("comfy lease held: %.0f GB", gb)
+            elif notes is not None:
+                notes.append("memory lease timed out; the job runs without one")
+
+    def _drop(self) -> None:
+        if self.lease is not None:
+            self.lease.release()
+            self.lease, self.gb = None, 0.0
+
+    def touch(self) -> None:
+        with self.lock:
+            if self.lease is not None:
+                self.idle_since = None
+
+    def idle(self) -> None:
+        """Release the lease LEASE_GRACE_S after the last active job."""
+        with self.lock:
+            if self.lease is None:
+                return
+            now = time.time()
+            if self.idle_since is None:
+                self.idle_since = now
+            elif now - self.idle_since >= LEASE_GRACE_S:
+                log.info("comfy lease released after %.0f s idle", LEASE_GRACE_S)
+                self._drop()
+
+    def grow_to(self, gb: float) -> None:
+        """Re-lease bigger when the measured footprint says a job needs it."""
+        with self.lock:
+            if self.lease is not None and gb > self.gb * 1.15:
+                self.acquire(gb)
+
+
+LEASE = _ComfyLease()
+
+
+def _lease_monitor() -> None:
+    """Keep the lease honest: grow it from measurements, reap it when idle."""
+    while True:
+        time.sleep(MEASURE_EVERY_S)
+        try:
+            if _active_jobs():
+                LEASE.touch()
+                gb = _comfy_tree_gb()
+                if gb:
+                    LEASE.grow_to(gb * 1.15)
+            else:
+                LEASE.idle()
+        except Exception:  # noqa: BLE001 — the monitor must never die
+            log.exception("comfy lease monitor error")
+
+
+_orig_run_job = server._run_job
+
+
+def _run_job_leased(job: dict) -> None:
+    LEASE.acquire(_lease_gb(job), notes=job.setdefault("notes", []))
+    try:
+        _orig_run_job(job)
+    finally:
+        LEASE.touch()
+
+
+server._run_job = _run_job_leased
+
 if __name__ == "__main__":
     import uvicorn
+    if not log.handlers:
+        logging.basicConfig(level=logging.INFO,
+                            format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    threading.Thread(target=_lease_monitor, daemon=True,
+                     name="comfy-lease-monitor").start()
     uvicorn.run(build_app(), host=settings.host, port=settings.port)
