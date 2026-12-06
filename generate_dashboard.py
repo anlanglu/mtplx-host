@@ -177,6 +177,7 @@ port_to_model = {
     8008: "mtplx-qwen4 (35B-A3B)",
     8010: "mtplx-qwen4u (35B-A3B uncensored)",
     8011: "mtplx-qwen4ou (35B-A3B OpenUncensored)",
+    8012: "mtplx-qwen4ou8 (35B-A3B OpenUncensored 8bit)",
 }
 
 port_records = defaultdict(list)
