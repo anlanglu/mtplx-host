@@ -38,9 +38,14 @@ HEARTBEAT_S = 20.0
 
 class MemoryLease:
     def __init__(self, name: str, gb: float, router_url: str = ROUTER_URL,
-                 wait_timeout_s: float = 3600.0) -> None:
+                 wait_timeout_s: float = 3600.0, heartbeat_s: float = HEARTBEAT_S) -> None:
         self.name = name
         self.gb = gb
+        self.heartbeat_s = heartbeat_s
+        # Called (in the heartbeat thread) when the router asks an IDLE lease to hand its memory
+        # back because something else is waiting. The callback should free the memory and then
+        # call release(). Only leases that called set_idle(True) are ever asked.
+        self.on_release_request = None
         self.url = router_url.rstrip("/")
         self.wait_timeout_s = wait_timeout_s
         self.lease_id: str | None = None
@@ -100,10 +105,24 @@ class MemoryLease:
         self._beat.start()
         return True
 
+    def set_idle(self, idle: bool) -> None:
+        """Tell the router whether the holder is between jobs (idle leases may be reclaimed)."""
+        if not self.lease_id:
+            return
+        try:
+            self._call("POST", f"/router/lease/{self.lease_id}/idle", {"idle": bool(idle)})
+        except (urllib.error.URLError, OSError, ValueError):
+            pass
+
     def _heartbeat(self) -> None:
-        while not self._stop.wait(HEARTBEAT_S):
+        while not self._stop.wait(self.heartbeat_s):
             try:
-                self._call("GET", f"/router/lease/{self.lease_id}")
+                info = self._call("GET", f"/router/lease/{self.lease_id}")
+                if info.get("release_requested") and callable(self.on_release_request):
+                    try:
+                        self.on_release_request()
+                    except Exception:  # noqa: BLE001 — a failing callback must not kill the beat
+                        log.exception("%s: release callback failed", self.name)
             except urllib.error.HTTPError as exc:
                 if exc.code == 404:      # router restarted: re-register as held
                     try:

@@ -161,6 +161,7 @@ VIDEO_LEASE_GB = float(os.environ.get("COMFY_VIDEO_LEASE_GB", "64"))  # t2v/i2v
 LEASE_GRACE_S = float(os.environ.get("COMFY_LEASE_GRACE_S", "600"))   # keep after last job
 UNLOAD_ON_IDLE = os.environ.get("COMFY_UNLOAD_ON_IDLE", "1") != "0"   # free ComfyUI's models when the lease ends
 MEASURE_EVERY_S = 15.0
+RELEASE_POLL_S = 2.0                                                  # how fast an idle lease notices the router wants it back
 
 
 def _lease_gb(job: dict) -> float:
@@ -212,25 +213,38 @@ def _unload_comfy() -> bool:
 
 
 class _ComfyLease:
-    """One router lease shared by the kit's serial job worker."""
+    """One router lease shared by the kit's serial job worker.
+
+    Between jobs the lease is marked IDLE at the router. An idle lease is kept (the next job
+    starts warm, for up to LEASE_GRACE_S) only while nobody else needs the memory: if a chat
+    request or another lease is waiting, the router asks for it back and this class unloads
+    ComfyUI's models and releases it within a couple of seconds (RELEASE_POLL_S heartbeat)."""
 
     def __init__(self) -> None:
         self.lock = threading.RLock()
+        self.cond = threading.Condition(self.lock)
         self.lease: MemoryLease | None = None
         self.gb = 0.0
         self.idle_since: float | None = None
+        self.releasing = False            # an unload+release is in progress
+        self.idle_flag = False            # what the router currently believes
+        self.retry_release_at = 0.0       # back-off after a failed early release
 
     def acquire(self, gb: float, notes: list | None = None) -> None:
-        with self.lock:
+        with self.cond:
+            while self.releasing:         # an early release is finishing: re-lease afterwards
+                self.cond.wait(1.0)
             self.idle_since = None
             if self.lease is not None:
                 if gb <= self.gb:
+                    self._set_idle(False)
                     return
                 log.info("comfy lease %s -> %.0f GB (bigger job)", self.lease.lease_id, gb)
                 self._drop()
-            lease = MemoryLease(LEASE_NAME, gb)
+            lease = MemoryLease(LEASE_NAME, gb, heartbeat_s=RELEASE_POLL_S)
+            lease.on_release_request = self._on_release_request
             if lease.acquire():
-                self.lease, self.gb = lease, gb
+                self.lease, self.gb, self.idle_flag = lease, gb, False
                 log.info("comfy lease held: %.0f GB", gb)
             elif notes is not None:
                 notes.append("memory lease timed out; the job runs without one")
@@ -238,35 +252,72 @@ class _ComfyLease:
     def _drop(self) -> None:
         if self.lease is not None:
             self.lease.release()
-            self.lease, self.gb = None, 0.0
+            self.lease, self.gb, self.idle_flag = None, 0.0, False
+
+    def _set_idle(self, idle: bool) -> None:
+        """Tell the router whether we are between jobs (it may then reclaim the lease)."""
+        lease = self.lease
+        if lease is not None and idle != self.idle_flag:
+            self.idle_flag = idle
+            lease.set_idle(idle)
 
     def touch(self) -> None:
         with self.lock:
             if self.lease is not None:
                 self.idle_since = None
 
-    def idle(self) -> None:
-        """After LEASE_GRACE_S with no job: unload ComfyUI's models, then release the lease.
+    def sync_idle(self) -> None:
+        """Mark the lease idle when no job is queued or running, busy otherwise."""
+        busy = bool(_active_jobs())
+        with self.lock:
+            self._set_idle(not busy)
 
-        The lease is only the router's bookkeeping; ComfyUI keeps its models in memory until told to
-        drop them (POST /free). Releasing the lease alone would let the router load chat models into
-        memory ComfyUI still holds, so the unload comes first. It runs outside the lock (it can take
-        ~20 s) and the lease is only dropped if no job arrived meanwhile."""
+    def _release_now(self, why: str) -> bool:
+        """Unload ComfyUI's models, then release the lease, unless a job showed up.
+
+        The lease is only the router's bookkeeping; ComfyUI keeps its models in memory until
+        told to drop them (POST /free), so releasing the lease alone would let the router load
+        chat models into memory ComfyUI still holds: the unload comes first. It runs outside the
+        lock (it can take ~20 s); `releasing` makes a job that arrives meanwhile wait and re-lease."""
+        with self.cond:
+            if self.lease is None or self.releasing or _active_jobs():
+                return False
+            self.releasing = True
+        ok = True
+        try:
+            if UNLOAD_ON_IDLE:
+                ok = _unload_comfy()
+        finally:
+            with self.cond:
+                if ok and self.lease is not None and not _active_jobs():
+                    log.info("comfy lease released: %s", why)
+                    self._drop()
+                else:
+                    ok = False
+                self.releasing = False
+                self.cond.notify_all()
+        return ok
+
+    def _on_release_request(self) -> None:
+        """Heartbeat thread: the router needs this memory for a waiting request."""
+        if time.time() < self.retry_release_at:
+            return
+        if not self._release_now("another request needed the memory"):
+            self.retry_release_at = time.time() + 15.0   # busy or unload failed: ask again later
+
+    def idle(self) -> None:
+        """After LEASE_GRACE_S with no job, release the lease (and unload) even if nobody asks."""
         with self.lock:
             if self.lease is None:
                 return
+            self._set_idle(True)
             now = time.time()
             if self.idle_since is None:
                 self.idle_since = now
                 return
             if now - self.idle_since < LEASE_GRACE_S:
                 return
-        if UNLOAD_ON_IDLE and not _unload_comfy():
-            return                      # busy or failed: keep the lease and try again next round
-        with self.lock:
-            if self.lease is not None and self.idle_since is not None:
-                log.info("comfy lease released after %.0f s idle", LEASE_GRACE_S)
-                self._drop()
+        self._release_now(f"idle for {LEASE_GRACE_S:.0f} s")
 
     def grow_to(self, gb: float) -> None:
         """Re-lease bigger when the measured footprint says a job needs it."""
@@ -303,6 +354,7 @@ def _run_job_leased(job: dict) -> None:
         _orig_run_job(job)             # secure.install wrapped it: sets the owner, seals at the end
     finally:
         LEASE.touch()
+        LEASE.sync_idle()              # no other job queued: the router may reclaim the lease now
 
 
 server._run_job = _run_job_leased

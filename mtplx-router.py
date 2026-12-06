@@ -576,6 +576,12 @@ class Lease:
     last_seen: float = field(default_factory=time.time)
     granted_at: float = 0.0
     status: str = "queued"          # queued | granted
+    # A holder that is between jobs may mark its lease idle. An idle lease is kept (so the next
+    # job starts warm) only while nobody else needs the memory: when a request or another lease
+    # is waiting and nothing else can be evicted, the router sets ``reclaim`` and the holder
+    # releases it at its next poll (see Router._request_idle_lease_release).
+    idle: bool = False
+    reclaim: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -1037,7 +1043,34 @@ class Router:
                    "gb": round(lease.need / 1e9, 1)}
             if lease.status == "queued":
                 out["position"] = list(self.lease_queue).index(lease)
+            out["idle"] = lease.idle
+            out["release_requested"] = lease.reclaim
             return out
+
+    def lease_set_idle(self, lease_id: str, idle: bool) -> bool:
+        """The holder says whether it is between jobs. False if the lease is unknown."""
+        with self.lock:
+            lease = self.leases.get(lease_id)
+            if lease is None:
+                return False
+            lease.last_seen = time.time()
+            lease.idle = bool(idle)
+            if not lease.idle:
+                lease.reclaim = False       # it is busy again: withdraw the request
+            return True
+
+    def _request_idle_lease_release(self) -> bool:
+        """Caller holds self.lock and has nothing left to evict. Ask every idle lease holder to
+        hand its memory back. True if a release is pending (asked now or earlier)."""
+        pending = False
+        for lease in self.leases.values():
+            if lease.idle:
+                if not lease.reclaim:
+                    lease.reclaim = True
+                    log.info("asking idle lease %s %s (%.1f GB) to release: a request is waiting",
+                             lease.id, lease.name, lease.need / 1e9)
+                pending = True
+        return pending
 
     def lease_release(self, lease_id: str) -> bool:
         with self.lock:
@@ -1173,6 +1206,7 @@ class Router:
                                 continue
                             stop_model = self._victim(exclude="")
                             if stop_model is None:
+                                self._request_idle_lease_release()
                                 self.lock.wait(0.5)
                                 continue
 
@@ -1229,6 +1263,7 @@ class Router:
                                 continue
                             stop_model = self._victim(exclude=head.key)
                             if stop_model is None:
+                                self._request_idle_lease_release()
                                 self.lock.wait(0.5)
                                 continue
                             head.meta["evicted"] = ",".join(filter(None, [
@@ -1262,6 +1297,7 @@ class Router:
                             else:
                                 stop_model = self._victim(exclude=head.key)
                                 if stop_model is None:
+                                    self._request_idle_lease_release()
                                     self.lock.wait(0.5)
                                     continue
                                 head.meta["evicted"] = ",".join(filter(None, [
@@ -1384,7 +1420,7 @@ class Router:
                 "models": models,
                 "leases": [
                     {"id": l.id, "name": l.name, "gb": round(l.need / 1e9, 1),
-                     "client": l.client, "status": l.status,
+                     "client": l.client, "status": l.status, "idle": l.idle,
                      "held_s": round(now - (l.granted_at or l.created))}
                     for l in [*self.leases.values(), *self.lease_queue]
                 ],
@@ -2065,6 +2101,16 @@ class Handler(BaseHTTPRequestHandler):
                 and backend.rstrip("/").endswith("/chat/completions")):
             if self._resumable_chat(parsed, provider, resume_hdr):
                 return
+
+        if path.startswith("/router/lease/") and path.endswith("/idle"):
+            if not self._lease_authorized():
+                return
+            lease_id = path[len("/router/lease/"):-len("/idle")]
+            if self.router.lease_set_idle(lease_id, bool(parsed.get("idle"))):
+                self._json(200, {"lease_id": lease_id, "idle": bool(parsed.get("idle"))})
+            else:
+                self._error(404, "unknown or expired lease", "not_found")
+            return
 
         if path == "/router/lease":
             if not self._lease_authorized():

@@ -486,6 +486,16 @@ lower one on a single measurement:
   `GET|DELETE /router/lease/<id>`; active leases show in `/router/status`
   under `leases`.
 
+**Idle leases are released on demand.** A holder between jobs may mark its lease *idle*
+(`POST /router/lease/<id>/idle {"idle": true}`; `GET /router/lease/<id>` then also returns `idle`
+and `release_requested`). When a chat request, or another lease, is waiting and nothing else can
+be evicted, the router sets `release_requested` on the idle lease(s); the holder frees its memory
+and releases at its next poll. ComfyUI polls every 2 s, so it hands the memory back within a few
+seconds (after `POST /free`), instead of holding it for the full `COMFY_LEASE_GRACE_S` (600 s). With
+nobody waiting it still keeps the lease for that long, so back-to-back jobs start warm. A busy lease
+is never asked. `benchmark/comfy/lease_e2e.py` tests this end to end (real router in-process,
+real wrapper lease class, fake ComfyUI /free).
+
 **ComfyUI** (`mtplx-comfy-mcp.py`, the MCP wrapper on 8200) takes the same kind of lease
 for every kit job: 32 GB for image/audio/mask workflows, 64 GB for video, grown from the
 measured ComfyUI footprint, kept for `COMFY_LEASE_GRACE_S` (600 s) after the last job so
