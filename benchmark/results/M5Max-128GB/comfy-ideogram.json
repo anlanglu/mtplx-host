@@ -1,0 +1,45 @@
+{
+ "suite": "comfy",
+ "comfyui_version": "0.47.0",
+ "comfy_base": "http://127.0.0.1:8188",
+ "host": "M5Max-128GB",
+ "hardware": {
+  "chip": "Apple M5 Max",
+  "ram_gb": 128
+ },
+ "kit": "comfyui-agent-kit-v2",
+ "started": "2026-12-05 17:20:10",
+ "runs": [
+  {
+   "case": "ideogram_v4_text_to_image",
+   "family": "ideogram",
+   "job_type": "t2i",
+   "seed": 12345,
+   "values": {
+    "prompt": "{\"high_level_description\": \"A red ceramic teapot on a wooden table\", \"style_description\": {\"aesthetics\": \"clean product photo\", \"lighting\": \"soft studio light\", \"photo\": \"50mm lens, shallow depth of field\", \"medium\": \"photograph\"}, \"compositional_deconstruction\": {\"background\": \"plain wooden table, blurred\", \"elements\": [{\"type\": \"obj\", \"bbox\": [250, 300, 800, 700], \"desc\": \"a single glossy red ceramic teapot\"}]}}",
+    "seed": 12345,
+    "aspect_ratio": "1:1 (Square)",
+    "megapixels": 1,
+    "step_preset": "Default",
+    "cfg": 7
+   },
+   "images_used": {},
+   "status": "done",
+   "error": null,
+   "outputs": [
+    "bench/ideogram_v4_text_to_image_00001_.png"
+   ],
+   "submit_s": 0.0,
+   "wall_s": 112.4,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 17.28,
+    "gpu_alloc_peak_gb": 75.63,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 26.57
+   },
+   "cold": true
+  }
+ ],
+ "finished": "2026-12-05 17:22:04"
+}

@@ -1,0 +1,226 @@
+{
+ "suite": "comfy",
+ "comfyui_version": "0.47.0",
+ "comfy_base": "http://127.0.0.1:8188",
+ "host": "M5Max-128GB",
+ "hardware": {
+  "chip": "Apple M5 Max",
+  "ram_gb": 128
+ },
+ "kit": "comfyui-agent-kit-v2",
+ "started": "2026-12-05 17:29:36",
+ "runs": [
+  {
+   "case": "qwen_2_1_quality_text_to_image",
+   "family": "qwen_image_2_1",
+   "job_type": "t2i",
+   "seed": 12345,
+   "values": {
+    "prompt": "A red ceramic teapot on a wooden table, studio light",
+    "negative_prompt": "",
+    "seed": 12345,
+    "size_aspect_ratio": "1:1 (Square)",
+    "size_megapixels": 1,
+    "prompt_enhancer_on": false,
+    "steps": 25,
+    "cfg": 1,
+    "region_enabled": false,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "denoise": 1
+   },
+   "images_used": {},
+   "status": "done",
+   "error": null,
+   "outputs": [
+    "bench/qwen_2_1_quality_text_to_image_00001.png"
+   ],
+   "notes": [
+    "dropped strength-0 LoraLoader placeholder(s)"
+   ],
+   "submit_s": 0.0,
+   "wall_s": 78.2,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 13.72,
+    "gpu_alloc_peak_gb": 63.96,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 16.49
+   },
+   "cold": true
+  },
+  {
+   "case": "qwen_2_1_turbo_text_to_image",
+   "family": "qwen_image_2_1",
+   "job_type": "t2i",
+   "seed": 12345,
+   "values": {
+    "prompt": "A red ceramic teapot on a wooden table, studio light",
+    "negative_prompt": "",
+    "seed": 12345,
+    "size_aspect_ratio": "1:1 (Square)",
+    "size_megapixels": 1,
+    "prompt_enhancer_on": false,
+    "region_enabled": false,
+    "sampler": "euler"
+   },
+   "images_used": {},
+   "status": "done",
+   "error": null,
+   "outputs": [
+    "bench/qwen_2_1_turbo_text_to_image_00001.png"
+   ],
+   "notes": [
+    "dropped strength-0 LoraLoader placeholder(s)"
+   ],
+   "submit_s": 0.1,
+   "wall_s": 26.1,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 4.57,
+    "gpu_alloc_peak_gb": 65.02,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 16.53
+   },
+   "cold": false
+  },
+  {
+   "case": "qwen_2_1_quality_image_editing_2_image_slots",
+   "family": "qwen_image_2_1",
+   "job_type": "edit",
+   "seed": 12345,
+   "values": {
+    "prompt": "Change the teapot from red to blue, keep everything else the same",
+    "negative_prompt": "",
+    "seed": 12345,
+    "width": 1024,
+    "height": 1024,
+    "prompt_enhancer_on": false,
+    "steps": 25,
+    "cfg": 1,
+    "region_enabled": false,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "denoise": 1
+   },
+   "images_used": {
+    "image_1": {
+     "file": "fixtures/fixture_sq.png",
+     "sha256_12": "74db8bd2c335",
+     "bytes": 1279603
+    }
+   },
+   "status": "done",
+   "error": null,
+   "outputs": [
+    "bench/qwen_2_1_quality_image_editing_2_image_slots_00001.png",
+    "comfy.compare.a_temp_xcthb_00001_.png",
+    "comfy.compare.b_temp_xcthb_00001_.png"
+   ],
+   "notes": [
+    "dropped strength-0 LoraLoader placeholder(s)"
+   ],
+   "submit_s": 0.1,
+   "wall_s": 120.5,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 13.59,
+    "gpu_alloc_peak_gb": 72.66,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 25.4
+   },
+   "cold": false
+  },
+  {
+   "case": "qwen_2_1_turbo_image_editing",
+   "family": "qwen_image_2_1",
+   "job_type": "edit",
+   "seed": 12345,
+   "values": {
+    "prompt": "Change the teapot from red to blue, keep everything else the same",
+    "negative_prompt": "",
+    "seed": 12345,
+    "width": 1024,
+    "height": 1024,
+    "prompt_enhancer_on": false,
+    "region_enabled": false,
+    "sampler": "euler"
+   },
+   "images_used": {
+    "image_1": {
+     "file": "fixtures/fixture_sq.png",
+     "sha256_12": "74db8bd2c335",
+     "bytes": 1279603
+    }
+   },
+   "status": "done",
+   "error": null,
+   "outputs": [
+    "bench/qwen_2_1_turbo_image_editing_00001.png",
+    "comfy.compare.a_temp_ynvgt_00001_.png",
+    "comfy.compare.b_temp_ynvgt_00001_.png"
+   ],
+   "notes": [
+    "dropped strength-0 LoraLoader placeholder(s)"
+   ],
+   "submit_s": 0.1,
+   "wall_s": 30.2,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 12.16,
+    "gpu_alloc_peak_gb": 72.66,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 25.4
+   },
+   "cold": false
+  },
+  {
+   "case": "qwen_2_1_quality_image_inspired_2_image_slots",
+   "family": "qwen_image_2_1",
+   "job_type": "inspiration",
+   "seed": 12345,
+   "values": {
+    "prompt": "Using this picture as the style and composition reference, make a winter scene with the same layout",
+    "negative_prompt": "",
+    "seed": 12345,
+    "width": 1024,
+    "height": 1024,
+    "prompt_enhancer_on": false,
+    "steps": 25,
+    "cfg": 1,
+    "region_enabled": false,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "denoise": 1
+   },
+   "images_used": {
+    "image_1": {
+     "file": "fixtures/fixture_sq.png",
+     "sha256_12": "74db8bd2c335",
+     "bytes": 1279603
+    }
+   },
+   "status": "done",
+   "error": null,
+   "outputs": [
+    "bench/qwen_2_1_quality_image_inspired_2_image_slots_00001.png",
+    "comfy.compare.a_temp_pfdtu_00001_.png",
+    "comfy.compare.b_temp_pfdtu_00001_.png"
+   ],
+   "notes": [
+    "dropped strength-0 LoraLoader placeholder(s)"
+   ],
+   "submit_s": 0.1,
+   "wall_s": 116.5,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 12.08,
+    "gpu_alloc_peak_gb": 72.67,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 25.4
+   },
+   "cold": false
+  }
+ ],
+ "finished": "2026-12-05 17:35:57"
+}
