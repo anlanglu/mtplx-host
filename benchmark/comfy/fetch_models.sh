@@ -113,6 +113,11 @@ FILES=(
 # ~3-5 s/token). The same repo ships an int8_convrot encoder (the format fibo/qwen already run in
 # on MPS) and a bf16 one (51.5 GB, in Comfy-Org/MiniMax-H3; add it if int8 is not enough).
 "h3_enc|Comfy-Org/MiniMax-H3-Image|text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors|"
+# Sean's exact list for the Mac (2026-12-05): krea turbo bf16, the Ming int8 encoder, H3 image bf16.
+# (His 4th file, the H3 32B int8 encoder, is family h3_enc above.) Run this family first.
+"sean|Comfy-Org/Krea-2|diffusion_models/krea2_turbo_bf16.safetensors|"
+"sean|Comfy-Org/Ming-Image|text_encoders/ming_image_0.2_ling_mini_2.0_int8_convrot.safetensors|"
+"sean|Comfy-Org/MiniMax-H3-Image|diffusion_models/minimax_h3_image_pruned_bf16.safetensors|"
 "extras|Comfy-Org/Krea-2|loras/krea2_darkbrush.safetensors|"
 "extras|Comfy-Org/Krea-2|loras/krea2_dotmatrix.safetensors|"
 "extras|Comfy-Org/Krea-2|loras/krea2_retroanime.safetensors|"
