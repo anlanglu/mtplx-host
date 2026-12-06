@@ -45,9 +45,13 @@ def main():
         ra, rb = a.get(n), b.get(n)
         sa = ra.get("wall_s") if ra and ra.get("status") == "done" else None
         sb = rb.get("wall_s") if rb and rb.get("status") == "done" else None
-        ratio = round(sb / sa, 2) if sa and sb else None  # his seconds / our seconds; >1 = we are faster
+        wa, wb = (ra or {}).get("warm_s"), (rb or {}).get("warm_s")      # from --repeat 2
+        # compare warm with warm when both sides have it, else the first-run numbers
+        ratio = round(wb / wa, 2) if wa and wb else (round(sb / sa, 2) if sa and sb else None)  # his / our; >1 = we are faster
         rows.append({"case": n, "family": fam.get(n),
-                     "our_s": sa, "his_s": sb, "his_est_s": friend.get(n), "speed_ratio_his_over_our": ratio,
+                     "our_s": sa, "his_s": sb, "our_warm_s": wa, "his_warm_s": wb,
+                     "our_exec_s": (ra or {}).get("exec_s"), "his_exec_s": (rb or {}).get("exec_s"),
+                     "his_est_s": friend.get(n), "speed_ratio_his_over_our": ratio,
                      "our_status": ra.get("status") if ra else None,
                      "his_status": rb.get("status") if rb else None,
                      "our_mem": (ra or {}).get("mem"), "his_mem": (rb or {}).get("mem"),
@@ -55,16 +59,16 @@ def main():
 
     print(f"our side:   {a_doc.get('host')} comfyui {a_doc.get('comfyui_version')} ({args.ours})")
     print(f"his side:   {b_doc.get('host')} comfyui {b_doc.get('comfyui_version')} ({args.his})")
-    print(f"ratio = his_s / our_s (>1 means this Mac is faster for that case)\n")
-    print("| case | family | our s | his s | his est s | ratio | our mem (sys+tree GB) | his mem (vram GB) |")
-    print("|---|---|---|---|---|---|---|---|")
+    print(f"ratio = his / our, warm vs warm when both runs used --repeat, else first run (>1 means this Mac is faster)\n")
+    print("| case | family | our s | our warm | his s | his warm | his est s | ratio | our mem (sys+tree GB) | his mem (vram GB) |")
+    print("|---|---|---|---|---|---|---|---|---|---|")
     for r in rows:
         om = r["our_mem"] or {}
         hm = r["his_mem"] or {}
         mem_o = "-".join(str(x) for x in (om.get("system_rise_gb"), om.get("tree_peak_gb")) if x) or "-"
         mem_h = str(hm.get("vram_peak_gb") or hm.get("gpu_alloc_peak_gb") or "-")
-        print(f"| {r['case']} | {r['family']} | {fmt(r['our_s'])} | {fmt(r['his_s'])} | "
-              f"{fmt(r['his_est_s'], 0)} | {fmt(r['speed_ratio_his_over_our'], 2)} | {mem_o} | {mem_h} |")
+        print(f"| {r['case']} | {r['family']} | {fmt(r['our_s'])} | {fmt(r['our_warm_s'])} | {fmt(r['his_s'])} | "
+              f"{fmt(r['his_warm_s'])} | {fmt(r['his_est_s'], 0)} | {fmt(r['speed_ratio_his_over_our'], 2)} | {mem_o} | {mem_h} |")
 
     out = args.out or os.path.join(os.path.dirname(os.path.abspath(args.ours)), "comfy-compare.json")
     json.dump({"our": args.ours, "his": args.his, "our_host": a_doc.get("host"),

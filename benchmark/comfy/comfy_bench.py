@@ -20,6 +20,8 @@ usage:
   comfy_bench.py --check         # ComfyUI up? graphs + fixtures present?
   comfy_bench.py --list          # the case table
   comfy_bench.py --resume        # keep finished cases from the previous run
+  comfy_bench.py --repeat 2      # run every case twice: cold (first) + warm (second)
+  comfy_bench.py --no-video      # skip the hours-long video families
   comfy_bench.py --base URL --out FILE --timeout S --force
 
 Fairness rules (same spirit as media.py):
@@ -62,6 +64,17 @@ def sh(cmd, timeout=60):
     return subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout)
 
 
+def nvsmi(query):
+    """First line of `nvidia-smi --query-gpu=<query>`; '' when there is no NVIDIA GPU. No shell,
+    so the same call works in cmd.exe/PowerShell and zsh."""
+    try:
+        r = subprocess.run(["nvidia-smi", f"--query-gpu={query}", "--format=csv,noheader,nounits"],
+                           capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return r.stdout.splitlines()[0].strip() if r.returncode == 0 and r.stdout.strip() else ""
+
+
 def sysctl(name):
     return sh(f"sysctl -n {name} 2>/dev/null").stdout.strip()
 
@@ -73,9 +86,7 @@ def hwinfo():
         ram = int(sysctl("hw.memsize") or 0)
         return {"chip": chip, "ram_gb": round(ram / 2**30)}
     chip = ""
-    r = sh("nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null")
-    if r.returncode == 0 and r.stdout.strip():
-        chip = r.stdout.splitlines()[0].strip()
+    chip = nvsmi("name")
     if not chip:
         chip = platform.processor() or platform.machine() or "pc"
     ram = 0
@@ -181,10 +192,9 @@ class MemSampler(threading.Thread):
             out = sh("ioreg -r -d 1 -c AGXAccelerator").stdout
             m = re.search(r'"Alloc system memory"=(\d+)', out)
             return int(m.group(1)) / 1e9 if m else 0.0
-        r = sh("nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits 2>/dev/null")
         try:
-            return float(r.stdout.splitlines()[0].strip()) / 1024
-        except Exception:
+            return float(nvsmi("memory.used")) / 1024
+        except ValueError:
             return 0.0
 
     def run(self):
@@ -422,6 +432,11 @@ def run_case(base, case, timeout_s, port):
         h = hist[prompt_id]
         st = h.get("status", {})
         msgs = st.get("messages", [])
+        ts = {m[0]: m[1].get("timestamp") for m in msgs
+              if len(m) > 1 and isinstance(m[1], dict) and m[1].get("timestamp")}
+        if ts.get("execution_start") and ts.get("execution_success"):
+            # ComfyUI's own clock (ms): model load + sampling + decode, nothing else
+            rec["exec_s"] = round((ts["execution_success"] - ts["execution_start"]) / 1000, 1)
         if st.get("status_str") == "error":
             err = ""
             for m in msgs:
@@ -445,6 +460,22 @@ def run_case(base, case, timeout_s, port):
     time.sleep(2)
     rec["mem"] = samp.finish()
     return rec
+
+
+def environment(base):
+    """What the numbers were measured on: ComfyUI's own report (argv = launch flags, torch,
+    python, devices) plus the GPU driver on NVIDIA boxes. Best effort, never fatal."""
+    env = {"os": platform.platform(), "python": platform.python_version()}
+    try:
+        stats = http(base, "GET", "/system_stats", timeout=15)
+        env["comfy_system"] = stats.get("system")
+        env["comfy_devices"] = stats.get("devices")
+    except Exception as e:  # noqa: BLE001
+        env["comfy_system_error"] = str(e)[:200]
+    smi = nvsmi("name,driver_version,memory.total,power.limit,clocks.max.sm")
+    if smi:
+        env["nvidia_smi"] = smi + "  (name, driver, MiB, power W, max SM MHz)"
+    return env
 
 
 def router_idle(base_router="http://127.0.0.1:8100"):
@@ -482,6 +513,10 @@ def main():
     ap.add_argument("--force", action="store_true", help="skip the router-idle guard")
     ap.add_argument("--timeout", type=int, default=0, help="per-case timeout seconds (default: 30 min image / 6 h video)")
     ap.add_argument("--out", default="")
+    ap.add_argument("--repeat", type=int, default=1,
+                    help="run each case N times in a row; run 1 is the cold/normal record, "
+                         "later runs are stored under 'repeats' and summarised as warm_s")
+    ap.add_argument("--no-video", action="store_true", help="skip the t2v/i2v cases (hours each on slow GPUs)")
     args = ap.parse_args()
 
     doc = json.load(open(CASES))
@@ -491,6 +526,9 @@ def main():
         cases = [c for c in cases if c["name"] in want or c["family"] in want]
         if not cases:
             sys.exit(f"--only matched nothing: {sorted(want)}")
+
+    if args.no_video:
+        cases = [c for c in cases if not c["job_type"].startswith(VIDEO_TYPES)]
 
     if args.list:
         for c in cases:
@@ -543,7 +581,8 @@ def main():
     runs = list(prev)
     blob = {"suite": "comfy", "comfyui_version": cv, "comfy_base": args.base,
             "host": hid, "hardware": hw, "kit": doc.get("kit"),
-            "started": time.strftime("%F %T"), "runs": runs}
+            "started": time.strftime("%F %T"), "repeat": args.repeat,
+            "env": environment(args.base), "runs": runs}
 
     def save():
         blob["finished"] = time.strftime("%F %T")
@@ -562,8 +601,22 @@ def main():
         rec["cold"] = cold
         runs.append(rec)
         save()
+        for i in range(2, max(1, args.repeat) + 1):
+            if rec["status"] != "done":
+                break            # a failing case will not get faster the second time
+            print(f"  repeat {i}/{args.repeat} (warm) ...", flush=True)
+            rep = run_case(args.base, case, timeout, port)
+            rec.setdefault("repeats", []).append(
+                {k: rep.get(k) for k in ("status", "error", "wall_s", "exec_s", "mem")})
+            if rep["status"] == "done" and rep.get("wall_s") is not None:
+                rec["warm_s"] = min(rec.get("warm_s") or 1e9, rep["wall_s"])
+                if rep.get("exec_s") is not None:
+                    rec["warm_exec_s"] = min(rec.get("warm_exec_s") or 1e9, rep["exec_s"])
+            save()
         mem = rec.get("mem", {})
         print(f"  -> {rec['status']} {rec.get('wall_s')}s"
+              + (f" (exec {rec['exec_s']}s)" if rec.get("exec_s") is not None else "")
+              + (f" warm {rec['warm_s']}s" if rec.get("warm_s") is not None else "")
               + (f" sys+{mem.get('system_rise_gb')}GB" if mem.get("system_rise_gb") else "")
               + (f" tree {mem.get('tree_peak_gb')}GB" if mem.get("tree_peak_gb") else "")
               + (f" vram {mem.get('vram_peak_gb')}GB" if mem.get("vram_peak_gb") else "")

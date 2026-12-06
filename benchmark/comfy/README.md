@@ -66,6 +66,15 @@ compare warm numbers, or run twice with `--resume` and keep the second run.
 
 ## Running on Sean's side
 
+**Ready-made package and instructions: `SEAN.md`** (also zipped as
+`~/local_ai_host/sean-comfy-bench.zip`). The runner records, per case, the cold first run and
+(with `--repeat 2`) a warm second run (`warm_s`), ComfyUI's own execution time (`exec_s`, from
+the history timestamps: load + sampling + decode, no upload or queue wait), and the
+environment (`env`: ComfyUI's `/system_stats` incl. launch flags and torch version, plus the
+NVIDIA driver). `compare.py` ratios warm against warm when both sides used `--repeat`.
+`--no-video` skips the hours-long video families.
+
+
 He already has ComfyUI + the kit on the 5090 box. Copy this whole
 `benchmark/` directory (or just `comfy/`) to his machine and run:
 
