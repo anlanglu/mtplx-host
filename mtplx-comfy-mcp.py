@@ -26,6 +26,16 @@ settings = server.mcp.settings
 settings.host = "127.0.0.1"
 settings.port = PORT
 settings.streamable_http_path = "/mcp"
+# The funnel and tailnet deliver a non-localhost Host header; the SDK's
+# DNS-rebinding guard would 421 it otherwise.
+ts = getattr(settings, "transport_security", None)
+if ts is not None:
+    ts.allowed_hosts = list(ts.allowed_hosts) + [
+        "mtplx-host.taild96075.ts.net", "*.ts.net", "169.254.12.162",
+    ]
+    ts.allowed_origins = list(ts.allowed_origins) + [
+        "https://mtplx-host.taild96075.ts.net",
+    ]
 
 if __name__ == "__main__":
     server.mcp.run(transport="streamable-http")
