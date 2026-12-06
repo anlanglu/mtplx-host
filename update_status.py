@@ -48,10 +48,13 @@ def fetch_status() -> dict:
 
 
 # Media job services shown next to the chat models: port, health URL.
+# comfy is the ComfyUI MCP wrapper (mtplx-comfy-mcp.py), which serves
+# /health and /v1/queue from the kit's job registry on the same port.
 MEDIA = {
     "image": 8006,
     "video": 8005,
     "3d": 8009,
+    "comfy": 8200,
 }
 
 
@@ -59,7 +62,8 @@ def fetch_jobs(port: int) -> list[dict]:
     """Running + queued jobs of a media service, owners shown as initials.
 
     Uses the admin key (the services only name job owners to the admin), and
-    publishes initials only, like the chat queue.
+    publishes initials only, like the chat queue. Services without owners
+    (comfy) publish a workflow name in "workflow" instead.
     """
     try:
         key = KEY_FILE.read_text().strip()
@@ -70,14 +74,17 @@ def fetch_jobs(port: int) -> list[dict]:
     except Exception:  # noqa: BLE001 — older service or offline: no job list
         return []
     return [{"status": j.get("status"), "client": abbreviate(j.get("key") or ""),
-             "age_s": j.get("age_s", 0)} for j in jobs][:20]
+             "age_s": j.get("age_s", 0), "workflow": j.get("workflow")}
+            for j in jobs][:20]
 
 
 def fetch_media(leases: list[dict]) -> dict:
-    """Snapshot of the image/video/3D services for the status page.
+    """Snapshot of the media services for the status page.
 
     Combines each service's open /health with the router's memory leases
     (name, GB reserved, queued or granted). No keys or job ids are published.
+    comfy has no lease (it runs inside ComfyUI's own memory), so it simply
+    never matches one.
     """
     by_name = {}
     for lease in leases or []:

@@ -12,9 +12,19 @@ Kit location: ~/.mtplx/comfyui-kit-v3 (rsync'd from the laptop's Downloads;
 outside the repos, so the launchd hard-reset never touches it). Run by
 launchd as com.anlanglu.mtplx-comfy-mcp. The kit's own autostart brings
 ComfyUI up if it is down; ComfyUI itself is normally already running.
+
+It also serves two plain HTTP routes for the status page (update_status.py
+polls the media services' /health and /v1/queue like any other service):
+the kit keeps its job registry in server.JOBS, so the active jobs are
+published there. The kit does not know which friend submitted a job, so
+jobs carry the workflow name instead of an owner.
 """
 import os
 import sys
+import time
+
+from starlette.responses import JSONResponse
+from starlette.routing import Route
 
 KIT = os.environ.get("COMFY_KIT_DIR", os.path.expanduser("~/.mtplx/comfyui-kit-v3"))
 PORT = int(os.environ.get("COMFY_MCP_PORT", "8200"))
@@ -37,5 +47,43 @@ if ts is not None:
         "https://mtplx-host.taild96075.ts.net",
     ]
 
+
+# --- Status-page routes: /health and /v1/queue -----------------------------
+
+ACTIVE = server.ACTIVE  # ("queued", "starting_comfyui", "submitted", "running")
+
+
+def _active_jobs() -> list[dict]:
+    """The kit's in-flight jobs, in submission order, in /v1/queue shape."""
+    with server.JOBS_LOCK:
+        jobs = sorted((j for j in server.JOBS.values()
+                       if j.get("status") in ACTIVE),
+                      key=lambda j: j.get("t0", 0.0))
+    return [{"status": "running" if j.get("status") == "running" else "queued",
+             "workflow": j.get("workflow"),
+             "age_s": int(time.time() - float(j.get("t0") or time.time()))}
+            for j in jobs]
+
+
+async def health_endpoint(_request):
+    jobs = _active_jobs()
+    return JSONResponse({"ready": True,
+                         "running": any(j["status"] == "running" for j in jobs),
+                         "queue": sum(1 for j in jobs if j["status"] != "running")})
+
+
+async def queue_endpoint(_request):
+    return JSONResponse({"jobs": _active_jobs()[:20]})
+
+
+def build_app():
+    """The MCP app with the status routes inserted ahead of the catch-all."""
+    app = server.mcp.streamable_http_app()  # creates the session manager too
+    app.routes.insert(0, Route("/v1/queue", queue_endpoint))
+    app.routes.insert(0, Route("/health", health_endpoint))
+    return app
+
+
 if __name__ == "__main__":
-    server.mcp.run(transport="streamable-http")
+    import uvicorn
+    uvicorn.run(build_app(), host=settings.host, port=settings.port)
