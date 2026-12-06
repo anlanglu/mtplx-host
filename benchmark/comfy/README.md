@@ -106,6 +106,14 @@ Fixtures are committed, so both sides hash-verify the same input images
 | ltx_2_5 | int8_convrot | ? | |
 | flux_fill | fp16/bf16 (t5xxl, fill dev) | likely | |
 
+**2026-12-05 follow-up (v3 kit):** the kit's `model_compatibility.json` lists bf16 alternates
+for the families above and `fetch_models.sh` now has them as families (`fibo_bf16`,
+`qwen_bf16`, `krea_bf16`, `klein_bf16`, `ltx_bf16`, plus `extras` and `audio`). For
+`minimax_h3_image` the nvfp4_awq encoder has an **int8_convrot** sibling in the same repo
+(`h3_enc`, 27 GB, the format fibo/qwen already run in on MPS) and a bf16 one (51.5 GB in
+`Comfy-Org/MiniMax-H3`, not fetched). H3 video has `minimax_h3_fl2va_pruned_bf16` (40 GB)
+and an fp16 video VAE. Re-run each family's cases after its files land and update the table.
+
 Rule: try the kit's exact file first (same weights = fairest comparison);
 only when MPS fails or falls back to CPU, download the family's fp16/bf16
 (or fp8) alternate from the same or a Comfy-Org repo, note it here, and

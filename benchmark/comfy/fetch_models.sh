@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Download every model file Sean's 21 workflows need into the host ComfyUI
+# Download every model file Sean's workflows need (v2's 21, plus the v3 kit's bf16 alternates and extras) into the host ComfyUI
 # install (~/.mtplx/comfyui/ComfyUI/models). ~230 GB total; run it detached:
 #
 #   nohup ./fetch_models.sh > ~/.mtplx/logs/comfy-fetch.nohup.log 2>&1 &
@@ -84,6 +84,36 @@ FILES=(
 "flux_fill|Comfy-Org/Lumina_Image_2.0_Repackaged|split_files/vae/ae.safetensors|vae/ae.safetensors"
 "flux_fill|comfyanonymous/flux_text_encoders|t5xxl_fp16.safetensors|text_encoders/t5xxl_fp16.safetensors"
 "flux_fill|comfyanonymous/flux_text_encoders|clip_l.safetensors|text_encoders/clip_l.safetensors"
+# --- v3 kit additions (comfyui-agent-kit-v3-macos/model_compatibility.json) ------
+# The bf16 alternates of the families whose kit files are int8_convrot / fp8 /
+# nvfp4 (emulated on MPS, slow) plus the assets the v3 workflows reference that
+# the v2 list above did not. bf16 runs natively on macOS 14+.
+# fibo_bf16, qwen_bf16, krea_bf16, klein_bf16, ltx_bf16: ~220 GB; extras ~30 GB.
+"fibo_bf16|Comfy-Org/Fibo-2.0|diffusion_models/fibo2_dev_bf16.safetensors|"
+"fibo_bf16|Comfy-Org/Fibo-2.0|diffusion_models/fibo2_edit_turbo_bf16.safetensors|"
+"qwen_bf16|Comfy-Org/Qwen-Image-2.1|diffusion_models/qwen_image_2.1_bf16.safetensors|"
+"qwen_bf16|Comfy-Org/Qwen-Image-2.1|diffusion_models/qwen_image_2.1_turbo_bf16.safetensors|"
+"qwen_bf16|Comfy-Org/Qwen-Image-2.1|text_encoders/qwen3vl_8b_bf16.safetensors|"
+"krea_bf16|Comfy-Org/Krea-2|diffusion_models/krea2_turbo_bf16.safetensors|"
+"krea_bf16|Comfy-Org/Krea-2|diffusion_models/krea2_raw_bf16.safetensors|"
+"krea_bf16|Comfy-Org/Krea-2|text_encoders/qwen3vl_4b_bf16.safetensors|"
+"klein_bf16|black-forest-labs/flux-3-image-klein-comfy|diffusion_models/flux3-image-klein-bf16.safetensors|"
+"ltx_bf16|Lightricks/LTX-2.5|diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors|"
+"ltx_bf16|Lightricks/LTX-2.5|text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors|"
+# H3 image: the kit's 32B text encoder is nvfp4_awq (no MPS kernel: it runs emulated on the CPU,
+# ~3-5 s/token). The same repo ships an int8_convrot encoder (the format fibo/qwen already run in
+# on MPS) and a bf16 one (51.5 GB, in Comfy-Org/MiniMax-H3; add it if int8 is not enough).
+"h3_enc|Comfy-Org/MiniMax-H3-Image|text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors|"
+"extras|Comfy-Org/Krea-2|loras/krea2_darkbrush.safetensors|"
+"extras|Comfy-Org/Krea-2|loras/krea2_dotmatrix.safetensors|"
+"extras|Comfy-Org/Krea-2|loras/krea2_retroanime.safetensors|"
+"extras|Comfy-Org/Krea-2|loras/krea2_softwatercolor.safetensors|"
+"extras|conradlocke/krea2-identity-edit|krea2_identity_edit_v2_r128.safetensors|loras/krea2_identity_edit_v2_r128.safetensors"
+"extras|LBH-123-AI/Minimax_h3_latent_Upscaler|minimax_h3_latent_upscaler_3d_conv_v1/minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors|latent_upscale_models/minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors"
+"audio|Comfy-Org/stable-audio-3|text_encoders/t5gemma_b_b_ul2.safetensors|"
+"audio|Comfy-Org/stable-audio-3|checkpoints/stable_audio_3_small_sfx.safetensors|"
+"audio|Comfy-Org/stable-audio-3|checkpoints/stable_audio_3_medium.safetensors|"
+"audio|Comfy-Org/ACE-Step-1.5|checkpoints/ace_step_1.5_turbo_aio.safetensors|"
 )
 # G's RealESRGAN export model comes from GitHub, not HF:
 PTH_URL="https://github.com/Xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth"
@@ -115,6 +145,11 @@ missing_files() { # prints "family<TAB>dest" for every absent/zero-byte file
   done
   if wanted flux_fill && [ ! -s "$MODELS/upscale_models/RealESRGAN_x4plus.pth" ]; then
     printf 'flux_fill\tupscale_models/RealESRGAN_x4plus.pth\n'
+  fi
+  if wanted extras; then
+    for f in RealESRGAN_x2plus realesr-general-x4v3 realesr-general-wdn-x4v3 realesr-animevideov3 005_colorDN_DFWB_s128w8_SwinIR-M_noise15; do
+      [ -s "$MODELS/upscale_models/$f.pth" ] || printf 'extras\tupscale_models/%s.pth\n' "$f"
+    done
   fi
 }
 
@@ -273,6 +308,27 @@ for line in "${FILES[@]}"; do
     log "FAIL $fam: $dest (3 attempts)"
   fi
 done
+
+# GitHub-sourced upscalers of the v3 kit (small), resumable curl
+GH_EXTRAS=(
+"https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth|upscale_models/RealESRGAN_x2plus.pth"
+"https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-x4v3.pth|upscale_models/realesr-general-x4v3.pth"
+"https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-wdn-x4v3.pth|upscale_models/realesr-general-wdn-x4v3.pth"
+"https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-animevideov3.pth|upscale_models/realesr-animevideov3.pth"
+"https://github.com/JingyunLiang/SwinIR/releases/download/v0.0/005_colorDN_DFWB_s128w8_SwinIR-M_noise15.pth|upscale_models/005_colorDN_DFWB_s128w8_SwinIR-M_noise15.pth"
+)
+if wanted extras; then
+  for gx in "${GH_EXTRAS[@]}"; do
+    gurl="${gx%%|*}"; gdest="$MODELS/${gx##*|}"
+    [ -s "$gdest" ] && continue
+    mkdir -p "$(dirname "$gdest")"
+    for try in 1 2 3; do
+      log "-- extras: $(basename "$gdest") (attempt $try)"
+      curl -sfL -C - -o "$gdest" "$gurl" && break
+      sleep 10
+    done
+  done
+fi
 
 # GitHub-sourced file (RealESRGAN export model), resumable curl
 if wanted flux_fill && [ ! -s "$MODELS/upscale_models/RealESRGAN_x4plus.pth" ]; then
