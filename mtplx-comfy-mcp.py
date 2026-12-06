@@ -73,15 +73,46 @@ ACTIVE = server.ACTIVE  # ("queued", "starting_comfyui", "submitted", "running")
 
 
 def _active_jobs() -> list[dict]:
-    """The kit's in-flight jobs, in submission order, in /v1/queue shape."""
+    """The kit's in-flight jobs, in submission order, in /v1/queue shape.
+
+    A job is *waiting* from submission until ComfyUI actually starts it (behind other
+    jobs, for the memory lease, while ComfyUI starts up) and *running* from then on:
+    wait_s and run_s are reported separately so the status page can show how busy the
+    host is (waiting) apart from how fast it works (running). age_s stays for old readers."""
+    now = time.time()
     with server.JOBS_LOCK:
         jobs = sorted((j for j in server.JOBS.values()
                        if j.get("status") in ACTIVE),
                       key=lambda j: j.get("t0", 0.0))
-    return [{"status": "running" if j.get("status") == "running" else "queued",
-             "workflow": j.get("workflow"),
-             "age_s": int(time.time() - float(j.get("t0") or time.time()))}
-            for j in jobs]
+    out = []
+    for j in jobs:
+        t0 = float(j.get("t0") or now)
+        running = j.get("status") == "running"
+        t_run = j.get("_t_run") if running else None
+        row = {"status": "running" if running else "queued",
+               "workflow": j.get("workflow"),
+               "age_s": int(now - t0)}
+        if running:
+            row["wait_s"] = int(max(0.0, (t_run or now) - t0))
+            row["run_s"] = int(max(0.0, now - t_run)) if t_run else 0
+        else:
+            row["wait_s"] = int(now - t0)
+        out.append(row)
+    return out
+
+
+def _record_run_starts() -> None:
+    """Stamp the moment each job first shows as running (every 2 s: cheap, no I/O)."""
+    while True:
+        time.sleep(2.0)
+        try:
+            now = time.time()
+            with server.JOBS_LOCK:
+                for j in server.JOBS.values():
+                    if j.get("status") == "running" and "_t_run" not in j:
+                        j["_t_run"] = now
+        except Exception:  # noqa: BLE001 — never let the recorder die
+            log.exception("run-start recorder error")
 
 
 async def health_endpoint(_request):
@@ -283,4 +314,6 @@ if __name__ == "__main__":
                             format="%(asctime)s %(name)s %(levelname)s %(message)s")
     threading.Thread(target=_lease_monitor, daemon=True,
                      name="comfy-lease-monitor").start()
+    threading.Thread(target=_record_run_starts, daemon=True,
+                     name="comfy-run-start").start()
     uvicorn.run(build_app(), host=settings.host, port=settings.port)

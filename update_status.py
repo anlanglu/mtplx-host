@@ -74,7 +74,8 @@ def fetch_jobs(port: int) -> list[dict]:
     except Exception:  # noqa: BLE001 — older service or offline: no job list
         return []
     return [{"status": j.get("status"), "client": abbreviate(j.get("key") or ""),
-             "age_s": j.get("age_s", 0), "workflow": j.get("workflow")}
+             "age_s": j.get("age_s", 0), "workflow": j.get("workflow"),
+             "wait_s": j.get("wait_s"), "run_s": j.get("run_s")}
             for j in jobs][:20]
 
 
@@ -114,6 +115,13 @@ def fetch_media(leases: list[dict]) -> dict:
             if lease.get("status") == "granted":
                 entry["reserved_gb"] = lease.get("gb", 0.0)
                 entry["held_s"] = lease.get("held_s", 0)
+                # image/video/3D: the lease is held only while a job runs, so its age is the
+                # run time and the rest of the job's age was waiting (queue + memory). ComfyUI
+                # keeps its lease between jobs and reports wait_s/run_s itself.
+                for j in entry["jobs"]:
+                    if j["status"] == "running" and j.get("run_s") is None and name != "comfy":
+                        j["run_s"] = min(entry["held_s"], j["age_s"])
+                        j["wait_s"] = max(0, j["age_s"] - j["run_s"])
             elif entry["state"] in ("idle", "queued", "generating"):
                 entry["state"] = "waiting for memory"
         out[name] = entry

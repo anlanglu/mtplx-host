@@ -1207,6 +1207,7 @@ class Router:
                                     "client": head.client,
                                     "path": head.backend_path,
                                     "started": now,
+                                    "created": head.created,
                                     "job": head.meta.get("job"),
                                 }
                                 head.event.set()
@@ -1355,6 +1356,8 @@ class Router:
                     "path": e["path"],
                     "client": e["client"],
                     "running_s": round(now - e["started"], 1),
+                    # time spent in the queue before it was admitted (not part of running_s)
+                    "waited_s": round(e["started"] - e["created"], 1) if e.get("created") else None,
                 }
                 for e in sorted(self.inflight.values(),
                                 key=lambda e: e["started"])
