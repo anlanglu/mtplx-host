@@ -1,0 +1,234 @@
+{
+ "our": "results/M5Max-128GB/comfy-quick.json",
+ "his": "results/RTX5090-62GB/comfy-quick.json",
+ "our_host": "M5Max-128GB",
+ "his_host": "RTX5090-62GB",
+ "rows": [
+  {
+   "case": "qwen_2_1_quality_text_to_image",
+   "family": "qwen_image_2_1",
+   "our_s": 120.5,
+   "his_s": 12.8,
+   "our_warm_s": 2.1,
+   "his_warm_s": 0.1,
+   "our_exec_s": 120.1,
+   "his_exec_s": 10.5,
+   "his_est_s": 20,
+   "speed_ratio_his_over_our": 0.087,
+   "our_status": "done",
+   "his_status": "done",
+   "our_mem": {
+    "sampler": "macos",
+    "system_rise_gb": 55.51,
+    "gpu_alloc_peak_gb": 81.28,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 15.18
+   },
+   "his_mem": {
+    "sampler": "windows",
+    "system_rise_gb": 1.07,
+    "gpu_alloc_peak_gb": 18.98,
+    "vram_peak_gb": 18.98
+   },
+   "our_cold": true,
+   "his_cold": true
+  },
+  {
+   "case": "minimax_h3_image_text_to_image_built_in_template",
+   "family": "minimax_h3_image",
+   "our_s": 9092.8,
+   "his_s": 48.6,
+   "our_warm_s": null,
+   "his_warm_s": 0.1,
+   "our_exec_s": 9092.8,
+   "his_exec_s": 47.2,
+   "his_est_s": 100,
+   "speed_ratio_his_over_our": 0.005,
+   "our_status": "done",
+   "his_status": "done",
+   "our_mem": null,
+   "his_mem": {
+    "sampler": "windows",
+    "system_rise_gb": 6.81,
+    "gpu_alloc_peak_gb": 30.46,
+    "vram_peak_gb": 30.46
+   },
+   "our_cold": false,
+   "his_cold": true
+  },
+  {
+   "case": "flux_3_klein_text_to_image",
+   "family": "flux_3_klein",
+   "our_s": 1751.8,
+   "his_s": 12.3,
+   "our_warm_s": 2.1,
+   "his_warm_s": 2.1,
+   "our_exec_s": 1750.5,
+   "his_exec_s": 10.8,
+   "his_est_s": 20,
+   "speed_ratio_his_over_our": 0.006,
+   "our_status": "done",
+   "his_status": "done",
+   "our_mem": {
+    "sampler": "macos",
+    "system_rise_gb": 8.3,
+    "gpu_alloc_peak_gb": 93.64,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 36.45
+   },
+   "his_mem": {
+    "sampler": "windows",
+    "system_rise_gb": 0.0,
+    "gpu_alloc_peak_gb": 21.04,
+    "vram_peak_gb": 21.04
+   },
+   "our_cold": false,
+   "his_cold": true
+  },
+  {
+   "case": "krea_2_turbo_text_to_image",
+   "family": "krea_2",
+   "our_s": 168.4,
+   "his_s": 12.1,
+   "our_warm_s": 2.1,
+   "his_warm_s": 0.1,
+   "our_exec_s": 41.5,
+   "his_exec_s": 9.7,
+   "his_est_s": 20,
+   "speed_ratio_his_over_our": 0.234,
+   "our_status": "done",
+   "his_status": "done",
+   "our_mem": {
+    "sampler": "macos",
+    "system_rise_gb": 12.85,
+    "gpu_alloc_peak_gb": 86.47,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 24.17
+   },
+   "his_mem": {
+    "sampler": "windows",
+    "system_rise_gb": 0.0,
+    "gpu_alloc_peak_gb": 20.85,
+    "vram_peak_gb": 20.85
+   },
+   "our_cold": true,
+   "his_cold": true
+  },
+  {
+   "case": "ming_image_0_2_design_text_to_image",
+   "family": "ming",
+   "our_s": 75.2,
+   "his_s": 16.1,
+   "our_warm_s": 2.1,
+   "his_warm_s": 2.1,
+   "our_exec_s": 74.3,
+   "his_exec_s": 14.0,
+   "his_est_s": 30,
+   "speed_ratio_his_over_our": 0.188,
+   "our_status": "done",
+   "his_status": "done",
+   "our_mem": {
+    "sampler": "macos",
+    "system_rise_gb": 20.45,
+    "gpu_alloc_peak_gb": 84.1,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 34.63
+   },
+   "his_mem": {
+    "sampler": "windows",
+    "system_rise_gb": 7.56,
+    "gpu_alloc_peak_gb": 26.43,
+    "vram_peak_gb": 26.43
+   },
+   "our_cold": true,
+   "his_cold": true
+  },
+  {
+   "case": "fibo_2_0_dev_text_to_image",
+   "family": "fibo",
+   "our_s": 329.1,
+   "his_s": 24.1,
+   "our_warm_s": 2.1,
+   "his_warm_s": 2.1,
+   "our_exec_s": 327.4,
+   "his_exec_s": 21.2,
+   "his_est_s": 30,
+   "speed_ratio_his_over_our": 0.065,
+   "our_status": "done",
+   "his_status": "done",
+   "our_mem": {
+    "sampler": "macos",
+    "system_rise_gb": 7.37,
+    "gpu_alloc_peak_gb": 84.69,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 20.39
+   },
+   "his_mem": {
+    "sampler": "windows",
+    "system_rise_gb": 0.0,
+    "gpu_alloc_peak_gb": 16.2,
+    "vram_peak_gb": 16.2
+   },
+   "our_cold": true,
+   "his_cold": true
+  },
+  {
+   "case": "ideogram_v4_text_to_image",
+   "family": "ideogram",
+   "our_s": 104.5,
+   "his_s": 24.1,
+   "our_warm_s": 2.1,
+   "his_warm_s": 0.1,
+   "our_exec_s": 104.3,
+   "his_exec_s": 22.8,
+   "his_est_s": 30,
+   "speed_ratio_his_over_our": 0.219,
+   "our_status": "done",
+   "his_status": "done",
+   "our_mem": {
+    "sampler": "macos",
+    "system_rise_gb": 16.11,
+    "gpu_alloc_peak_gb": 88.58,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 27.19
+   },
+   "his_mem": {
+    "sampler": "windows",
+    "system_rise_gb": 0.01,
+    "gpu_alloc_peak_gb": 29.62,
+    "vram_peak_gb": 29.62
+   },
+   "our_cold": true,
+   "his_cold": true
+  },
+  {
+   "case": "flux_fill_explore_32_9_outpaint_preview",
+   "family": "flux_fill",
+   "our_s": 94.5,
+   "his_s": 24.2,
+   "our_warm_s": 2.1,
+   "his_warm_s": 2.2,
+   "our_exec_s": 92.4,
+   "his_exec_s": 22.9,
+   "his_est_s": 40,
+   "speed_ratio_his_over_our": 0.248,
+   "our_status": "done",
+   "his_status": "done",
+   "our_mem": {
+    "sampler": "macos",
+    "system_rise_gb": 9.55,
+    "gpu_alloc_peak_gb": 85.21,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 32.36
+   },
+   "his_mem": {
+    "sampler": "windows",
+    "system_rise_gb": 0.14,
+    "gpu_alloc_peak_gb": 24.99,
+    "vram_peak_gb": 24.99
+   },
+   "our_cold": true,
+   "his_cold": true
+  }
+ ]
+}

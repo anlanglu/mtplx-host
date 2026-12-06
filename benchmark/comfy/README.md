@@ -71,8 +71,10 @@ compare warm numbers, or run twice with `--resume` and keep the second run.
 (with `--repeat 2`) a warm second run (`warm_s`), ComfyUI's own execution time (`exec_s`, from
 the history timestamps: load + sampling + decode, no upload or queue wait), and the
 environment (`env`: ComfyUI's `/system_stats` incl. launch flags and torch version, plus the
-NVIDIA driver). `compare.py` ratios warm against warm when both sides used `--repeat`.
-`--no-video` skips the hours-long video families.
+NVIDIA driver). `compare.py` ratios **exec against exec** when both sides have it — a
+`--repeat` warm run is usually a ComfyUI node-cache hit on both machines, so warm/warm
+ratios are meaningless (2026-12-06 quick run: every warm was 0.1–2.2 s). `--no-video` skips the
+hours-long video families.
 
 
 He already has ComfyUI + the kit on the 5090 box. Copy this whole
@@ -108,12 +110,12 @@ Fixtures are committed, so both sides hash-verify the same input images
 | ideogram | fp8_scaled | **yes, as-is** (2026-12-05) | none — 112.4 s vs Sean's ~30 s estimate; tree peak 26.6 GB (`comfy-ideogram.json`) |
 | fibo | int8_convrot | **yes, as-is** (2026-12-05) | none — 343.0 s vs ~30 s estimate (slowest image family so far); tree peak 20.0 GB (`comfy-fibo.json`) |
 | qwen_image_2_1 | int8_convrot | **yes, as-is** (2026-12-05) | none — all 5 cases done: t2i cold 78.2 s / turbo 26.1 s, edit 120.5 s, turbo edit 30.2 s, inspired 116.5 s; tree peak 25.4 GB (`comfy-qwen-image-2-1.json`) |
-| minimax_h3_image | int8_convrot + nvfp4_awq + w4a8 | loads and samples, but the 32B **nvfp4_awq encoder runs emulated on CPU** | second attempt (v2 graphs): t2i **interrupted at the TextGenerateV2 node** (23:15) after 167 s; edit **crashed ComfyUI** (connection reset, tree peak 147 GB — memory pressure). The v3 graphs switch that enhancer branch off — vendoring them is the candidate fix, with an int8/bf16 encoder swap (kit v3 §1.2 G) as backup (`comfy-minimax-h3-image.json`) |
+| minimax_h3_image | int8_convrot + nvfp4_awq + w4a8 | loads and samples, but the 32B **nvfp4_awq encoder runs emulated on CPU** | second attempt (v2 graphs): t2i **interrupted at the TextGenerateV2 node** (23:15) after 167 s; edit **crashed ComfyUI** (connection reset, tree peak 147 GB — memory pressure). The v3 graphs switch that enhancer branch off — vendoring them is the candidate fix, with an int8/bf16 encoder swap (kit v3 §1.2 G) as backup (`comfy-minimax-h3-image.json`). **2026-12-06 quick run: the v2 t2i does complete — 2 h 31 m total, ~2 h 27 m of it the w4a8 9B prompt enhancer on CPU (~3000 tokens at 2–3.5 tok/s); the H3 16MP sampling itself is 4 m 10 s (6 steps, 42 s/step) + VAE** (`comfy-quick.json`) |
 | minimax_h3_video | int8_convrot | ? | |
 | krea_2 | fp8_scaled | **yes, as-is** (2026-12-05) | none — t2i 191.7 s, style-reference LoRA 116.4 s vs ~20 s friend estimates (fp8 emulated on MPS); tree peak 21.0 / 26.9 GB (`comfy-krea-2.json`) |
-| flux_3_klein | int8_convrot + w4a8 | ? | |
+| flux_3_klein | int8_convrot + w4a8 | **yes, as-is** (2026-12-06) | none — t2i wall 1751.8 s, but ~29 m of it is the w4a8 9B prompt **upsampler on CPU** (~6.4 tok/s); the flux sampling itself is a small fraction; tree peak 36.5 GB (`comfy-quick.json`) |
 | ltx_2_5 | int8_convrot | ? | |
-| flux_fill | fp16/bf16 (t5xxl, fill dev) | likely | |
+| flux_fill | fp16/bf16 (t5xxl, fill dev) | **yes, as-is** (2026-12-06) | none — outpaint preview wall 94.5 s / exec 92.4 s (vs Sean's 24.2 s); tree peak 32.4 GB (`comfy-quick.json`) |
 
 **2026-12-05 follow-up (v3 kit):** the kit's `model_compatibility.json` lists bf16 alternates
 for the families above and `fetch_models.sh` now has them as families (`fibo_bf16`,
@@ -122,6 +124,28 @@ for the families above and `fetch_models.sh` now has them as families (`fibo_bf1
 (`h3_enc`, 27 GB, the format fibo/qwen already run in on MPS) and a bf16 one (51.5 GB in
 `Comfy-Org/MiniMax-H3`, not fetched). H3 video has `minimax_h3_fl2va_pruned_bf16` (40 GB)
 and an fp16 video VAE. Re-run each family's cases after its files land and update the table.
+
+**2026-12-06: first cross-benchmark vs Sean's real run.** Sean ran the quick
+suite — the 8 image cases (the first case of each image family), kit-v2
+graphs, `--repeat 2` — on the RTX 5090 box:
+`results/RTX5090-62GB/comfy-quick.json`. The same 8 ran here:
+`results/M5Max-128GB/comfy-quick.json`; join with
+`python3 comfy/compare.py results/M5Max-128GB/comfy-quick.json results/RTX5090-62GB/comfy-quick.json`
+(the committed `comfy-compare.json` is that output). Headline (exec_s,
+his/ours): the 5090 is **4–15× faster on pure diffusion** (flux_fill
+22.9/92.4, ideogram 22.8/104.3, krea 9.7/41.5, ming 14.0/74.3, qwen
+10.5/120.1, fibo 21.2/327.4 — fibo's 50-step int8 is our slowest family) and
+**~160–200× on the two prompt-enhancer cases** (minimax_h3_image
+47.2/9092.8, flux_3_klein 10.8/1750.5), where the w4a8 9B text model runs on
+**CPU** here (2–6.5 tok/s) and dominates everything — minimax's 2 h 31 m is
+~2 h 27 m of text generation; its 16MP sampling is 4 m 10 s. Memory is never
+our constraint (tree peaks ≤ 36.5 GB of 128 GB); Sean peaks at 30.5 GB of his
+32 GB VRAM — he is the bound side. Caveats: our run had contention (HF model
+downloads + chat traffic), his had 4.6 GB VRAM used by other apps; every warm
+repeat was a node-cache hit on both machines. The two enhancer cases need
+`--timeout 7200`+ (minimax: 9093 s), and a timed-out case leaves its prompt
+running in ComfyUI — interrupt it, or the next cases each burn 300 s on
+"queue never emptied".
 
 Rule: try the kit's exact file first (same weights = fairest comparison);
 only when MPS fails or falls back to CPU, download the family's fp16/bf16

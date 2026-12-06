@@ -8,7 +8,11 @@ writes the same data as JSON. The two files come from different machines but
 must cover the same case names; a case missing on one side shows as "-".
 `friend_seconds` from cases.json (Sean's registry estimate) is shown as a
 third column when present, so the table is useful even before his real run
-arrives. Wall time is the comparable number; memory columns differ in kind
+arrives. The comparable number is `exec_s` (ComfyUI's own clock: model load
++ sampling + decode, no upload/queue overhead) when both sides have it;
+wall time is the fallback. A `--repeat` warm run is usually a ComfyUI
+node-cache hit on both machines (~0.1-2 s), so warm/warm ratios are
+meaningless unless a side really re-sampled. Memory columns differ in kind
 (Mac: system rise + process tree + GPU alloc; Windows: VRAM + system), so
 they are printed but not ratioed.
 """
@@ -46,8 +50,14 @@ def main():
         sa = ra.get("wall_s") if ra and ra.get("status") == "done" else None
         sb = rb.get("wall_s") if rb and rb.get("status") == "done" else None
         wa, wb = (ra or {}).get("warm_s"), (rb or {}).get("warm_s")      # from --repeat 2
-        # compare warm with warm when both sides have it, else the first-run numbers
-        ratio = round(wb / wa, 2) if wa and wb else (round(sb / sa, 2) if sa and sb else None)  # his / our; >1 = we are faster
+        ea, eb = (ra or {}).get("exec_s"), (rb or {}).get("exec_s")      # ComfyUI's own clock
+        # exec_s first: load + sampling + decode, no queue/upload overhead, and a
+        # --repeat warm run is usually a ComfyUI node-cache hit (~0.1-2 s on both
+        # machines), so warm/warm ratios are meaningless unless a side really
+        # re-sampled. Then warm, then wall. ratio = his / our; >1 = we are faster.
+        ratio = (round(eb / ea, 3) if ea and eb
+                 else round(wb / wa, 2) if wa and wb
+                 else round(sb / sa, 2) if sa and sb else None)
         rows.append({"case": n, "family": fam.get(n),
                      "our_s": sa, "his_s": sb, "our_warm_s": wa, "his_warm_s": wb,
                      "our_exec_s": (ra or {}).get("exec_s"), "his_exec_s": (rb or {}).get("exec_s"),
@@ -59,16 +69,16 @@ def main():
 
     print(f"our side:   {a_doc.get('host')} comfyui {a_doc.get('comfyui_version')} ({args.ours})")
     print(f"his side:   {b_doc.get('host')} comfyui {b_doc.get('comfyui_version')} ({args.his})")
-    print(f"ratio = his / our, warm vs warm when both runs used --repeat, else first run (>1 means this Mac is faster)\n")
-    print("| case | family | our s | our warm | his s | his warm | his est s | ratio | our mem (sys+tree GB) | his mem (vram GB) |")
+    print("ratio = his / our exec_s when both sides have it (else warm, else wall); >1 means this Mac is faster\n")
+    print("| case | family | our wall s | our exec s | his wall s | his exec s | his est s | ratio | our mem (sys+tree GB) | his mem (vram GB) |")
     print("|---|---|---|---|---|---|---|---|---|---|")
     for r in rows:
         om = r["our_mem"] or {}
         hm = r["his_mem"] or {}
         mem_o = "-".join(str(x) for x in (om.get("system_rise_gb"), om.get("tree_peak_gb")) if x) or "-"
         mem_h = str(hm.get("vram_peak_gb") or hm.get("gpu_alloc_peak_gb") or "-")
-        print(f"| {r['case']} | {r['family']} | {fmt(r['our_s'])} | {fmt(r['our_warm_s'])} | {fmt(r['his_s'])} | "
-              f"{fmt(r['his_warm_s'])} | {fmt(r['his_est_s'], 0)} | {fmt(r['speed_ratio_his_over_our'], 2)} | {mem_o} | {mem_h} |")
+        print(f"| {r['case']} | {r['family']} | {fmt(r['our_s'])} | {fmt(r['our_exec_s'])} | {fmt(r['his_s'])} | "
+              f"{fmt(r['his_exec_s'])} | {fmt(r['his_est_s'], 0)} | {fmt(r['speed_ratio_his_over_our'], 3)} | {mem_o} | {mem_h} |")
 
     out = args.out or os.path.join(os.path.dirname(os.path.abspath(args.ours)), "comfy-compare.json")
     json.dump({"our": args.ours, "his": args.his, "our_host": a_doc.get("host"),
