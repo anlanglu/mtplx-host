@@ -28,6 +28,15 @@ MODELS="$COMFY_ROOT/ComfyUI/models"
 LOG="${COMFY_FETCH_LOG:-$HOME/.mtplx/logs/comfy-fetch.log}"
 mkdir -p "$(dirname "$LOG")"
 TOK="$(cat "$HOME/.cache/huggingface/token" 2>/dev/null || true)"
+# The token goes to curl through a private header FILE (curl -H @file), never on the command
+# line: `ps` shows every process's arguments to every local account on this Mac.
+AUTH_HDR=""
+if [ -n "$TOK" ]; then
+  AUTH_HDR="$(mktemp "${TMPDIR:-/tmp}/hf-auth.XXXXXX")"
+  chmod 600 "$AUTH_HDR"
+  printf 'Authorization: Bearer %s\n' "$TOK" > "$AUTH_HDR"
+  trap 'rm -f "$AUTH_HDR"' EXIT
+fi
 CHUNK_MB=64
 MAX_PAR=16
 TOP_IPS=3
@@ -163,11 +172,11 @@ fi
 
 # --- HF API: expected size per repo path (one call per repo, cached) -------
 SIZEDIR="$(mktemp -d)"
-trap 'rm -rf "$SIZEDIR"' EXIT
+trap 'rm -rf "$SIZEDIR"; [ -n "$AUTH_HDR" ] && rm -f "$AUTH_HDR"' EXIT
 repo_sizes() { # repo -> "path size" lines (cached per repo)
   local repo="$1" f
   f="$SIZEDIR/$(printf '%s' "$repo" | tr '/' '_')"
-  [ -s "$f" ] || curl -s -m 30 ${TOK:+-H "Authorization: Bearer $TOK"} \
+  [ -s "$f" ] || curl -s -m 30 ${AUTH_HDR:+-H @"$AUTH_HDR"} \
     "https://huggingface.co/api/models/$repo?blobs=true" > "$f" 2>/dev/null
   cat "$f"
 }
@@ -196,7 +205,7 @@ fetch_one() { # repo path dest -> 0 ok
   [ -n "$want" ] || log "   $path: size API failed for $repo (will use HEAD content-length)"
   mkdir -p "$(dirname "$target")"
   for try in 1 2 3; do
-    loc=$(curl -s -o /dev/null -D - -m 30 ${TOK:+-H "Authorization: Bearer $TOK"} \
+    loc=$(curl -s -o /dev/null -D - -m 30 ${AUTH_HDR:+-H @"$AUTH_HDR"} \
           "https://huggingface.co/$repo/resolve/main/$path" | tr -d "\r" \
           | awk 'tolower($1)=="location:" {print $2}')
     if [ -z "$loc" ]; then
@@ -211,14 +220,14 @@ fetch_one() { # repo path dest -> 0 ok
     # authoritative size: the API value, else the stream's content-length
     total="${want:-0}"
     if [ "$total" = 0 ]; then
-      total=$(curl -sIL -m 30 ${TOK:+-H "Authorization: Bearer $TOK"} "$url" \
+      total=$(curl -sIL -m 30 ${AUTH_HDR:+-H @"$AUTH_HDR"} "$url" \
         | awk 'tolower($1)=="content-length:" {v=$2} END {print v}' | tr -d "\r" | tail -1)
     fi
     have=$(stat -f%z "$target" 2>/dev/null || echo 0)
     if [ -n "$total" ] && [ "$have" = "$total" ]; then return 0; fi
     # curl extras: token header (gated repos); the CDN ip is per-chunk below
     local -a extra=()
-    [ -n "$TOK" ] && extra+=(-H "Authorization: Bearer $TOK")
+    [ -n "$AUTH_HDR" ] && extra+=(-H "@$AUTH_HDR")
     if [ -z "$total" ] || [ "$total" = 0 ]; then
       # no size known: single stream, follow redirects
       log "   $path: unknown size, single stream (attempt $try)"
