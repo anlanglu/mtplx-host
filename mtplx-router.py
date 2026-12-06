@@ -559,6 +559,9 @@ def write_engine_log(port: int, tap: dict) -> None:
 # for memory first; the router evicts idle chat models to make room, and
 # chat requests wait while a lease holds the memory. Leases expire unless
 # the holder keeps polling, so a crashed service cannot pin memory.
+# A queued request that has waited this long while the router is idle skips
+# the macOS pressure / free-memory gates (see Router._starved).
+STARVE_OVERRIDE_S = 120.0
 LEASE_TTL_S = 120.0
 MAX_LEASE_GB = 120.0
 
@@ -773,9 +776,26 @@ class Router:
                     st.spec.key, st.spec.port, st.base_bytes / 1e9,
                 )
 
+    def _starved(self) -> bool:
+        """True when the head of the queue has waited STARVE_OVERRIDE_S while
+        the router itself is completely idle (nothing running, loading or
+        leased). Waiting longer cannot free anything the router controls, so
+        the system-memory gates (below) would only hold the queue forever: a
+        macOS pressure level that stays at 2 with an idle model loaded, or
+        compressed memory that no router action can release. The ledger still
+        applies."""
+        if not self.pending or self.leases:
+            return False
+        if any(st.active or st.status in ("starting", "stopping")
+               for st in self.models.values()):
+            return False
+        return time.time() - self.pending[0].created >= STARVE_OVERRIDE_S
+
     def _fits(self, need: int) -> bool:
         if self.used + need > self.budget:
             return False
+        if self._starved():
+            return True
         if pressure_level() >= 2:
             return False
         return system_available_bytes() >= need + self.margin
@@ -2884,6 +2904,25 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
         assert not r._fits(BY_KEY["flashnext"].base_bytes)  # 27b + flashnext > budget
         r.used = 0
         assert r._fits(BY_KEY["flashnext"].base_bytes)      # flashnext alone fits
+        # system gates hold a request, but not forever when the router is idle
+        pressure_level = lambda: 2
+        r.pending.clear(); r.leases.clear()
+        for m in r.models.values():
+            m.active = 0
+        r.models["27b"].status = "stopped"; r.used = 0
+        assert not r._fits(BY_KEY["9b"].base_bytes)          # pressure 2 holds it
+        r.enqueue("9b", 1000, b"{}", "/v1/chat/completions", {},
+                  provider="mtplx", model_id="x")
+        assert not r._fits(BY_KEY["9b"].base_bytes)          # not waited long enough
+        r.pending[0].created -= STARVE_OVERRIDE_S + 1
+        assert r._fits(BY_KEY["9b"].base_bytes)              # idle + starved: admit
+        r.models["9b"].active = 1
+        assert not r._fits(BY_KEY["9b"].base_bytes)          # busy router: still held
+        r.models["9b"].active = 0
+        r.used = r.budget
+        assert not r._fits(BY_KEY["9b"].base_bytes)          # ledger always applies
+        r.pending.clear(); r.used = 0
+        pressure_level = lambda: 1
     finally:
         system_available_bytes, pressure_level = real_avail, real_press
 
