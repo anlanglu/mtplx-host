@@ -59,7 +59,19 @@ HOME = Path.home()
 KEYS_FILE = HOME / ".mtplx" / "router-keys.json"
 ADMIN_KEY_FILE = HOME / ".mtplx" / "router.key"
 JOBS_ROOT = Path(os.environ.get("COMFY_JOBS_DIR", str(HOME / ".mtplx" / "comfy-jobs")))
-PUBLIC_BASE = os.environ.get("COMFY_PUBLIC_BASE", "https://mtplx-host.taild96075.ts.net/comfy")
+def _public_url() -> str:
+    """This host's public URL. setup/newhost.py writes ~/.mtplx/public-url on a new host, so
+    download links are right before the repos are re-pointed with setup/set-host-url.sh."""
+    try:
+        u = (HOME / ".mtplx" / "public-url").read_text().strip().rstrip("/")
+        if u.startswith("https://"):
+            return u
+    except OSError:
+        pass
+    return "https://mtplx-host.taild96075.ts.net"
+
+
+PUBLIC_BASE = os.environ.get("COMFY_PUBLIC_BASE", _public_url() + "/comfy")
 CAPABILITY = "comfy"
 UPLOAD_RETENTION_S = 24 * 3600
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024

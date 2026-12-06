@@ -59,12 +59,13 @@ settings.streamable_http_path = "/mcp"
 # DNS-rebinding guard would 421 it otherwise.
 ts = getattr(settings, "transport_security", None)
 if ts is not None:
-    ts.allowed_hosts = list(ts.allowed_hosts) + [
-        "mtplx-host.taild96075.ts.net", "*.ts.net", "169.254.12.162",
-    ]
-    ts.allowed_origins = list(ts.allowed_origins) + [
-        "https://mtplx-host.taild96075.ts.net",
-    ]
+    _pub = secure._public_url()   # ~/.mtplx/public-url on a new host, else the current one
+    ts.allowed_hosts = list(ts.allowed_hosts) + sorted({
+        "mtplx-host.taild96075.ts.net", _pub.split("://", 1)[1], "*.ts.net", "169.254.12.162",
+    })
+    ts.allowed_origins = list(ts.allowed_origins) + sorted({
+        "https://mtplx-host.taild96075.ts.net", _pub,
+    })
 
 
 # --- Status-page routes: /health and /v1/queue -----------------------------

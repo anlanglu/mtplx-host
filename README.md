@@ -693,9 +693,12 @@ about 2 GB (it is slightly more conservative for the 9B and Flash-Next).
 
 Checklist when moving to a new computer:
 
-1. Install the stack (`mtplx`, Sushi, the packs, launchd jobs from `launchd/`).
-2. Set the router budget for the new RAM (`MTPLX_ROUTER_BUDGET_GB`, or
-   `DEFAULT_BUDGET_GB` in `mtplx-router.py`) and `fit.py --budget` to match.
+1. Run `setup/new-host.sh` (guide: [setup/README.md](setup/README.md)). It installs the stack,
+   copies the weights from the old host (or downloads them), writes the launchd jobs with the
+   router budget for the new RAM (`MTPLX_ROUTER_BUDGET_GB` in the router plist), sets up
+   Tailscale from scratch and runs the self-tests. Access starts blank (new admin key, no user
+   keys); `setup/set-host-url.sh` re-points the website when the public URL changes.
+2. Pass `fit.py --budget` the new budget (the script prints it).
 3. `benchmark/run.sh quick`, then the full run for any model whose window you
    want raised; `benchmark/run.sh media` for image/3D (and `media video` for
    video, which takes about an hour or more per clip).
