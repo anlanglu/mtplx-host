@@ -185,9 +185,14 @@ def main():
                     values[pname] = norm_default(spec, defaults, pname)
                     targets[pname] = norm_targets(spec)
             imgs = IMAGES.get(name, {})
-            for pname in imgs:  # image params carry targets too (upload path)
-                if pname in params:
-                    targets[pname] = norm_targets(params[pname])
+            # EVERY image param gets its registry target — filled ones are
+            # overwritten with the uploaded fixture, unfilled ones are what
+            # apply_values uses to unlink the placeholder LoadImage node.
+            for pname, spec in params.items():
+                if pname in imgs or (isinstance(spec, dict)
+                        and (spec.get("type") in ("image", "images")
+                             or pname.startswith("image"))):
+                    targets[pname] = norm_targets(spec)
             # every image/images param of the workflow: the runner unlinks the
             # LoadImage nodes of the optional ones it does not fill (replicates
             # server.py apply_values), so the list must be complete.

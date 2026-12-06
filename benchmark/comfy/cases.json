@@ -1,5 +1,5 @@
 {
- "generated": "2026-12-05 10:15:04",
+ "generated": "2026-12-05 17:29:25",
  "kit": "comfyui-agent-kit-v2",
  "seed_policy": "fixed seed 12345 on every case, both machines",
  "cases": [
@@ -104,6 +104,18 @@
       "node": "459:458",
       "input": "denoise"
      }
+    ],
+    "region_source": [
+     {
+      "node": "485",
+      "input": "image"
+     }
+    ],
+    "region_mask": [
+     {
+      "node": "486",
+      "input": "image"
+     }
     ]
    },
    "images": {},
@@ -181,6 +193,18 @@
      {
       "node": "459:487",
       "input": "sampler_name"
+     }
+    ],
+    "region_source": [
+     {
+      "node": "492",
+      "input": "image"
+     }
+    ],
+    "region_mask": [
+     {
+      "node": "493",
+      "input": "image"
      }
     ]
    },
@@ -298,6 +322,18 @@
       "node": "470",
       "input": "image"
      }
+    ],
+    "image_2": [
+     {
+      "node": "475",
+      "input": "image"
+     }
+    ],
+    "region_mask": [
+     {
+      "node": "503",
+      "input": "image"
+     }
     ]
    },
    "images": {
@@ -387,6 +423,12 @@
     "image_1": [
      {
       "node": "470",
+      "input": "image"
+     }
+    ],
+    "region_mask": [
+     {
+      "node": "509",
       "input": "image"
      }
     ]
@@ -507,6 +549,18 @@
       "node": "470",
       "input": "image"
      }
+    ],
+    "image_2": [
+     {
+      "node": "475",
+      "input": "image"
+     }
+    ],
+    "region_mask": [
+     {
+      "node": "503",
+      "input": "image"
+     }
     ]
    },
    "images": {
@@ -597,6 +651,18 @@
      {
       "node": "23:7",
       "input": "denoise"
+     }
+    ],
+    "region_source": [
+     {
+      "node": "29",
+      "input": "image"
+     }
+    ],
+    "region_mask": [
+     {
+      "node": "30",
+      "input": "image"
      }
     ]
    },
@@ -690,6 +756,12 @@
     "image": [
      {
       "node": "45",
+      "input": "image"
+     }
+    ],
+    "region_mask": [
+     {
+      "node": "64",
       "input": "image"
      }
     ]
@@ -802,6 +874,12 @@
       "node": "11",
       "input": "image"
      }
+    ],
+    "region_mask": [
+     {
+      "node": "56",
+      "input": "image"
+     }
     ]
    },
    "images": {
@@ -899,6 +977,18 @@
       "node": "18:7",
       "input": "denoise"
      }
+    ],
+    "region_source": [
+     {
+      "node": "29",
+      "input": "image"
+     }
+    ],
+    "region_mask": [
+     {
+      "node": "30",
+      "input": "image"
+     }
     ]
    },
    "images": {},
@@ -986,6 +1076,18 @@
      {
       "node": "7",
       "input": "denoise"
+     }
+    ],
+    "region_source": [
+     {
+      "node": "12",
+      "input": "image"
+     }
+    ],
+    "region_mask": [
+     {
+      "node": "13",
+      "input": "image"
      }
     ]
    },
@@ -1086,6 +1188,12 @@
     "reference_image": [
      {
       "node": "5",
+      "input": "image"
+     }
+    ],
+    "region_mask": [
+     {
+      "node": "17",
       "input": "image"
      }
     ]
@@ -1663,6 +1771,12 @@
     "first_frame": [
      {
       "node": "114",
+      "input": "image"
+     }
+    ],
+    "last_frame": [
+     {
+      "node": "mcp_last_frame",
       "input": "image"
      }
     ]
