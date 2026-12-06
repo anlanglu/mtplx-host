@@ -1,0 +1,96 @@
+{
+ "suite": "comfy",
+ "comfyui_version": "0.47.0",
+ "comfy_base": "http://127.0.0.1:8188",
+ "host": "M5Max-128GB",
+ "hardware": {
+  "chip": "Apple M5 Max",
+  "ram_gb": 128
+ },
+ "kit": "comfyui-agent-kit-v2",
+ "started": "2026-12-05 21:24:30",
+ "runs": [
+  {
+   "case": "krea_2_turbo_text_to_image",
+   "family": "krea_2",
+   "job_type": "t2i",
+   "seed": 12345,
+   "values": {
+    "prompt": "A red ceramic teapot on a wooden table, studio light",
+    "seed": 12345,
+    "steps": 8,
+    "cfg": 1,
+    "width": 1024,
+    "height": 1024,
+    "region_enabled": false,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "denoise": 1
+   },
+   "images_used": {},
+   "status": "done",
+   "error": null,
+   "outputs": [
+    "bench/krea_2_turbo_text_to_image_00001_.png"
+   ],
+   "notes": [
+    "dropped strength-0 LoraLoader placeholder(s)"
+   ],
+   "submit_s": 141.5,
+   "wall_s": 191.7,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 25.95,
+    "gpu_alloc_peak_gb": 85.44,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 21.03
+   },
+   "cold": true
+  },
+  {
+   "case": "krea_2_turbo_image_inspired_style_reference_lora",
+   "family": "krea_2",
+   "job_type": "inspiration",
+   "seed": 12345,
+   "values": {
+    "prompt": "Using this picture as the style and composition reference, make a winter scene with the same layout",
+    "seed": 12345,
+    "steps": 8,
+    "cfg": 1,
+    "reference_style_strength": 0.8,
+    "width": 1024,
+    "height": 1024,
+    "region_enabled": false,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "denoise": 1
+   },
+   "images_used": {
+    "reference_image": {
+     "file": "fixtures/fixture_sq.png",
+     "sha256_12": "74db8bd2c335",
+     "bytes": 1279603
+    }
+   },
+   "status": "done",
+   "error": null,
+   "outputs": [
+    "bench/krea_2_turbo_image_inspired_style_reference_lora_00001_.png"
+   ],
+   "notes": [
+    "dropped strength-0 LoraLoader placeholder(s)"
+   ],
+   "submit_s": 0.1,
+   "wall_s": 116.4,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 27.69,
+    "gpu_alloc_peak_gb": 91.11,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 26.88
+   },
+   "cold": false
+  }
+ ],
+ "finished": "2026-12-05 21:29:42"
+}

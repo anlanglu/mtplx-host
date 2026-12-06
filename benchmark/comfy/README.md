@@ -99,9 +99,9 @@ Fixtures are committed, so both sides hash-verify the same input images
 | ideogram | fp8_scaled | **yes, as-is** (2026-12-05) | none — 112.4 s vs Sean's ~30 s estimate; tree peak 26.6 GB (`comfy-ideogram.json`) |
 | fibo | int8_convrot | **yes, as-is** (2026-12-05) | none — 343.0 s vs ~30 s estimate (slowest image family so far); tree peak 20.0 GB (`comfy-fibo.json`) |
 | qwen_image_2_1 | int8_convrot | **yes, as-is** (2026-12-05) | none — all 5 cases done: t2i cold 78.2 s / turbo 26.1 s, edit 120.5 s, turbo edit 30.2 s, inspired 116.5 s; tree peak 25.4 GB (`comfy-qwen-image-2-1.json`) |
-| minimax_h3_image | int8_convrot + nvfp4_awq + w4a8 | loads and samples, but the 32B **nvfp4_awq encoder runs emulated on CPU** | first attempt: t2i > 1800 s timeout (the built-in template's 8192-token TextGenerate crawls at ~3 s/token on the CPU-resident encoder); re-run pending. Candidate: int8/bf16 encoder swap (kit v3 §1.2 G) |
+| minimax_h3_image | int8_convrot + nvfp4_awq + w4a8 | loads and samples, but the 32B **nvfp4_awq encoder runs emulated on CPU** | second attempt (v2 graphs): t2i **interrupted at the TextGenerateV2 node** (23:15) after 167 s; edit **crashed ComfyUI** (connection reset, tree peak 147 GB — memory pressure). The v3 graphs switch that enhancer branch off — vendoring them is the candidate fix, with an int8/bf16 encoder swap (kit v3 §1.2 G) as backup (`comfy-minimax-h3-image.json`) |
 | minimax_h3_video | int8_convrot | ? | |
-| krea_2 | fp8_scaled | ? | |
+| krea_2 | fp8_scaled | **yes, as-is** (2026-12-05) | none — t2i 191.7 s, style-reference LoRA 116.4 s vs ~20 s friend estimates (fp8 emulated on MPS); tree peak 21.0 / 26.9 GB (`comfy-krea-2.json`) |
 | flux_3_klein | int8_convrot + w4a8 | ? | |
 | ltx_2_5 | int8_convrot | ? | |
 | flux_fill | fp16/bf16 (t5xxl, fill dev) | likely | |

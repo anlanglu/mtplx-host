@@ -1,0 +1,91 @@
+{
+ "suite": "comfy",
+ "comfyui_version": "0.47.0",
+ "comfy_base": "http://127.0.0.1:8188",
+ "host": "M5Max-128GB",
+ "hardware": {
+  "chip": "Apple M5 Max",
+  "ram_gb": 128
+ },
+ "kit": "comfyui-agent-kit-v2",
+ "started": "2026-12-05 19:58:57",
+ "runs": [
+  {
+   "case": "minimax_h3_image_text_to_image_built_in_template",
+   "family": "minimax_h3_image",
+   "job_type": "t2i",
+   "seed": 12345,
+   "values": {
+    "prompt": "A red ceramic teapot on a wooden table, studio light",
+    "seed": 12345,
+    "prompt_enhancer_on": true,
+    "size_aspect_ratio": "1:1 (Square)",
+    "size_megapixels": 16,
+    "region_enabled": false,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "cfg": 1,
+    "denoise": 1
+   },
+   "images_used": {},
+   "status": "error",
+   "error": "{\"status_str\": \"error\", \"completed\": false, \"messages\": [[\"execution_start\", {\"prompt_id\": \"33d4fcf8-5ffa-4939-843c-4644651bb1b9\", \"timestamp\": 1796529537333}], [\"execution_cached\", {\"nodes\": [\"14\", \"23:1\", \"23:2\", \"23:3\", \"23:16\", \"23:17\", \"23:20\", \"23:19\", \"23:24\"], \"prompt_id\": \"33d4fcf8-5ffa-4939-843c-4644651bb1b9\", \"timestamp\": 1796529537339}], [\"execution_interrupted\", {\"prompt_id\": \"33d4fcf8-5ffa-4939-843c-4644651bb1b9\", \"node_id\": \"23:15\", \"node_type\": \"TextGenerateV2\", \"executed\": [], \"timestamp\": 1796529703479}]]}",
+   "outputs": [],
+   "notes": [
+    "dropped strength-0 LoraLoader placeholder(s)"
+   ],
+   "submit_s": 0.1,
+   "wall_s": 166.7,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 10.35,
+    "gpu_alloc_peak_gb": 59.16,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 17.93
+   },
+   "cold": true
+  },
+  {
+   "case": "minimax_h3_image_edit_built_in_template",
+   "family": "minimax_h3_image",
+   "job_type": "edit",
+   "seed": 12345,
+   "values": {
+    "prompt": "Change the teapot from red to blue, keep everything else the same",
+    "seed": 12345,
+    "steps": 6,
+    "prompt_enhancer_on": true,
+    "max_megapixels": 16,
+    "region_enabled": false,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "cfg": 1,
+    "denoise": 1
+   },
+   "images_used": {
+    "image": {
+     "file": "fixtures/fixture_sq.png",
+     "sha256_12": "74db8bd2c335",
+     "bytes": 1279603
+    }
+   },
+   "status": "error",
+   "error": "ConnectionResetError: [Errno 54] Connection reset by peer",
+   "outputs": [],
+   "notes": [
+    "dropped strength-0 LoraLoader placeholder(s)"
+   ],
+   "submit_s": 0.1,
+   "wall_s": 39.3,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 54.06,
+    "gpu_alloc_peak_gb": 52.81,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 146.95
+   },
+   "cold": false
+  }
+ ],
+ "finished": "2026-12-05 20:02:27"
+}
