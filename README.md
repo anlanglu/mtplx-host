@@ -91,22 +91,33 @@ drafts and edits; low seed-to-seed variety):
   unchanged.
 - `GET /v1/jobs/<id>/image` — finished PNG, served only to the key that
   submitted the job (or the admin key)
-- `POST /v1/review` — vision review proxy (Gate 1 of the stepped video
-  workflow): `{"image_base64", optional "reference_base64", optional
-  "question", optional "model"}` → the host's vision tower reviews the
-  image (or scores it against the reference) and the reply comes back as
-  `{model, review, truncated}`. Not a queue job: no MLX lock or lease;
-  the router queues the chat turn itself, and a cold vision bank can take
-  minutes (600 s timeout). Access is gated by the media class like image
-  jobs, but the router turn itself runs on the host admin key — the
-  vision banks are restricted-class models, so a caller's *chat* classes
-  don't matter here. Images ≤ 16 MB decoded, each. Models:
-  `mtplx-flash-next-uncensored`, `mtplx-qwen4-35b-a3b-uncensored`.
-  Model: the caller may name one of `REVIEW_MODEL_ALLOW`; otherwise the service uses a vision
-  model that is already loaded, or loads the smaller one (Qwen4 Uncensored, ~38 GB, before
-  Sushi, ~71.5 GB). It calls the router with the admin key but sends `x-mtplx-on-behalf-of:
-  <key name>`, which the router honours only from the admin key, so the queue, the status
-  page and the usage stats show the person who asked (access is still the admin key's).
+- `POST /v1/review` — **vision review** (Gate 1 of the stepped video workflow, and the "eyes"
+  for agents whose model cannot see). Body: `image_base64` **or** `image_handle`, optional
+  `reference_base64` / `reference_handle`, optional `question` (replaces the default rubric),
+  optional `model`. Reply `{model, review, truncated, cached?}`. Not a queue job: no MLX lock
+  or lease; the router queues the one chat turn itself (600 s timeout, which covers a cold load).
+  - **Models.** Only vision models that passed the host check (2026-12-06: colours of two
+    halves, reading "HOTEL 42", a small yellow circle, all five answered correctly, 15–28 s
+    including a cold load): Qwen4 Uncensored (38 GB), Qwen4 OpenUncensored (54 GB), Qwen4
+    (58 GB), Qwen4 OpenUncensored 8-bit (68 GB), Flash-Next Uncensored / Sushi (71.5 GB),
+    `REVIEW_MODELS` in `mtplx-image-service.py`. Without `model`, the service uses one that is
+    **already loaded** (no load, no eviction; often the caller's own chat model), else one that
+    is loading, else the **smallest**. Add a model only after it passes the same check
+    (`python3 benchmark/vision_check.py <model id>` on the host: one image, one-line answer).
+  - **Handles.** `job:<id>/<file>` / `upload:<id>/<file>` are the caller's own ComfyUI kit
+    results or uploads, opened with the caller's key from `~/.mtplx/comfy-jobs` (someone
+    else's handle is a 404), so an agent reviews a ComfyUI result without downloading it.
+  - **Duplicates.** Identical reviews (same person, image(s), question and model) that arrive
+    together run once, and a repeat within `REVIEW_CACHE_S` (10 min) gets the same answer
+    (`cached: true`). In memory only, per person.
+  - **Access and credit.** Gated by the `image` class like image jobs. The router turn runs on
+    the admin key (the vision models are restricted), but carries `x-mtplx-on-behalf-of: <key
+    name>`, which the router honours only from the admin key: the queue, the status page and
+    the usage stats show the person who asked; it never changes what a request may do.
+  - **Nothing is stored:** images and the reply exist in memory for the request (and the reply
+    in the 10-minute cache); no file is written.
+  - Client: the image plugin's `review_image` tool (a path or a handle). Test without a model:
+    `benchmark/review_e2e.py` (13 checks; fake router, real handler, real sealed ComfyUI file).
 - `GET /v1/capabilities` — open: models and their parameter ranges
   (`model_options`), dimension bounds/steps, prompt and reference limits,
   `cancel: true` (what old services report as `false` or 404)

@@ -107,17 +107,26 @@ CANCEL_RETENTION_S = 24 * 3600
 # here, by the media class that gates image jobs). Cold vision banks can
 # take minutes to load; that is the timeout, not a hang.
 ROUTER_URL = "http://127.0.0.1:8100"
-REVIEW_MODEL_DEFAULT = "mtplx-flash-next-uncensored"   # sushi bank, vision tower
-REVIEW_MODEL_ALLOW = (
-    "mtplx-flash-next-uncensored",       # sushi bank (vision tower)
-    "mtplx-qwen4-35b-a3b-uncensored",    # qwen4u bank (vision tower)
+# Vision models a review may use. Every one passed the vision check on this host on 2026-12-06
+# (colours of two halves, reading "HOTEL 42", a small yellow circle; see README, "Vision review").
+# Smallest first (BASE_GB from model-config), which is also the load preference.
+REVIEW_MODELS = (
+    ("mtplx-qwen4-35b-a3b-uncensored", 38.0),            # qwen4u
+    ("mtplx-qwen4-35b-a3b-openuncensored", 54.0),        # qwen4ou
+    ("mtplx-qwen4-35b-a3b", 58.0),                       # qwen4
+    ("mtplx-qwen4-35b-a3b-openuncensored-8bit", 68.0),   # qwen4ou8
+    ("mtplx-flash-next-uncensored", 71.5),               # sushi
 )
-# When the caller does not name a model: use a vision model that is already loaded (no load,
-# no eviction); if none is, load the SMALLER one. Qwen4 Uncensored is ~38 GB, Sushi ~71.5 GB.
-REVIEW_MODEL_PREFERENCE = (
-    "mtplx-qwen4-35b-a3b-uncensored",
-    "mtplx-flash-next-uncensored",
-)
+REVIEW_MODEL_ALLOW = tuple(m for m, _ in REVIEW_MODELS)
+REVIEW_MODEL_DEFAULT = REVIEW_MODELS[0][0]   # when the router cannot be asked
+# When the caller does not name a model: one that is already loaded (no load, no eviction),
+# else one that is loading, else the smallest.
+REVIEW_MODEL_PREFERENCE = REVIEW_MODEL_ALLOW
+# Identical reviews (same person, image, reference, question and model) asked again within this
+# window are answered from memory, and identical ones asked at the same time run once. The
+# reply text is kept in memory only, never on disk.
+REVIEW_CACHE_S = 600
+REVIEW_CACHE_MAX = 64
 
 
 def pick_review_model() -> str:
@@ -128,13 +137,35 @@ def pick_review_model() -> str:
                                     headers={"Authorization": f"Bearer {ensure_admin_key()}"})
         with urllib.request.urlopen(rq, timeout=5) as resp:
             models = json.load(resp).get("models") or {}
-    except Exception:  # noqa: BLE001 — router busy or restarting: keep the old default
+    except Exception:  # noqa: BLE001 — router busy or restarting: keep the default
         return REVIEW_MODEL_DEFAULT
-    loaded = {m.get("model_id") for m in models.values() if m.get("status") == "ready"}
-    for mid in REVIEW_MODEL_PREFERENCE:
-        if mid in loaded:
-            return mid
+    state = {m.get("model_id"): m.get("status") for m in models.values()}
+    for wanted in ("ready", "starting"):
+        for mid in REVIEW_MODEL_PREFERENCE:
+            if state.get(mid) == wanted:
+                return mid
     return REVIEW_MODEL_PREFERENCE[0]
+
+
+_review_lock = threading.Lock()
+_review_inflight: dict[str, threading.Event] = {}
+_review_done: dict[str, tuple[float, dict]] = {}
+
+
+def _review_cache_get(key: str) -> dict | None:
+    with _review_lock:
+        now = time.time()
+        for k in [k for k, (t, _) in _review_done.items() if now - t > REVIEW_CACHE_S]:
+            del _review_done[k]
+        hit = _review_done.get(key)
+        return dict(hit[1]) if hit else None
+
+
+def _review_cache_put(key: str, result: dict) -> None:
+    with _review_lock:
+        _review_done[key] = (time.time(), dict(result))
+        while len(_review_done) > REVIEW_CACHE_MAX:
+            del _review_done[min(_review_done, key=lambda k: _review_done[k][0])]
 REVIEW_MAX_IMAGE_BYTES = 16 * 1024 * 1024   # per decoded image, like references
 REVIEW_MAX_QUESTION_CHARS = 4000
 REVIEW_MAX_TOKENS = 2000                # vision banks reason before answering
@@ -1201,9 +1232,12 @@ class Handler(BaseHTTPRequestHandler):
     def _review(self) -> None:
         """POST /v1/review — vision review of a generated image (Gate 1).
 
-        Body: {"image_base64": required, "reference_base64": optional,
+        Body: {"image_base64" or "image_handle": required,
+               "reference_base64" or "reference_handle": optional,
                "question": optional override of the default rubric,
                "model": optional, one of REVIEW_MODEL_ALLOW}.
+        A handle is a ComfyUI kit result or upload of the caller's own
+        ("job:<id>/<file>", "upload:<id>/<file>"), opened with the caller's key.
         Returns the vision model's answer verbatim plus a truncated flag.
         Runs outside the job queue: the router queues the chat turn itself,
         and no MLX lock or lease is taken.
@@ -1248,12 +1282,39 @@ class Handler(BaseHTTPRequestHandler):
                 return None
             return data
 
-        image = _decoded("image_base64", required=True)
+        def _from_handle(field: str) -> bytes | None:
+            """A ComfyUI kit result or upload of the caller's own, opened with their key."""
+            handle = req.get(field)
+            if not isinstance(handle, str) or not handle.strip():
+                self._error(400, f"'{field}' must be a handle like job:<id>/<file>")
+                return None
+            try:
+                import mtplx_comfy_secure as comfy
+                bearer = self._bearer()
+                data, _name = comfy.read_handle(handle.strip(), comfy.Caller(
+                    self.client_key, bearer, vault.pub_for(bearer)))
+            except Exception as exc:  # noqa: BLE001 — SecureError or a missing file
+                self._error(404, f"{field}: {exc}", "not_found")
+                return None
+            if len(data) > REVIEW_MAX_IMAGE_BYTES:
+                self._error(400, f"'{field}' exceeds {REVIEW_MAX_IMAGE_BYTES // 1024 // 1024} MB")
+                return None
+            return data
+
+        if "image_handle" in req and "image_base64" not in req:
+            image = _from_handle("image_handle")
+        else:
+            image = _decoded("image_base64", required=True)
         if image is None:
             return
-        reference = _decoded("reference_base64", required=False)
-        if "reference_base64" in req and reference is None:
-            return
+        if "reference_handle" in req and "reference_base64" not in req:
+            reference = _from_handle("reference_handle")
+            if reference is None:
+                return
+        else:
+            reference = _decoded("reference_base64", required=False)
+            if "reference_base64" in req and reference is None:
+                return
 
         model = req.get("model") or pick_review_model()
         if model not in REVIEW_MODEL_ALLOW:
@@ -1289,6 +1350,40 @@ class Handler(BaseHTTPRequestHandler):
         content.append({"type": "image_url",
                         "image_url": {"url": _data_url(image)}})
 
+        # Same person, same images, same question, same model: answer once (see REVIEW_CACHE_S).
+        ckey = hashlib.sha256(b"\0".join([
+            self.client_key.encode(), model.encode(), rubric.encode(),
+            hashlib.sha256(image).digest(),
+            hashlib.sha256(reference or b"").digest()])).hexdigest()
+        cached = _review_cache_get(ckey)
+        if cached is None:
+            with _review_lock:
+                ev = _review_inflight.get(ckey)
+                leader = ev is None
+                if leader:
+                    _review_inflight[ckey] = threading.Event()
+            if not leader:
+                ev.wait(REVIEW_TIMEOUT_S + 30)      # the identical request already running
+                cached = _review_cache_get(ckey)    # None if it failed: run it ourselves
+                if cached is None:
+                    with _review_lock:
+                        _review_inflight.setdefault(ckey, threading.Event())
+        if cached is not None:
+            log.info("review by %s on %s answered from the last identical review",
+                     self.client_key, model)
+            cached["cached"] = True
+            self._json(200, cached)
+            return
+        try:
+            self._review_call(model, content, ckey)
+        finally:
+            with _review_lock:
+                done = _review_inflight.pop(ckey, None)
+            if done is not None:
+                done.set()
+
+    def _review_call(self, model: str, content: list, ckey: str) -> None:
+        """One review turn on the router (admin key, credited to the caller)."""
         payload = json.dumps({
             "model": model,
             "temperature": 0,
@@ -1329,11 +1424,14 @@ class Handler(BaseHTTPRequestHandler):
                    "answering — retry with a shorter/simpler question)"
         log.info("review by %s on %s done in %.1fs", self.client_key, model,
                  time.monotonic() - t0)
-        self._json(200, {
+        result = {
             "model": model,
             "review": text,
             "truncated": choice.get("finish_reason") == "length",
-        })
+        }
+        if not result["truncated"]:
+            _review_cache_put(ckey, result)
+        self._json(200, result)
 
     def do_POST(self) -> None:  # noqa: N802
         path = urllib.parse.urlparse(self.path).path

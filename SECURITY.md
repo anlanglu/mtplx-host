@@ -102,6 +102,23 @@ ComfyUI's own process also holds the model weights and your last images in memor
 until it is told to unload them (`COMFY_UNLOAD_ON_IDLE`). Results made before this
 scheme existed were plain files and are not touched automatically.
 
+## Vision reviews
+
+`POST /image/v1/review` (the `review_image` tool) shows an image to one of the host's vision
+models and returns its written review.
+
+* **Nothing is written to disk.** The image(s), the question and the reply exist in the image
+  service's memory for the request. The reply is also kept in memory for 10 minutes, keyed by
+  the person and a hash of the images and question, so an identical repeat is answered without
+  running again; nobody else can get it.
+* **ComfyUI handles** (`job:…`, `upload:…`) are opened with the caller's own key, like a
+  download: only the owner's handles work, and the decrypted bytes stay in memory.
+* **Credit, not power.** The model turn runs on the host admin key (the vision models are
+  restricted-class) but is labelled with the caller's key name (`x-mtplx-on-behalf-of`, accepted
+  only from the admin key), so usage and the status page show who asked. The label never grants
+  anything.
+* Access needs the `image` class, as for image jobs.
+
 ## Background chat jobs
 
 `POST /v1/chat/jobs` takes an ordinary chat-completions request and finishes it

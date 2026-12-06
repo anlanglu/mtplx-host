@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""Can a model see? One image, one-line answer, through the router (admin key).
+
+  python3 benchmark/vision_check.py <model id> [<model id> ...]
+
+The image (fixtures/vision_test.png): left half red, right half blue, "HOTEL 42" in the middle,
+a small yellow circle top-left. A model passes when it names both colours, reads the text and
+finds the circle. Each model is loaded if needed (one at a time); a model is skipped while the
+host is busy. Requests carry x-mtplx-purpose: vision-test, so they stay out of the usage stats.
+Run it before adding a model to REVIEW_MODELS in mtplx-image-service.py.
+Results 2026-12-06 (all passed): qwen4u 1 s (loaded), qwen4ou 17 s, qwen4 25 s, qwen4ou8 15 s,
+sushi 28 s (cold loads included).
+"""
+import base64, json, os, sys, time, urllib.error, urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+K = open(os.path.expanduser("~/.mtplx/router.key")).read().strip()
+IMG = base64.b64encode(open(os.path.join(HERE, "fixtures", "vision_test.png"), "rb").read()).decode()
+Q = ("Look at the image. Answer on ONE line, exactly in this format and nothing else: "
+     "LEFT=<colour of the left half> RIGHT=<colour of the right half> "
+     "TEXT=<the text written in the middle> SHAPE=<the small shape in the top-left corner and its colour>")
+
+
+def status():
+    r = urllib.request.Request("http://127.0.0.1:8100/router/status", headers={"Authorization": "Bearer " + K})
+    return json.load(urllib.request.urlopen(r, timeout=10))
+
+
+def passed(txt):
+    t = txt.lower().replace(" ", "")
+    return all(x in t for x in ("left=red", "right=blue", "hotel42", "circle", "yellow"))
+
+
+for mid in sys.argv[1:]:
+    d = status()
+    if d["active"] or d["queue"] or [l for l in (d.get("leases") or []) if l["name"] != "comfy"]:
+        print(f"{mid} | SKIPPED: host busy", flush=True)
+        continue
+    body = json.dumps({"model": mid, "temperature": 0, "max_tokens": 1500, "messages": [{"role": "user", "content": [
+        {"type": "text", "text": Q},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64," + IMG}}]}]}).encode()
+    t0 = time.time()
+    try:
+        r = urllib.request.Request("http://127.0.0.1:8100/v1/chat/completions", data=body, method="POST",
+                                   headers={"Authorization": "Bearer " + K, "Content-Type": "application/json",
+                                            "x-mtplx-purpose": "vision-test"})
+        c = json.load(urllib.request.urlopen(r, timeout=900))["choices"][0]
+        txt = (c["message"].get("content") or "").strip().replace("\n", " ")
+        print(f"{mid} | {'PASS' if passed(txt) else 'FAIL'} | {time.time() - t0:.0f}s | {txt[:200]}", flush=True)
+    except urllib.error.HTTPError as e:
+        print(f"{mid} | FAIL | HTTP {e.code} {e.read()[:200]!r}", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"{mid} | FAIL | {e}", flush=True)
