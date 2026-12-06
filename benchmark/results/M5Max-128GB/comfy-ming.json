@@ -1,0 +1,45 @@
+{
+ "suite": "comfy",
+ "comfyui_version": "0.47.0",
+ "comfy_base": "http://127.0.0.1:8188",
+ "host": "M5Max-128GB",
+ "hardware": {
+  "chip": "Apple M5 Max",
+  "ram_gb": 128
+ },
+ "kit": "comfyui-agent-kit-v2",
+ "started": "2026-12-05 15:32:25",
+ "runs": [
+  {
+   "case": "ming_image_0_2_design_text_to_image",
+   "family": "ming",
+   "job_type": "t2i",
+   "seed": 12345,
+   "values": {
+    "prompt": "A red ceramic teapot on a wooden table, studio light",
+    "seed": 12345,
+    "steps": 12,
+    "aspect_ratio": "1:1 (Square)",
+    "sampler": "euler",
+    "scheduler": "simple"
+   },
+   "images_used": {},
+   "status": "done",
+   "error": null,
+   "outputs": [
+    "bench/ming_image_0_2_design_text_to_image_00001.png"
+   ],
+   "submit_s": 0.1,
+   "wall_s": 76.8,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 20.68,
+    "gpu_alloc_peak_gb": 71.46,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 21.32
+   },
+   "cold": true
+  }
+ ],
+ "finished": "2026-12-05 15:33:44"
+}

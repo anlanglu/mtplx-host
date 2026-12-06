@@ -95,7 +95,7 @@ Fixtures are committed, so both sides hash-verify the same input images
 
 | family | quant in the kit | runs on MPS? | replacement |
 |---|---|---|---|
-| ming | bf16 + w4a8 encoder | ? | |
+| ming | bf16 + w4a8 encoder | **yes, as-is** (2026-12-05) | none — cold 76.8 s incl. model load, warm 2.1 s; tree peak 21.3 GB, system rise 20.7 GB (`comfy-ming.json`, `comfy-ming-warm.json`) |
 | ideogram | fp8_scaled | ? | |
 | fibo | int8_convrot | ? | |
 | qwen_image_2_1 | int8_convrot | ? | |
