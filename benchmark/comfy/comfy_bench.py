@@ -222,6 +222,50 @@ class MemSampler(threading.Thread):
         return mem
 
 
+def chat_overlap(t0, t1, path=os.path.expanduser("~/.mtplx/logs/usage.jsonl")):
+    """How many chat requests on this host's router overlapped [t0, t1], from its usage log
+    (counts only; nothing else is read). None where there is no such log (Sean's box)."""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, 2)
+            fh.seek(max(0, fh.tell() - 4_000_000))
+            lines = fh.read().decode(errors="ignore").splitlines()[1:]
+    except OSError:
+        return None
+    n = 0
+    for line in lines:
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        s, e = d.get("request_start") or 0, d.get("response_end") or 0
+        if d.get("status") == "done" and s and e and s < t1 and e > t0:
+            n += 1
+    return n
+
+
+def wait_quiet(quiet_s=60, give_up_s=2700):
+    """Block until the router has been idle for quiet_s in a row (True), or give_up_s passed (False)."""
+    t_end, quiet_since = time.time() + give_up_s, time.time()
+    while time.time() < t_end:
+        ok, _ = router_idle()
+        if ok is None:
+            return True
+        if ok is False:
+            quiet_since = time.time()
+        elif time.time() - quiet_since >= quiet_s:
+            return True
+        time.sleep(5)
+    return False
+
+
+def unload(base):
+    """Unload models and reset ComfyUI's node cache (the same call the kit's unload_models makes)."""
+    http(base, "POST", "/free", body={"unload_models": True, "free_memory": True}, timeout=60,
+         resp_raw=True)   # ComfyUI answers 200 with an empty body
+    time.sleep(5)
+
+
 # ------------------------------------------------------- graph manipulation
 def upload_image(base, path):
     """Same scheme as the kit's server.py: content-hashed name, overwrite."""
@@ -376,7 +420,36 @@ def wait_queue_empty(base, timeout=300):
     return False
 
 
-def run_case(base, case, timeout_s, port):
+QUICK = ("qwen_2_1_quality_text_to_image", "minimax_h3_image_text_to_image_built_in_template",
+         "flux_3_klein_text_to_image", "krea_2_turbo_text_to_image", "ming_image_0_2_design_text_to_image",
+         "fibo_2_0_dev_text_to_image", "ideogram_v4_text_to_image", "flux_fill_explore_32_9_outpaint_preview")
+MODEL_FOLDERS = ("diffusion_models", "unet", "text_encoders", "clip", "vae", "checkpoints", "loras")
+
+
+def load_swaps(base):
+    """--mac-weights: {kit file: Mac file} from mps_swaps.json, kept only where ComfyUI has the Mac file."""
+    spec = json.load(open(os.path.join(SUITE, "mps_swaps.json")))["swaps"]
+    have = set()
+    for folder in MODEL_FOLDERS:
+        try:
+            have.update(http(base, "GET", "/models/" + folder, timeout=15) or [])
+        except Exception:  # noqa: BLE001 — folder unknown to this ComfyUI
+            pass
+    return {old: new for old, new in spec.items() if new in have}, {old: new for old, new in spec.items() if new not in have}
+
+
+def swap_weights(graph, swaps):
+    """Point loader inputs at the Mac-native file (same model, bf16 instead of fp8/int8/w4a8/nvfp4)."""
+    done = []
+    for node in graph.values():
+        for k, v in (node.get("inputs") or {}).items():
+            if isinstance(v, str) and v in swaps:
+                node["inputs"][k] = swaps[v]
+                done.append(f"{v} -> {swaps[v]}")
+    return sorted(set(done))
+
+
+def run_case(base, case, timeout_s, port, swaps=None):
     t0 = time.time()
     rec = {"case": case["name"], "family": case["family"], "job_type": case["job_type"],
            "seed": case.get("seed"), "values": case["values"], "images_used": {},
@@ -407,6 +480,9 @@ def run_case(base, case, timeout_s, port):
     set_save_prefix(g, case["name"])
     if drop_zero_strength_loras(g):
         rec.setdefault("notes", []).append("dropped strength-0 LoraLoader placeholder(s)")
+    if swaps:
+        for s in swap_weights(g, swaps):
+            rec.setdefault("notes", []).append("mac weights: " + s)
     samp = MemSampler(port)
     samp.start()
     try:
@@ -421,7 +497,10 @@ def run_case(base, case, timeout_s, port):
         deadline = time.time() + timeout_s
         hist = {}
         while time.time() < deadline:
-            hist = http(base, "GET", "/history/" + prompt_id, timeout=30)
+            try:
+                hist = http(base, "GET", "/history/" + prompt_id, timeout=30)
+            except OSError:   # ComfyUI can stall its HTTP thread for >30 s while loading a big model
+                hist = {}
             if prompt_id in hist:
                 break
             time.sleep(2)
@@ -457,6 +536,9 @@ def run_case(base, case, timeout_s, port):
     except Exception as e:  # noqa: BLE001
         rec["error"] = f"{type(e).__name__}: {e}"[:1200]
     rec["wall_s"] = round(time.time() - t0, 1)
+    overlap = chat_overlap(t0, time.time())
+    if overlap is not None:
+        rec["chat_overlap"] = overlap    # >0: shared the GPU with chat requests (see --retry-contended)
     time.sleep(2)
     rec["mem"] = samp.finish()
     return rec
@@ -517,10 +599,25 @@ def main():
                     help="run each case N times in a row; run 1 is the cold/normal record, "
                          "later runs are stored under 'repeats' and summarised as warm_s")
     ap.add_argument("--no-video", action="store_true", help="skip the t2v/i2v cases (hours each on slow GPUs)")
+    ap.add_argument("--quick", action="store_true",
+                    help="the 8 quick cases (first case of each image family; Sean's 2026-12-06 run)")
+    ap.add_argument("--mac-weights", action="store_true",
+                    help="swap fp8/int8/w4a8/nvfp4 files for the Mac-native bf16 ones listed in mps_swaps.json "
+                         "(same models; MPS has no kernels for the quantized formats). Default: the kit's exact files")
+    ap.add_argument("--retry-contended", type=int, default=0, metavar="N",
+                    help="host only: when chat requests overlapped a case (router usage log), wait for 60 s of "
+                         "router quiet, unload, and run it again cold, up to N times (the idle guard only checks "
+                         "at start; a 150k-token prefill mid-case halves ComfyUI's speed)")
+    ap.add_argument("--unload-between", action="store_true",
+                    help="unload ComfyUI's models (POST /free) before each family's cold case, so a family never "
+                         "pays for the previous one's memory (unified memory: ComfyUI keeps models until macOS "
+                         "reports pressure, and bf16 stacks are 30-100 GB)")
     args = ap.parse_args()
 
     doc = json.load(open(CASES))
     cases = doc["cases"]
+    if args.quick:
+        cases = [c for c in cases if c["name"] in QUICK]
     if args.only:
         want = {w.strip() for w in args.only.split(",") if w.strip()}
         cases = [c for c in cases if c["name"] in want or c["family"] in want]
@@ -539,9 +636,10 @@ def main():
     hw = hwinfo()
     hid = host_id(hw)
     port = urllib.parse.urlparse(args.base).port or 8188
+    name = ("comfy-" + re.sub(r"[^A-Za-z0-9]+", "-", args.only).strip("-") if args.only
+            else "comfy-quick" if args.quick else "comfy-all")
     out = args.out or os.path.normpath(os.path.join(SUITE, "..", "results", hid,
-                                                    "comfy-all.json" if not args.only
-                                                    else "comfy-" + re.sub(r"[^A-Za-z0-9]+", "-", args.only).strip("-") + ".json"))
+                                                    name + ("-mac" if args.mac_weights else "") + ".json"))
     os.makedirs(os.path.dirname(out), exist_ok=True)
 
     # --check / startup facts
@@ -569,6 +667,12 @@ def main():
         if ok is False:
             sys.exit(f"router not idle ({why}); run when the host is idle or pass --force")
 
+    swaps = None
+    if args.mac_weights:
+        swaps, absent = load_swaps(args.base)
+        print(f"mac weights: {len(swaps)} swap(s) available"
+              + (f"; not on this ComfyUI (kit file kept): {', '.join(sorted(absent.values()))}" if absent else ""))
+
     prev = []
     if args.resume and os.path.isfile(out):
         try:
@@ -582,6 +686,8 @@ def main():
     blob = {"suite": "comfy", "comfyui_version": cv, "comfy_base": args.base,
             "host": hid, "hardware": hw, "kit": doc.get("kit"),
             "started": time.strftime("%F %T"), "repeat": args.repeat,
+            "weights": "mac (mps_swaps.json)" if args.mac_weights else "kit (exact files)",
+            "unload_between": args.unload_between,
             "env": environment(args.base), "runs": runs}
 
     def save():
@@ -596,8 +702,29 @@ def main():
         timeout = args.timeout or (6 * 3600 if case["job_type"].startswith(VIDEO_TYPES) else 1800)
         cold = case["family"] not in seen_family
         seen_family.add(case["family"])
+        if args.retry_contended:
+            wait_quiet(30)
+        if cold and args.unload_between:
+            try:
+                unload(args.base)
+            except Exception as e:  # noqa: BLE001
+                print(f"  (unload before {case['family']} failed: {e})", flush=True)
         print(f"[{case['family']}] {case['name']} ... (timeout {timeout}s, cold={cold})", flush=True)
-        rec = run_case(args.base, case, timeout, port)
+        rec = run_case(args.base, case, timeout, port, swaps)
+        tries = []
+        while rec.get("chat_overlap") and rec["status"] == "done" and len(tries) < args.retry_contended:
+            # it shared the GPU with chat requests: not comparable. Wait for a quiet router, start cold again.
+            tries.append({k: rec.get(k) for k in ("exec_s", "wall_s", "chat_overlap")})
+            print(f"  contended ({rec['chat_overlap']} chat request(s), exec {rec.get('exec_s')}s); "
+                  f"waiting for a quiet router, then retry {len(tries)}/{args.retry_contended}", flush=True)
+            wait_quiet()
+            try:
+                unload(args.base)
+            except Exception:  # noqa: BLE001
+                pass
+            rec = run_case(args.base, case, timeout, port, swaps)
+        if tries:
+            rec["contended_tries"] = tries
         rec["cold"] = cold
         runs.append(rec)
         save()
@@ -605,7 +732,7 @@ def main():
             if rec["status"] != "done":
                 break            # a failing case will not get faster the second time
             print(f"  repeat {i}/{args.repeat} (warm) ...", flush=True)
-            rep = run_case(args.base, case, timeout, port)
+            rep = run_case(args.base, case, timeout, port, swaps)
             rec.setdefault("repeats", []).append(
                 {k: rep.get(k) for k in ("status", "error", "wall_s", "exec_s", "mem")})
             if rep["status"] == "done" and rep.get("wall_s") is not None:

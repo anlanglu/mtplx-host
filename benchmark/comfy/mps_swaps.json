@@ -1,0 +1,23 @@
+{
+ "_doc": "comfy_bench.py --mac-weights: kit file -> the same model in a format Apple's GPU (MPS) runs well. MPS has no int8/w4a8/nvfp4 kernels, so ComfyUI decodes those weights inside every forward pass. Measured 2026-12-06 (M5 Max, --use-pytorch-cross-attention --gpu-only, router quiet): int8_convrot diffusion models step much slower than their bf16 twin (klein 1.87 vs 1.06 s/step, qwen 2.2 vs 1.5-1.7, MiniMax H3 16MP 51.8 vs 38.6), so they swap to Comfy-Org's bf16 file; fp8_scaled is only a cast and steps as fast as bf16 (krea 2.74 vs 3.03), so fp8 files stay (half the load). Text encoders that run once per prompt stay as shipped. The prompt-enhancer LLMs decode the whole 9B model for every token (~2 s/token; 12-23 tok/s in bf16), so they swap to '*.mps_bf16.safetensors', made on the host by mps_bf16.py (exactly what ComfyUI's decoder produces at run time). The 32B MiniMax encoder goes nvfp4 -> Comfy-Org's int8_convrot sibling (nvfp4 has no MPS path). A swap whose target is missing on the ComfyUI is skipped and the kit file is used.",
+ "swaps": {
+  "qwen3.5_9b_flux3_prompt_upsampler_w4a8.safetensors": "qwen3.5_9b_flux3_prompt_upsampler_w4a8.mps_bf16.safetensors",
+  "qwen3.5_9b_w4a8_gptq.safetensors": "qwen3.5_9b_w4a8_gptq.mps_bf16.safetensors",
+  "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+  "qwen_image_2.1_int8_convrot.safetensors": "qwen_image_2.1_bf16.safetensors",
+  "qwen_image_2.1_turbo_int8_convrot.safetensors": "qwen_image_2.1_turbo_bf16.safetensors",
+  "flux3-image-klein-int8-convrot.safetensors": "flux3-image-klein-bf16.safetensors",
+  "fibo2_dev_int8_convrot.safetensors": "fibo2_dev_bf16.safetensors",
+  "minimax_h3_image_pruned_int8_convrot.safetensors": "minimax_h3_image_pruned_bf16.safetensors"
+ },
+ "_not_swapped": {
+  "_note": "considered, not used: fp8 steps as fast as bf16 and loads in half the time; one-pass encoders gain little from bf16 and the files are 2-3x bigger (ming's MoE encoder: 36.7 GB bf16 vs 12.8 GB w4a8). The *.mps_bf16 copies named here were deleted from the host; mps_bf16.py remakes them.",
+  "krea2_turbo_fp8_scaled.safetensors": "krea2_turbo_bf16.safetensors",
+  "ideogram4_fp8_scaled.safetensors": "ideogram4_fp8_scaled.mps_bf16.safetensors",
+  "ideogram4_unconditional_fp8_scaled.safetensors": "ideogram4_unconditional_fp8_scaled.mps_bf16.safetensors",
+  "qwen3vl_4b_int8_convrot.safetensors": "qwen3vl_4b_bf16.safetensors",
+  "qwen3vl_8b_int8_convrot.safetensors": "qwen3vl_8b_bf16.safetensors",
+  "qwen3vl_8b_fp8_scaled.safetensors": "qwen3vl_8b_bf16.safetensors",
+  "ming_image_0.2_ling_mini_2.0_w4a8.safetensors": "ming_image_0.2_ling_mini_2.0_w4a8.mps_bf16.safetensors"
+ }
+}

@@ -57,6 +57,10 @@ STACKS = ("chat", "image", "video", "3d", "comfy")
 # not fit the budget is left out. ComfyUI: 32 for image workflows, 64 for video workflows.
 LEASES = {"image": 52, "video": 92, "3d": 30, "comfy": 32}
 COMFY_VIDEO_LEASE = 64
+# How the kit's MCP server starts ComfyUI. On MPS, ComfyUI's defaults are slow: sub-quadratic
+# attention, and every text encoder / prompt enhancer on the CPU in fp16. These two flags gave
+# 1.2-3x on the 2026-12-06 cross-benchmark (benchmark/comfy/README.md).
+COMFY_START_CMD = "{python} main.py --listen 127.0.0.1 --port {port} --use-pytorch-cross-attention --gpu-only"
 # launchd services that belong to a stack (the rest are always installed)
 SERVICE_STACK = {"image": "image", "video": "video", "3d": "3d", "comfy-mcp": "comfy"}
 # watch ports 8001/8002, which belonged to retired models
@@ -905,10 +909,11 @@ def install_comfy() -> None:
         log("  ComfyUI kit missing: copy it with --copy-from, or pass --kit <folder>")
         return
     cfg = kit / "config.json"
-    cfg_ok = cfg.exists() and str(root) in cfg.read_text()
+    cfg_ok = cfg.exists() and str(root) in cfg.read_text() and "--use-pytorch-cross-attention" in cfg.read_text()
     if not venv_ok(kit / ".venv", "import mcp, cryptography") or not cfg_ok:
         run(["bash", "setup.sh", "--comfyui-root", root, "--comfy-python",
-             root / ".venv" / "bin" / "python", "--outputs-dir", kit / "outputs"],
+             root / ".venv" / "bin" / "python", "--outputs-dir", kit / "outputs",
+             "--start-cmd", COMFY_START_CMD],
             cwd=kit, quiet=True)
         if not venv_ok(kit / ".venv", "import cryptography"):
             run([kit / ".venv" / "bin" / "pip", "install", "-q", "cryptography"], quiet=True)

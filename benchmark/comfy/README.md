@@ -22,6 +22,8 @@ The kit itself is not needed at runtime.
 | `comfy_bench.py` | the runner. Stdlib-only, Python 3.10+, macOS **and** Windows. Talks to ComfyUI's HTTP API (`--base`, default `http://127.0.0.1:8188`) — no MCP needed. |
 | `fetch_models.sh` | host-side: downloads every model file the 21 workflows need (~230 GB) into `~/.mtplx/comfyui/ComfyUI/models`. `--check` lists what is missing. |
 | `compare.py` | joins two result files (ours + Sean's) into a markdown table + JSON. |
+| `mps_swaps.json` | `--mac-weights`: kit file → the same model in bf16 (what MPS runs natively). |
+| `mps_bf16.py` | decodes an fp8 / int8 / w4a8 file into a bf16 copy once (`*.mps_bf16.safetensors`), for models with no published bf16. Run with ComfyUI's python. |
 | `workflows/`, `custom_nodes/`, `fixtures/` | vendored graphs, nodes, and the three input images (below). |
 
 Results land in `benchmark/results/<chip>-<RAM>GB/comfy-*.json` — the same
@@ -52,12 +54,30 @@ nohup ~/repos/mtplx-host/benchmark/comfy/fetch_models.sh > ~/.mtplx/logs/comfy-f
 Run + serve:
 
 ```bash
-cd ~/.mtplx/comfyui/ComfyUI && ~/.mtplx/comfyui/.venv/bin/python main.py --port 8188 &
+# the two flags matter on MPS (see "Speeding up our side" below); the kit's config.json start_cmd has them
+cd ~/.mtplx/comfyui/ComfyUI && ~/.mtplx/comfyui/.venv/bin/python main.py --listen 127.0.0.1 --port 8188 \
+    --use-pytorch-cross-attention --gpu-only &
 cd ~/repos/mtplx-host/benchmark
+./run.sh comfy --quick --mac-weights --repeat 2   # the 8 cases Sean ran, Mac-native weights
+./run.sh comfy --quick                            # same, the kit's exact fp8/int8/w4a8 files
 ./run.sh comfy              # all 21 cases (videos are slow; --only to slice)
 ./run.sh comfy --only ltx_2_5 --resume
 ./run.sh comfy --check      # ComfyUI up? graphs + fixtures present?
 ```
+
+`--mac-weights` needs Comfy-Org's bf16 diffusion files (`fetch_models.sh` families `fibo_bf16`,
+`qwen_bf16`, `klein_bf16`, plus `minimax_h3_image_pruned_bf16`), the MiniMax int8 encoder
+(`h3_enc`), and the two prompt enhancers decoded once on the host (~40 s each, 19.3 GB each):
+
+```bash
+M=~/.mtplx/comfyui/ComfyUI/models/text_encoders
+for f in qwen3.5_9b_flux3_prompt_upsampler_w4a8 qwen3.5_9b_w4a8_gptq; do
+  ~/.mtplx/comfyui/.venv/bin/python comfy/mps_bf16.py $M/$f.safetensors   # -> $f.mps_bf16.safetensors
+done
+```
+
+A swap whose target file is missing is skipped (the run prints which), so the kit file is used.
+On the host, use `--unload-between --retry-contended 3` (see "Speeding up our side").
 
 The runner refuses to start while the router is busy (same fairness rule as
 `media.py`; `--force` overrides). Cases run grouped by family; the first case
@@ -110,10 +130,10 @@ Fixtures are committed, so both sides hash-verify the same input images
 | ideogram | fp8_scaled | **yes, as-is** (2026-12-05) | none — 112.4 s vs Sean's ~30 s estimate; tree peak 26.6 GB (`comfy-ideogram.json`) |
 | fibo | int8_convrot | **yes, as-is** (2026-12-05) | none — 343.0 s vs ~30 s estimate (slowest image family so far); tree peak 20.0 GB (`comfy-fibo.json`) |
 | qwen_image_2_1 | int8_convrot | **yes, as-is** (2026-12-05) | none — all 5 cases done: t2i cold 78.2 s / turbo 26.1 s, edit 120.5 s, turbo edit 30.2 s, inspired 116.5 s; tree peak 25.4 GB (`comfy-qwen-image-2-1.json`) |
-| minimax_h3_image | int8_convrot + nvfp4_awq + w4a8 | loads and samples, but the 32B **nvfp4_awq encoder runs emulated on CPU** | second attempt (v2 graphs): t2i **interrupted at the TextGenerateV2 node** (23:15) after 167 s; edit **crashed ComfyUI** (connection reset, tree peak 147 GB — memory pressure). The v3 graphs switch that enhancer branch off — vendoring them is the candidate fix, with an int8/bf16 encoder swap (kit v3 §1.2 G) as backup (`comfy-minimax-h3-image.json`). **2026-12-06 quick run: the v2 t2i does complete — 2 h 31 m total, ~2 h 27 m of it the w4a8 9B prompt enhancer on CPU (~3000 tokens at 2–3.5 tok/s); the H3 16MP sampling itself is 4 m 10 s (6 steps, 42 s/step) + VAE** (`comfy-quick.json`) |
+| minimax_h3_image | int8_convrot + nvfp4_awq + w4a8 | loads and samples, but the 32B **nvfp4_awq encoder runs emulated on CPU** | second attempt (v2 graphs): t2i **interrupted at the TextGenerateV2 node** (23:15) after 167 s; edit **crashed ComfyUI** (connection reset, tree peak 147 GB — memory pressure). The v3 graphs switch that enhancer branch off — vendoring them is the candidate fix, with an int8/bf16 encoder swap (kit v3 §1.2 G) as backup (`comfy-minimax-h3-image.json`). **2026-12-06 quick run: the v2 t2i does complete — 2 h 31 m total, ~2 h 27 m of it the w4a8 9B prompt enhancer on CPU (~3000 tokens at 2–3.5 tok/s); the H3 16MP sampling itself is 4 m 10 s (6 steps, 42 s/step) + VAE** (`comfy-quick.json`) **Later 2026-12-06: flags + `--mac-weights` (9B enhancer in bf16 via `mps_bf16.py`, 32B encoder int8, H3 bf16) → 495–630 s; see "Speeding up our side"** |
 | minimax_h3_video | int8_convrot | ? | |
 | krea_2 | fp8_scaled | **yes, as-is** (2026-12-05) | none — t2i 191.7 s, style-reference LoRA 116.4 s vs ~20 s friend estimates (fp8 emulated on MPS); tree peak 21.0 / 26.9 GB (`comfy-krea-2.json`) |
-| flux_3_klein | int8_convrot + w4a8 | **yes, as-is** (2026-12-06) | none — t2i wall 1751.8 s, but ~29 m of it is the w4a8 9B prompt **upsampler on CPU** (~6.4 tok/s); the flux sampling itself is a small fraction; tree peak 36.5 GB (`comfy-quick.json`) |
+| flux_3_klein | int8_convrot + w4a8 | **yes, as-is** (2026-12-06) | none — t2i wall 1751.8 s, but ~29 m of it is the w4a8 9B prompt **upsampler on CPU** (~6.4 tok/s); the flux sampling itself is a small fraction; tree peak 36.5 GB (`comfy-quick.json`) **Later 2026-12-06: flags + `--mac-weights` (upsampler in bf16, 12.6 tok/s) → 52 s** |
 | ltx_2_5 | int8_convrot | ? | |
 | flux_fill | fp16/bf16 (t5xxl, fill dev) | **yes, as-is** (2026-12-06) | none — outpaint preview wall 94.5 s / exec 92.4 s (vs Sean's 24.2 s); tree peak 32.4 GB (`comfy-quick.json`) |
 
@@ -146,6 +166,76 @@ repeat was a node-cache hit on both machines. The two enhancer cases need
 `--timeout 7200`+ (minimax: 9093 s), and a timed-out case leaves its prompt
 running in ComfyUI — interrupt it, or the next cases each burn 300 s on
 "queue never emptied".
+
+### Speeding up our side (2026-12-06, later the same day)
+
+Where the time went, from ComfyUI's log of the run above:
+
+1. **Every text encoder and prompt enhancer ran on the CPU, in fp16.** ComfyUI puts MPS in the
+   `SHARED` vram state, and `text_encoder_device()` returns `cpu` for that state unless
+   `--gpu-only` is passed. The two 9B prompt enhancers wrote their prompts at 3–7 s per token.
+2. **Attention used the sub-quadratic fallback.** ComfyUI only turns on PyTorch's SDPA by default on
+   NVIDIA/AMD/Intel; on MPS it needs `--use-pytorch-cross-attention`.
+3. **The kit's int8 / w4a8 / nvfp4 files have no MPS kernels.** ComfyUI's portable fallback decodes
+   the weights inside every forward pass. For diffusion that costs per step: int8_convrot is
+   slower per step than bf16, while fp8_scaled is only a cast and is not. For the
+   enhancers it costs per *token*: with fix 1 alone the 9B still managed only ~2 s per token on the GPU.
+
+Fixes:
+
+- **Launch flags** `--use-pytorch-cross-attention --gpu-only`, in the kit's `config.json`
+  `start_cmd` (so the MCP server's autostart uses them) and in `setup/newhost.py`
+  (`COMFY_START_CMD`). Flags alone: krea 41.5 → 33.0 s, klein 1750 → 556 s.
+- **`--mac-weights`** (`mps_swaps.json`): the int8_convrot diffusion models swap to Comfy-Org's bf16
+  twins, the two 9B enhancers to bf16 copies made by **`mps_bf16.py`**, and the nvfp4 32B
+  MiniMax encoder to Comfy-Org's int8 sibling. fp8 files and one-pass encoders stay as shipped.
+  `mps_bf16.py` was checked against an official bf16 file (qwen3vl 4B: 0.9 % mean error = int8
+  rounding, identical keys and size); outputs looked right (same composition as the kit-file images).
+  The enhancers went from ~2 s per token to 12.6 tok/s (klein) and ~20–23 tok/s (MiniMax, MTP on),
+  with the same token counts as the CPU run (261 vs 263).
+- In production only the flags changed. The kit's Mac defaults already pick bf16 models and keep
+  the prompt enhancers off; `--mac-weights` is how this bench matches that.
+
+Measuring traps found on the way (the runner handles both now):
+
+- ComfyUI on unified memory keeps every model it loaded until macOS reports pressure, and it judges
+  free memory by `psutil.available`, which counts reclaimable pages. After MiniMax (~110 GB of models),
+  the next family loaded into a full machine: klein 49 s alone, 205 s straight after.
+  **`--unload-between`** sends `POST /free` before each family's cold case.
+- The router idle guard only checks at start. Chat traffic during a case (a 150k-token prefill)
+  halved ComfyUI's step speed: same files, flux_fill 2.25 → 4.07 s/step.
+  **`--retry-contended N`** counts overlapping chat requests from the router's usage log
+  (`chat_overlap` in each record). It reruns a contended case cold, after 60 s of router quiet.
+
+**Result**: `results/M5Max-128GB/comfy-quick-mac.json` (`--quick --mac-weights --unload-between
+--retry-contended 3 --repeat 2`, ComfyUI started by the kit with the flags; no case overlapped chat),
+joined with Sean's run in `comfy-compare-mac.json`. exec_s:
+
+| case | 5090 (Sean) | ours before | ours now | 5090 faster by: before | now |
+|---|---|---|---|---|---|
+| qwen 2.1 quality t2i | 10.5 | 120.1 | 51.3 | 11.4× | 4.9× |
+| minimax h3 image t2i 16MP | 47.2 | 9092.8 | 629.9 | 193× | 13.3× |
+| flux 3 klein t2i | 10.8 | 1750.5 | 52.0 | 162× | 4.8× |
+| krea 2 turbo t2i | 9.7 | 41.5 | 32.2 | 4.3× | 3.3× |
+| ming design t2i | 14.0 | 74.3 | 31.7 | 5.3× | 2.3× |
+| fibo 2.0 dev t2i (50 steps) | 21.2 | 327.4 | 253.7 | 15.4× | 12.0× |
+| ideogram v4 t2i | 22.8 | 104.3 | 119.8 | 4.6× | 5.3× |
+| flux fill outpaint | 22.9 | 92.4 | 65.9 | 4.0× | 2.9× |
+| **all 8** | **159** | **11 603** | **1 237** | **73×** | **7.8×** |
+
+Notes on the new numbers:
+
+- **minimax: 495–630 s depending on what else is resident.** Two clean runs with no chat model
+  loaded took 495 s and 498 s. The recorded 630 s ran with a 54 GB chat model resident (idle, but
+  using memory), so ComfyUI evicted part of the 32B encoder for the enhancer and loaded it again.
+  Its parts: about 2,450 tokens at 24 tok/s (~100 s), 6 steps at 16 MP (35 s/step, 3.5 min), then loads and VAE.
+- **ideogram got slower (4.51 → 5.26 s/step).** SDPA on MPS is slower than the sub-quadratic path
+  for this model (likely its attention mask). Attention is a global flag, and every other family
+  gained, so the flag stays.
+- **fibo is still the worst ratio:** 50 steps at 4.85 s/step in bf16 (242 of its 254 s). That is plain
+  compute. Sean's whole case takes 21 s, so his GPU is >11× faster per step.
+- The remaining 2–13× is hardware: per-step diffusion compute (M5 Max GPU vs RTX 5090) plus model
+  loads from disk on every cold case.
 
 Rule: try the kit's exact file first (same weights = fairest comparison);
 only when MPS fails or falls back to CPU, download the family's fp16/bf16
