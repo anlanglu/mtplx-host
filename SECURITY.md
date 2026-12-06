@@ -78,6 +78,30 @@ Not protected, and we say so plainly:
 * If you lose or rotate your key, sealed jobs from the old key cannot be opened
   (they would be deleted within 48 h anyway).
 
+## ComfyUI kit
+
+The extra image/edit/upscale/video workflows (Sean's agent kit, served by
+`mtplx-comfy-mcp.py` at `/comfy/mcp`) follow the same rules as the image
+service. The kit itself was written for one person on their own machine (no
+sign-in, results as host file paths, prompts in plain manifests), so
+`mtplx_comfy_secure.py` wraps it without editing it:
+
+| What | Rule |
+|---|---|
+| Sign-in | Every request except `/health` and `/v1/queue` (names and ages only) needs a router key whose class allows the `comfy` capability (`~/.mtplx/model-classes.json`). 401 without a key, 403 without the class. |
+| Ownership | A job belongs to the key that submitted it. Other people's job ids are "unknown"; `list_saved_runs`, `list_recent_outputs` and `get_run_manifest` are per owner. `start_comfyui`, `stop_comfyui`, `unload_models` and `inspect_gguf` are admin-only. |
+| Inputs | Host file paths are refused for everyone except the admin key. Images arrive with `POST /v1/uploads` (sealed to your key, deleted after 24 h) and are passed as `upload:<id>/<file>`; a finished job's files (`job:<id>/<file>`) can be reused the same way. A decrypted copy exists only while the job that uses it runs. |
+| Sealing | When a job finishes, its result files and its settings (prompt, executed graph, notes) are sealed to the owner's key (MTXV1, same as above) in `~/.mtplx/comfy-jobs/<id>/`. The kit's plain copies are deleted: its `outputs/` and `runs/` files, ComfyUI's `output/` and `temp/` files for the job, and the images uploaded into ComfyUI's `input/`. The kit's job record in memory keeps handles, never paths. |
+| Downloads | `GET /v1/jobs/<id>/files/<file>` (Bearer) streams the decrypted file; the `fetch_output` tool returns small images inline; the client plugin's `comfy_download` saves them on the user's machine and `comfy_upload` sends inputs. The admin key gets 403. |
+| Lifetime | Deleted 48 h after the job finished, or 1 h after the owner's last download (the vault rules). A restart marks jobs that were running as failed. |
+
+Not protected, as for every job: while a job is queued or running its prompt and
+pictures are plain (in memory, in ComfyUI's `input/` and `output/` folders), and
+the host sees your key and prompt in memory while it handles a request.
+ComfyUI's own process also holds the model weights and your last images in memory
+until it is told to unload them (`COMFY_UNLOAD_ON_IDLE`). Results made before this
+scheme existed were plain files and are not touched automatically.
+
 ## Background chat jobs
 
 `POST /v1/chat/jobs` takes an ordinary chat-completions request and finishes it

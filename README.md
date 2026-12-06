@@ -500,6 +500,20 @@ off (the old behaviour: lease released, models left loaded). The log
 `comfy lease released after 600 s idle`. A job can also unload right when it ends with
 `unload_after=true`.
 
+**ComfyUI access and storage** (`mtplx_comfy_secure.py`, wired in by the wrapper; full
+description in `SECURITY.md`, "ComfyUI kit"). The kit has no notion of users, so the
+wrapper adds: a router key on every request (capability `comfy`, set its class in
+`~/.mtplx/model-classes.json`; a missing class means unrestricted), per-owner jobs and
+listings, admin-only process tools, **sealed results and settings** (`~/.mtplx/comfy-jobs/`,
+48 h / 1 h after download, same vault as image/video/3D), and downloads instead of host
+paths: `GET /comfy/v1/jobs/<id>[/files/<file>]`, `POST /comfy/v1/uploads`, the
+`fetch_output` tool, and the client plugin's `comfy_download` / `comfy_upload`. The wrapper
+refuses to start without the `cryptography` package (the kit's venv has it). Test it
+without a GPU or the router: `benchmark/comfy/secure_e2e.py` runs the real kit against a
+fake ComfyUI (`KIT=~/.mtplx/comfyui-kit-v3 <kit venv python> benchmark/comfy/secure_e2e.py
+<scratch dir> .` — 36 checks: sign-in, scoping, sealing, no plain leftovers, downloads,
+uploads, expiry).
+
 ---
 
 ## Host Setup (MacBook)

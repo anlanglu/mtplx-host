@@ -19,6 +19,10 @@ the kit keeps its job registry in server.JOBS, so the active jobs are
 published there. The kit does not know which friend submitted a job, so
 jobs carry the workflow name instead of an owner.
 
+Everything except /health and /v1/queue needs a router key; jobs are per-owner,
+their files and prompts are sealed when they finish, and results are downloaded
+through authenticated routes (mtplx_comfy_secure.py, SECURITY.md).
+
 And every kit job gates on a router memory lease (see below): ComfyUI runs
 outside the router's budget, so without a lease a workflow could push the
 host past it while chat models still hold their memory.
@@ -35,6 +39,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from mtplx_lease import MemoryLease
+import mtplx_comfy_secure as secure
 
 log = logging.getLogger("comfy-mcp")
 
@@ -43,6 +48,8 @@ PORT = int(os.environ.get("COMFY_MCP_PORT", "8200"))
 
 sys.path.insert(0, os.path.join(KIT, "comfyui-mcp"))
 import server  # noqa: E402  — registers all kit tools at import time
+
+secure.install(server)   # sign-in, per-owner jobs, sealed storage, downloads (see that module)
 
 settings = server.mcp.settings
 settings.host = "127.0.0.1"
@@ -93,6 +100,9 @@ def build_app():
     app = server.mcp.streamable_http_app()  # creates the session manager too
     app.routes.insert(0, Route("/v1/queue", queue_endpoint))
     app.routes.insert(0, Route("/health", health_endpoint))
+    for route in reversed(secure.routes(server)):   # /v1/jobs, /v1/jobs/<id>/files/<f>, /v1/uploads
+        app.routes.insert(0, route)
+    app.add_middleware(secure.AuthMiddleware)       # a key is required for everything else
     return app
 
 
@@ -259,7 +269,7 @@ _orig_run_job = server._run_job
 def _run_job_leased(job: dict) -> None:
     LEASE.acquire(_lease_gb(job), notes=job.setdefault("notes", []))
     try:
-        _orig_run_job(job)
+        _orig_run_job(job)             # secure.install wrapped it: sets the owner, seals at the end
     finally:
         LEASE.touch()
 
