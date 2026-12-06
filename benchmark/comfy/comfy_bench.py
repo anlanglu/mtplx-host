@@ -319,6 +319,42 @@ def set_save_prefix(graph, label):
             node["inputs"]["filename_prefix"] = "bench/" + label
 
 
+def drop_zero_strength_loras(graph):
+    """Sean's graphs ship placeholder LoraLoader nodes at strength 0.0 ("no-op
+    by design") whose files are never in the kit's model tables — so on a
+    machine without them the lora_name combo is empty and validation fails
+    with "Value not in list". A strength-0 LoRA cannot change the sample, so
+    rewire every consumer link through the loader (INPUT_TYPES order: model
+    out = slot 0, clip out = slot 1) to the loader's own input link, and drop
+    the dead nodes. Identical numerics with or without the files present."""
+    dead = set()
+    for nid, n in graph.items():
+        if (n.get("class_type") == "LoraLoader"
+                and n.get("inputs", {}).get("strength_model") == 0.0
+                and n.get("inputs", {}).get("strength_clip") == 0.0):
+            dead.add(nid)
+    removed = set()
+    for _ in range(10):  # a dead loader's input may itself be a dead loader
+        if not dead:
+            break
+        for nid, loader in list(graph.items()):
+            if nid not in dead or not isinstance(loader, dict):
+                continue
+            inlinks = [v for v in loader["inputs"].values()
+                       if isinstance(v, list) and len(v) == 2]
+            for other in graph.values():
+                if not isinstance(other, dict):
+                    continue
+                for k, v in other["inputs"].items():
+                    if isinstance(v, list) and len(v) == 2 and str(v[0]) == nid:
+                        if v[1] < len(inlinks):
+                            other["inputs"][k] = inlinks[v[1]]
+            graph.pop(nid, None)
+            removed.add(nid)
+            dead.discard(nid)
+    return removed
+
+
 # ------------------------------------------------------------------- runner
 def wait_queue_empty(base, timeout=300):
     t0 = time.time()
@@ -359,11 +395,15 @@ def run_case(base, case, timeout_s, port):
     except Exception as e:  # noqa: BLE001 — object_info fetch failed; graph may still run
         rec.setdefault("notes", []).append(f"fill_dynamic_defaults: {e}")
     set_save_prefix(g, case["name"])
+    if drop_zero_strength_loras(g):
+        rec.setdefault("notes", []).append("dropped strength-0 LoraLoader placeholder(s)")
     samp = MemSampler(port)
     samp.start()
     try:
-        res = http(base, "POST", "/prompt", body={"prompt": g, "client_id": f"bench-{uuid.uuid4().hex[:8]}"},
-                   timeout=120)
+        res = http(base, "POST", "/prompt",
+                   body={"prompt": g, "client_id": f"bench-{uuid.uuid4().hex[:8]}"},
+                   # cold load + graph validation can outlast 120 s (first post-load case)
+                   timeout=max(120, min(timeout_s, 900)))
         if res.get("node_errors"):
             raise RuntimeError("ComfyUI rejected the graph: " + json.dumps(res["node_errors"])[:1200])
         prompt_id = res["prompt_id"]
