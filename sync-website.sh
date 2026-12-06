@@ -14,7 +14,9 @@
 # hand-edit files directly on the server, this wipes those edits within one
 # interval — edit GitHub and let this script sync instead.
 set -e
-for r in "$HOME/repos/timeshare-website" "$HOME/repos/mtplx-host"; do
+# mtplx-client is served as /mtplx-install/ (the installers people download from the
+# host); it was missing from this list and sat on an old commit.
+for r in "$HOME/repos/timeshare-website" "$HOME/repos/mtplx-host" "$HOME/repos/mtplx-client"; do
   git -C "$r" fetch --quiet origin
   git -C "$r" checkout --quiet main 2>/dev/null \
     || git -C "$r" checkout --quiet -B main origin/main
