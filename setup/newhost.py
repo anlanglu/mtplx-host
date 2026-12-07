@@ -62,7 +62,8 @@ COMFY_VIDEO_LEASE = 64
 # 1.2-3x on the 2026-12-06 cross-benchmark (benchmark/comfy/README.md).
 COMFY_START_CMD = "{python} main.py --listen 127.0.0.1 --port {port} --use-pytorch-cross-attention --gpu-only"
 # launchd services that belong to a stack (the rest are always installed)
-SERVICE_STACK = {"image": "image", "video": "video", "3d": "3d", "comfy-mcp": "comfy"}
+SERVICE_STACK = {"image": "image", "video": "video", "3d": "3d", "comfy-mcp": "comfy",
+                 "tasks-mcp": "chat"}
 # watch ports 8001/8002, which belonged to retired models
 SKIP_SERVICES = {"tps-8001", "tps-8002"}
 # services that read model files: their launchd job waits for an external data drive
@@ -76,6 +77,12 @@ ROUTES = [
     ("/comfy", "http://127.0.0.1:8200", "comfy"),
     ("/status", "http://127.0.0.1:8198/", None),
     ("/mtplx-install", "http://127.0.0.1:8199", None),
+    # task server (MCP) for other AI agents; OAuth clients look for its metadata at the root
+    ("/tasks", "http://127.0.0.1:8202", "chat"),
+    ("/.well-known/oauth-protected-resource",
+     "http://127.0.0.1:8202/.well-known/oauth-protected-resource", "chat"),
+    ("/.well-known/oauth-authorization-server",
+     "http://127.0.0.1:8202/.well-known/oauth-authorization-server", "chat"),
 ]
 HEALTH = [  # name, url, stack
     ("router", "http://127.0.0.1:8100/router/status", None),
@@ -83,6 +90,7 @@ HEALTH = [  # name, url, stack
     ("video", "http://127.0.0.1:8005/health", "video"),
     ("3d", "http://127.0.0.1:8009/health", "3d"),
     ("comfy", "http://127.0.0.1:8200/health", "comfy"),
+    ("tasks (MCP)", "http://127.0.0.1:8202/health", "chat"),
     ("status site", "http://127.0.0.1:8198/", None),
     ("installer files", "http://127.0.0.1:8199/mtplx-client-install.sh", None),
 ]
