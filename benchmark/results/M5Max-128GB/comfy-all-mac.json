@@ -1,0 +1,999 @@
+{
+ "suite": "comfy",
+ "comfyui_version": "0.47.0",
+ "comfy_base": "http://127.0.0.1:8188",
+ "host": "M5Max-128GB",
+ "hardware": {
+  "chip": "Apple M5 Max",
+  "ram_gb": 128
+ },
+ "kit": "comfyui-agent-kit-v2",
+ "started": "2026-12-07 02:29:14",
+ "repeat": 1,
+ "weights": "mac (mps_swaps.json)",
+ "unload_between": true,
+ "env": {
+  "os": "macOS-27.3-arm64-arm-64bit",
+  "python": "3.9.6",
+  "comfy_system": {
+   "os": "darwin",
+   "ram_total": 137438953472,
+   "ram_free": 68330455040,
+   "comfyui_version": "0.47.0",
+   "required_frontend_version": "1.59.15",
+   "installed_templates_version": "0.11.123",
+   "required_templates_version": "0.11.123",
+   "comfy_package_versions": [
+    {
+     "name": "comfyui-frontend-package",
+     "installed": "1.59.15",
+     "required": "1.59.15"
+    },
+    {
+     "name": "comfyui-workflow-templates",
+     "installed": "0.11.123",
+     "required": "0.11.123"
+    },
+    {
+     "name": "comfyui-embedded-docs",
+     "installed": "0.5.18",
+     "required": "0.5.18"
+    },
+    {
+     "name": "comfy-aimdo",
+     "installed": "0.6.0",
+     "required": "0.6.0"
+    },
+    {
+     "name": "comfy-kitchen",
+     "installed": "0.2.42",
+     "required": "0.2.42"
+    }
+   ],
+   "python_version": "3.12.16 (main, Oct 25 2026, 18:24:37) [Clang 21.0.0 (clang-2100.3.34.2)]",
+   "pytorch_version": "2.15.0",
+   "embedded_python": false,
+   "deploy_environment": "local-git",
+   "argv": [
+    "main.py",
+    "--listen",
+    "127.0.0.1",
+    "--port",
+    "8188",
+    "--use-pytorch-cross-attention",
+    "--gpu-only"
+   ]
+  },
+  "comfy_devices": [
+   {
+    "name": "mps",
+    "type": "mps",
+    "index": null,
+    "vram_total": 137438953472,
+    "vram_free": 68330455040,
+    "torch_vram_total": 137438953472,
+    "torch_vram_free": 68330455040
+   }
+  ]
+ },
+ "runs": [
+  {
+   "case": "qwen_2_1_quality_text_to_image",
+   "family": "qwen_image_2_1",
+   "job_type": "t2i",
+   "seed": 12345,
+   "values": {
+    "prompt": "A red ceramic teapot on a wooden table, studio light",
+    "negative_prompt": "",
+    "seed": 12345,
+    "size_aspect_ratio": "1:1 (Square)",
+    "size_megapixels": 1,
+    "prompt_enhancer_on": false,
+    "steps": 25,
+    "cfg": 1,
+    "region_enabled": false,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "denoise": 1
+   },
+   "images_used": {},
+   "status": "done",
+   "error": null,
+   "outputs": [
+    "bench/qwen_2_1_quality_text_to_image_00007.png"
+   ],
+   "notes": [
+    "dropped strength-0 LoraLoader placeholder(s)",
+    "mac weights: qwen_image_2.1_int8_convrot.safetensors -> qwen_image_2.1_bf16.safetensors"
+   ],
+   "submit_s": 0.1,
+   "exec_s": 48.6,
+   "wall_s": 50.3,
+   "chat_overlap": 0,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 27.17,
+    "gpu_alloc_peak_gb": 29.18,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 28.77
+   },
+   "cold": true
+  },
+  {
+   "case": "qwen_2_1_turbo_text_to_image",
+   "family": "qwen_image_2_1",
+   "job_type": "t2i",
+   "seed": 12345,
+   "values": {
+    "prompt": "A red ceramic teapot on a wooden table, studio light",
+    "negative_prompt": "",
+    "seed": 12345,
+    "size_aspect_ratio": "1:1 (Square)",
+    "size_megapixels": 1,
+    "prompt_enhancer_on": false,
+    "region_enabled": false,
+    "sampler": "euler"
+   },
+   "images_used": {},
+   "status": "done",
+   "error": null,
+   "outputs": [
+    "bench/qwen_2_1_turbo_text_to_image_00002.png"
+   ],
+   "notes": [
+    "dropped strength-0 LoraLoader placeholder(s)",
+    "mac weights: qwen_image_2.1_turbo_int8_convrot.safetensors -> qwen_image_2.1_turbo_bf16.safetensors"
+   ],
+   "submit_s": 0.1,
+   "exec_s": 17.9,
+   "wall_s": 18.2,
+   "chat_overlap": 0,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 13.08,
+    "gpu_alloc_peak_gb": 29.82,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 41.38
+   },
+   "cold": false
+  },
+  {
+   "case": "qwen_2_1_quality_image_editing_2_image_slots",
+   "family": "qwen_image_2_1",
+   "job_type": "edit",
+   "seed": 12345,
+   "values": {
+    "prompt": "Change the teapot from red to blue, keep everything else the same",
+    "negative_prompt": "",
+    "seed": 12345,
+    "width": 1024,
+    "height": 1024,
+    "prompt_enhancer_on": false,
+    "steps": 25,
+    "cfg": 1,
+    "region_enabled": false,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "denoise": 1
+   },
+   "images_used": {
+    "image_1": {
+     "file": "fixtures/fixture_sq.png",
+     "sha256_12": "74db8bd2c335",
+     "bytes": 1279603
+    }
+   },
+   "status": "done",
+   "error": null,
+   "outputs": [
+    "bench/qwen_2_1_quality_image_editing_2_image_slots_00002.png",
+    "comfy.compare.a_temp_nrarp_00001_.png",
+    "comfy.compare.b_temp_nrarp_00001_.png"
+   ],
+   "notes": [
+    "dropped strength-0 LoraLoader placeholder(s)",
+    "mac weights: qwen_image_2.1_int8_convrot.safetensors -> qwen_image_2.1_bf16.safetensors"
+   ],
+   "submit_s": 0.1,
+   "exec_s": 55.1,
+   "wall_s": 56.4,
+   "chat_overlap": 0,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 6.09,
+    "gpu_alloc_peak_gb": 32.33,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 36.26
+   },
+   "cold": false
+  },
+  {
+   "case": "qwen_2_1_turbo_image_editing",
+   "family": "qwen_image_2_1",
+   "job_type": "edit",
+   "seed": 12345,
+   "values": {
+    "prompt": "Change the teapot from red to blue, keep everything else the same",
+    "negative_prompt": "",
+    "seed": 12345,
+    "width": 1024,
+    "height": 1024,
+    "prompt_enhancer_on": false,
+    "region_enabled": false,
+    "sampler": "euler"
+   },
+   "images_used": {
+    "image_1": {
+     "file": "fixtures/fixture_sq.png",
+     "sha256_12": "74db8bd2c335",
+     "bytes": 1279603
+    }
+   },
+   "status": "done",
+   "error": null,
+   "outputs": [
+    "bench/qwen_2_1_turbo_image_editing_00002.png",
+    "comfy.compare.a_temp_dpolm_00001_.png",
+    "comfy.compare.b_temp_dpolm_00001_.png"
+   ],
+   "notes": [
+    "dropped strength-0 LoraLoader placeholder(s)",
+    "mac weights: qwen_image_2.1_turbo_int8_convrot.safetensors -> qwen_image_2.1_turbo_bf16.safetensors"
+   ],
+   "submit_s": 0.1,
+   "exec_s": 20.0,
+   "wall_s": 20.2,
+   "chat_overlap": 0,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 3.56,
+    "gpu_alloc_peak_gb": 32.25,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 32.2
+   },
+   "cold": false
+  },
+  {
+   "case": "qwen_2_1_quality_image_inspired_2_image_slots",
+   "family": "qwen_image_2_1",
+   "job_type": "inspiration",
+   "seed": 12345,
+   "values": {
+    "prompt": "Using this picture as the style and composition reference, make a winter scene with the same layout",
+    "negative_prompt": "",
+    "seed": 12345,
+    "width": 1024,
+    "height": 1024,
+    "prompt_enhancer_on": false,
+    "steps": 25,
+    "cfg": 1,
+    "region_enabled": false,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "denoise": 1
+   },
+   "images_used": {
+    "image_1": {
+     "file": "fixtures/fixture_sq.png",
+     "sha256_12": "74db8bd2c335",
+     "bytes": 1279603
+    }
+   },
+   "status": "done",
+   "error": null,
+   "outputs": [
+    "bench/qwen_2_1_quality_image_inspired_2_image_slots_00002.png",
+    "comfy.compare.a_temp_nksrt_00001_.png",
+    "comfy.compare.b_temp_nksrt_00001_.png"
+   ],
+   "notes": [
+    "dropped strength-0 LoraLoader placeholder(s)",
+    "mac weights: qwen_image_2.1_int8_convrot.safetensors -> qwen_image_2.1_bf16.safetensors"
+   ],
+   "submit_s": 0.1,
+   "exec_s": 54.9,
+   "wall_s": 56.4,
+   "chat_overlap": 0,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 5.07,
+    "gpu_alloc_peak_gb": 32.26,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 35.86
+   },
+   "cold": false
+  },
+  {
+   "case": "minimax_h3_image_text_to_image_built_in_template",
+   "family": "minimax_h3_image",
+   "job_type": "t2i",
+   "seed": 12345,
+   "values": {
+    "prompt": "A red ceramic teapot on a wooden table, studio light",
+    "seed": 12345,
+    "prompt_enhancer_on": true,
+    "size_aspect_ratio": "1:1 (Square)",
+    "size_megapixels": 16,
+    "region_enabled": false,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "cfg": 1,
+    "denoise": 1
+   },
+   "images_used": {},
+   "status": "done",
+   "error": null,
+   "outputs": [
+    "bench/minimax_h3_image_text_to_image_built_in_template_00006_.png"
+   ],
+   "notes": [
+    "dropped strength-0 LoraLoader placeholder(s)",
+    "mac weights: minimax_h3_image_pruned_int8_convrot.safetensors -> minimax_h3_image_pruned_bf16.safetensors",
+    "mac weights: qwen3.5_9b_w4a8_gptq.safetensors -> qwen3.5_9b_w4a8_gptq.mps_bf16.safetensors",
+    "mac weights: qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors -> qwen3vl_32b_minimax_h3_int8_convrot.safetensors"
+   ],
+   "submit_s": 0.1,
+   "exec_s": 407.7,
+   "wall_s": 408.1,
+   "chat_overlap": 0,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 105.12,
+    "gpu_alloc_peak_gb": 97.78,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 110.67
+   },
+   "cold": true
+  },
+  {
+   "case": "minimax_h3_image_edit_built_in_template",
+   "family": "minimax_h3_image",
+   "job_type": "edit",
+   "seed": 12345,
+   "values": {
+    "prompt": "Change the teapot from red to blue, keep everything else the same",
+    "seed": 12345,
+    "steps": 6,
+    "prompt_enhancer_on": true,
+    "max_megapixels": 16,
+    "region_enabled": false,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "cfg": 1,
+    "denoise": 1
+   },
+   "images_used": {
+    "image": {
+     "file": "fixtures/fixture_sq.png",
+     "sha256_12": "74db8bd2c335",
+     "bytes": 1279603
+    }
+   },
+   "status": "done",
+   "error": null,
+   "outputs": [
+    "bench/minimax_h3_image_edit_built_in_template_00001_.png",
+    "comfy.compare.a_temp_pfrmk_00001_.png",
+    "comfy.compare.b_temp_pfrmk_00001_.png"
+   ],
+   "notes": [
+    "dropped strength-0 LoraLoader placeholder(s)",
+    "mac weights: minimax_h3_image_pruned_int8_convrot.safetensors -> minimax_h3_image_pruned_bf16.safetensors",
+    "mac weights: qwen3.5_9b_w4a8_gptq.safetensors -> qwen3.5_9b_w4a8_gptq.mps_bf16.safetensors",
+    "mac weights: qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors -> qwen3vl_32b_minimax_h3_int8_convrot.safetensors"
+   ],
+   "submit_s": 0.1,
+   "exec_s": 521.3,
+   "wall_s": 522.5,
+   "chat_overlap": 0,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 17.93,
+    "gpu_alloc_peak_gb": 110.11,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 108.97
+   },
+   "cold": false
+  },
+  {
+   "case": "flux_3_klein_image_inspired",
+   "family": "flux_3_klein",
+   "job_type": "inspiration",
+   "seed": 12345,
+   "values": {
+    "prompt": "Using this picture as the style and composition reference, make a winter scene with the same layout",
+    "seed": 12345,
+    "steps": 16,
+    "cfg": 1,
+    "width": 1024,
+    "height": 1024,
+    "reference_megapixels": 1,
+    "prompt_upsampler_on": false,
+    "region_enabled": false,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "denoise": 1
+   },
+   "images_used": {
+    "reference_image": {
+     "file": "fixtures/fixture_sq.png",
+     "sha256_12": "74db8bd2c335",
+     "bytes": 1279603
+    }
+   },
+   "status": "done",
+   "error": null,
+   "outputs": [
+    "comfy.bboxes.background_temp_jnbek_00001_.png",
+    "bench/flux_3_klein_image_inspired_00002_.png",
+    "comfy.compare.a_temp_fdcvd_00001_.png",
+    "comfy.compare.b_temp_fdcvd_00001_.png"
+   ],
+   "notes": [
+    "dropped strength-0 LoraLoader placeholder(s)",
+    "mac weights: flux3-image-klein-int8-convrot.safetensors -> flux3-image-klein-bf16.safetensors",
+    "mac weights: qwen3.5_9b_flux3_prompt_upsampler_w4a8.safetensors -> qwen3.5_9b_flux3_prompt_upsampler_w4a8.mps_bf16.safetensors"
+   ],
+   "submit_s": 1.8,
+   "exec_s": 69.4,
+   "wall_s": 86.2,
+   "chat_overlap": 0,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 0.0,
+    "gpu_alloc_peak_gb": 94.34,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 93.07
+   },
+   "cold": true
+  },
+  {
+   "case": "flux_3_klein_text_to_image",
+   "family": "flux_3_klein",
+   "job_type": "t2i",
+   "seed": 12345,
+   "values": {
+    "prompt": "A red ceramic teapot on a wooden table, studio light",
+    "seed": 12345,
+    "steps": 16,
+    "size_aspect_ratio": "1:1 (Square)",
+    "size_megapixels": 1,
+    "prompt_upsampler_on": true,
+    "scheduler": "simple",
+    "region_enabled": false,
+    "sampler": "euler",
+    "cfg": 1,
+    "denoise": 1
+   },
+   "images_used": {},
+   "status": "done",
+   "error": null,
+   "outputs": [
+    "bench/flux_3_klein_text_to_image_00008_.png"
+   ],
+   "notes": [
+    "dropped strength-0 LoraLoader placeholder(s)",
+    "mac weights: flux3-image-klein-int8-convrot.safetensors -> flux3-image-klein-bf16.safetensors",
+    "mac weights: qwen3.5_9b_flux3_prompt_upsampler_w4a8.safetensors -> qwen3.5_9b_flux3_prompt_upsampler_w4a8.mps_bf16.safetensors"
+   ],
+   "submit_s": 0.1,
+   "exec_s": 37.6,
+   "wall_s": 38.2,
+   "chat_overlap": 0,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 2.45,
+    "gpu_alloc_peak_gb": 41.56,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 39.69
+   },
+   "cold": false
+  },
+  {
+   "case": "krea_2_turbo_text_to_image",
+   "family": "krea_2",
+   "job_type": "t2i",
+   "seed": 12345,
+   "values": {
+    "prompt": "A red ceramic teapot on a wooden table, studio light",
+    "seed": 12345,
+    "steps": 8,
+    "cfg": 1,
+    "width": 1024,
+    "height": 1024,
+    "region_enabled": false,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "denoise": 1
+   },
+   "images_used": {},
+   "status": "done",
+   "error": null,
+   "outputs": [
+    "bench/krea_2_turbo_text_to_image_00008_.png"
+   ],
+   "notes": [
+    "dropped strength-0 LoraLoader placeholder(s)",
+    "rerun 2026-12-07 03:20 after mtplx_mps_compat (the first full-run attempt failed: MPS adaptive pool)"
+   ],
+   "submit_s": 0.1,
+   "exec_s": 29.1,
+   "wall_s": 30.2,
+   "chat_overlap": 0,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 23.21,
+    "gpu_alloc_peak_gb": 23.87,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 21.79
+   },
+   "cold": true
+  },
+  {
+   "case": "krea_2_turbo_image_inspired_style_reference_lora",
+   "family": "krea_2",
+   "job_type": "inspiration",
+   "seed": 12345,
+   "values": {
+    "prompt": "Using this picture as the style and composition reference, make a winter scene with the same layout",
+    "seed": 12345,
+    "steps": 8,
+    "cfg": 1,
+    "reference_style_strength": 0.8,
+    "width": 1024,
+    "height": 1024,
+    "region_enabled": false,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "denoise": 1
+   },
+   "images_used": {
+    "reference_image": {
+     "file": "fixtures/fixture_sq.png",
+     "sha256_12": "74db8bd2c335",
+     "bytes": 1279603
+    }
+   },
+   "status": "done",
+   "error": null,
+   "outputs": [
+    "bench/krea_2_turbo_image_inspired_style_reference_lora_00002_.png"
+   ],
+   "notes": [
+    "dropped strength-0 LoraLoader placeholder(s)",
+    "rerun 2026-12-07 03:20 after mtplx_mps_compat (the first full-run attempt failed: MPS adaptive pool)"
+   ],
+   "submit_s": 0.1,
+   "exec_s": 64.6,
+   "wall_s": 66.4,
+   "chat_overlap": 0,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 17.72,
+    "gpu_alloc_peak_gb": 26.28,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 24.25
+   },
+   "cold": false
+  },
+  {
+   "case": "ming_image_0_2_design_text_to_image",
+   "family": "ming",
+   "job_type": "t2i",
+   "seed": 12345,
+   "values": {
+    "prompt": "A red ceramic teapot on a wooden table, studio light",
+    "seed": 12345,
+    "steps": 12,
+    "aspect_ratio": "1:1 (Square)",
+    "sampler": "euler",
+    "scheduler": "simple"
+   },
+   "images_used": {},
+   "status": "done",
+   "error": null,
+   "outputs": [
+    "bench/ming_image_0_2_design_text_to_image_00006.png"
+   ],
+   "submit_s": 0.1,
+   "exec_s": 30.1,
+   "wall_s": 30.3,
+   "chat_overlap": 0,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 45.38,
+    "gpu_alloc_peak_gb": 30.6,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 36.33
+   },
+   "cold": true
+  },
+  {
+   "case": "fibo_2_0_dev_text_to_image",
+   "family": "fibo",
+   "job_type": "t2i",
+   "seed": 12345,
+   "values": {
+    "prompt": "{\"short_description\": \"A red ceramic teapot on a wooden table\", \"objects\": [{\"description\": \"a glossy red ceramic teapot\", \"location\": \"center\"}], \"background_setting\": \"wooden table\", \"lighting\": {\"conditions\": \"studio light\"}, \"aesthetics\": {\"composition\": \"centered\"}}",
+    "seed": 12345,
+    "negative_prompt": "{\"short_description\":\"\",\"objects\":[{\"description\":\"the main subject\",\"texture\":\"smooth, featureless, plastic-like, airbrushed, no fine surface detail\",\"appearance_details\":\"soft blurred edges, simplified shapes, no fine detail\",\"skin_tone_and_texture\":\"waxy airbrushed skin, poreless, plastic smooth\"}],\"background_setting\":\"a plain seamless studio backdrop, perfectly smooth gradient, blurred and featureless, no visible texture\",\"lighting\":{},\"aesthetics\":{\"artifacts\":[\"oversaturated colours\",\"neon colour cast\",\"overexposed highlights\",\"lens flare\",\"slight blur\",\"motion blur\",\"haze\"]},\"photographic_characteristics\":{\"depth_of_field\":\"shallow, heavy bokeh obscuring most of the frame\",\"focus\":\"soft, slightly out of focus, lacking fine texture\"},\"style_medium\":\"\",\"context\":\"\",\"artistic_style\":\"\"}",
+    "steps": 50,
+    "cfg": 5,
+    "width": 1024,
+    "height": 1024,
+    "sampler": "euler",
+    "scheduler": "simple"
+   },
+   "images_used": {},
+   "status": "done",
+   "error": null,
+   "outputs": [
+    "bench/fibo_2_0_dev_text_to_image_00008_.png"
+   ],
+   "notes": [
+    "mac weights: fibo2_dev_int8_convrot.safetensors -> fibo2_dev_bf16.safetensors"
+   ],
+   "submit_s": 0.1,
+   "exec_s": 241.4,
+   "wall_s": 243.1,
+   "chat_overlap": 0,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 21.72,
+    "gpu_alloc_peak_gb": 27.51,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 26.22
+   },
+   "cold": true
+  },
+  {
+   "case": "ideogram_v4_text_to_image",
+   "family": "ideogram",
+   "job_type": "t2i",
+   "seed": 12345,
+   "values": {
+    "prompt": "{\"high_level_description\": \"A red ceramic teapot on a wooden table\", \"style_description\": {\"aesthetics\": \"clean product photo\", \"lighting\": \"soft studio light\", \"photo\": \"50mm lens, shallow depth of field\", \"medium\": \"photograph\"}, \"compositional_deconstruction\": {\"background\": \"plain wooden table, blurred\", \"elements\": [{\"type\": \"obj\", \"bbox\": [250, 300, 800, 700], \"desc\": \"a single glossy red ceramic teapot\"}]}}",
+    "seed": 12345,
+    "aspect_ratio": "1:1 (Square)",
+    "megapixels": 1,
+    "step_preset": "Default",
+    "cfg": 7
+   },
+   "images_used": {},
+   "status": "done",
+   "error": null,
+   "outputs": [
+    "bench/ideogram_v4_text_to_image_00013_.png"
+   ],
+   "submit_s": 0.1,
+   "exec_s": 119.8,
+   "wall_s": 120.6,
+   "chat_overlap": 0,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 32.86,
+    "gpu_alloc_peak_gb": 36.62,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 34.82
+   },
+   "cold": true
+  },
+  {
+   "case": "flux_fill_explore_32_9_outpaint_preview",
+   "family": "flux_fill",
+   "job_type": "outpaint (extend image sides)",
+   "seed": 12345,
+   "values": {
+    "prompt": "The pond and far shore continue naturally on both sides, calm water, overcast sky",
+    "seed": 12345,
+    "steps": 24,
+    "cfg": 1,
+    "working_width": 1024,
+    "working_height": 576,
+    "pad_left": 512,
+    "pad_right": 512,
+    "guidance": 30,
+    "sampler": "euler",
+    "scheduler": "normal",
+    "denoise": 1
+   },
+   "images_used": {
+    "source_image": {
+     "file": "fixtures/fixture_wide.png",
+     "sha256_12": "3452ce38b0fb",
+     "bytes": 1317476
+    }
+   },
+   "status": "done",
+   "error": null,
+   "outputs": [
+    "bench/flux_fill_explore_32_9_outpaint_preview_00005_.png"
+   ],
+   "notes": [
+    "dropped strength-0 LoraLoader placeholder(s)"
+   ],
+   "submit_s": 0.1,
+   "exec_s": 65.9,
+   "wall_s": 67.6,
+   "chat_overlap": 0,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 26.37,
+    "gpu_alloc_peak_gb": 33.48,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 30.75
+   },
+   "cold": true
+  },
+  {
+   "case": "flux_fill_generate_and_export_32_9_preview_5120x1440_7680x2160",
+   "family": "flux_fill",
+   "job_type": "outpaint (extend image sides)",
+   "seed": 12345,
+   "values": {
+    "prompt": "The pond and far shore continue naturally on both sides, calm water, overcast sky",
+    "seed": 12345,
+    "steps": 24,
+    "cfg": 1,
+    "working_width": 1024,
+    "working_height": 576,
+    "pad_left": 512,
+    "pad_right": 512,
+    "guidance": 30,
+    "sampler": "euler",
+    "scheduler": "normal",
+    "denoise": 1
+   },
+   "images_used": {
+    "source_image": {
+     "file": "fixtures/fixture_wide.png",
+     "sha256_12": "3452ce38b0fb",
+     "bytes": 1317476
+    }
+   },
+   "status": "done",
+   "error": null,
+   "outputs": [
+    "bench/flux_fill_generate_and_export_32_9_preview_5120x1440_7680x2160_00001_.png",
+    "bench/flux_fill_generate_and_export_32_9_preview_5120x1440_7680x2160_00002_.png",
+    "bench/flux_fill_generate_and_export_32_9_preview_5120x1440_7680x2160_00003_.png"
+   ],
+   "notes": [
+    "dropped strength-0 LoraLoader placeholder(s)"
+   ],
+   "submit_s": 0.1,
+   "exec_s": 5.4,
+   "wall_s": 6.1,
+   "chat_overlap": 0,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 5.2,
+    "gpu_alloc_peak_gb": 31.59,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 30.78
+   },
+   "cold": false
+  },
+  {
+   "case": "minimax_h3_text_to_video_turbo_8_step",
+   "family": "minimax_h3_video",
+   "job_type": "t2v",
+   "seed": 12345,
+   "values": {
+    "prompt": "A paper boat drifting on a pond, gentle ripples, overcast light",
+    "seed": 12345,
+    "duration_seconds": 5,
+    "steps": 8,
+    "turbo_lora_toggle": false,
+    "size_aspect_ratio": "16:9 (Widescreen)",
+    "size_megapixels": 0.4,
+    "size_multiple": 32,
+    "sampler": "res_multistep",
+    "scheduler": "simple"
+   },
+   "images_used": {},
+   "status": "done",
+   "error": null,
+   "outputs": [
+    "bench/minimax_h3_text_to_video_turbo_8_step_00001_.mp4"
+   ],
+   "notes": [
+    "dropped strength-0 LoraLoader placeholder(s)",
+    "mac weights: minimax_h3_fl2va_pruned_int8_convrot.safetensors -> minimax_h3_fl2va_pruned_int8_convrot.mps_bf16.safetensors",
+    "mac weights: minimax_h3_video_vae_int8_convrot.safetensors -> minimax_h3_video_vae_int8_convrot.mps_bf16.safetensors",
+    "mac weights: qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors -> qwen3vl_32b_minimax_h3_int8_convrot.safetensors"
+   ],
+   "submit_s": 0.1,
+   "exec_s": 648.8,
+   "wall_s": 649.1,
+   "chat_overlap": 0,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 72.6,
+    "gpu_alloc_peak_gb": 79.43,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 91.01
+   },
+   "cold": true
+  },
+  {
+   "case": "minimax_h3_image_to_video_built_in_template",
+   "family": "minimax_h3_video",
+   "job_type": "i2v",
+   "seed": 12345,
+   "values": {
+    "prompt": "The paper boat drifts slowly across the pond, gentle ripples, slow push-in camera",
+    "seed": 12345,
+    "duration_seconds": 5,
+    "steps": 8,
+    "size_aspect_ratio": "1:1 (Square)",
+    "size_megapixels": 0.4,
+    "sampler": "res_multistep",
+    "scheduler": "simple"
+   },
+   "images_used": {
+    "first_frame": {
+     "file": "fixtures/fixture_sq.png",
+     "sha256_12": "74db8bd2c335",
+     "bytes": 1279603
+    }
+   },
+   "status": "done",
+   "error": null,
+   "outputs": [
+    "bench/minimax_h3_image_to_video_built_in_template_00001_.mp4"
+   ],
+   "notes": [
+    "dropped strength-0 LoraLoader placeholder(s)",
+    "mac weights: minimax_h3_fl2va_pruned_int8_convrot.safetensors -> minimax_h3_fl2va_pruned_int8_convrot.mps_bf16.safetensors",
+    "mac weights: minimax_h3_video_vae_int8_convrot.safetensors -> minimax_h3_video_vae_int8_convrot.mps_bf16.safetensors",
+    "mac weights: qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors -> qwen3vl_32b_minimax_h3_int8_convrot.safetensors"
+   ],
+   "submit_s": 0.1,
+   "exec_s": 643.8,
+   "wall_s": 644.2,
+   "chat_overlap": 0,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 11.87,
+    "gpu_alloc_peak_gb": 82.77,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 80.89
+   },
+   "cold": false
+  },
+  {
+   "case": "ltx_2_5_distilled_text_to_video_4090_defaults",
+   "family": "ltx_2_5",
+   "job_type": "t2v",
+   "seed": 12345,
+   "values": {
+    "prompt": "A paper boat drifting on a pond, gentle ripples, overcast light",
+    "seed": 12345,
+    "duration_seconds": 3,
+    "fps": 24,
+    "size_aspect_ratio": "16:9 (Widescreen)",
+    "size_megapixels": 0.4,
+    "size_multiple": 32,
+    "sampler": "euler_ancestral",
+    "sampler_stage_2": "euler_ancestral"
+   },
+   "images_used": {},
+   "status": "done",
+   "error": null,
+   "outputs": [
+    "bench/ltx_2_5_distilled_text_to_video_4090_defaults_00001_.mp4"
+   ],
+   "notes": [
+    "dropped strength-0 LoraLoader placeholder(s)",
+    "mac weights: ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors -> ltx-2.5-22b-distilled-transformer-bf16.safetensors"
+   ],
+   "submit_s": 0.1,
+   "exec_s": 75.9,
+   "wall_s": 76.5,
+   "chat_overlap": 0,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 72.97,
+    "gpu_alloc_peak_gb": 70.97,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 69.76
+   },
+   "cold": true
+  },
+  {
+   "case": "ltx_2_5_distilled_image_to_video_4090_defaults",
+   "family": "ltx_2_5",
+   "job_type": "i2v",
+   "seed": 12345,
+   "values": {
+    "prompt": "The paper boat drifts slowly across the pond, gentle ripples, slow push-in camera",
+    "seed": 12345,
+    "duration_seconds": 3,
+    "fps": 24,
+    "size_aspect_ratio": "16:9 (Widescreen)",
+    "size_megapixels": 0.4,
+    "size_multiple": 32,
+    "sampler": "euler_ancestral",
+    "sampler_stage_2": "euler_ancestral"
+   },
+   "images_used": {
+    "first_frame": {
+     "file": "fixtures/fixture_wide.png",
+     "sha256_12": "3452ce38b0fb",
+     "bytes": 1317476
+    }
+   },
+   "status": "done",
+   "error": null,
+   "outputs": [
+    "bench/ltx_2_5_distilled_image_to_video_4090_defaults_00001_.mp4"
+   ],
+   "notes": [
+    "dropped strength-0 LoraLoader placeholder(s)",
+    "mac weights: ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors -> ltx-2.5-22b-distilled-transformer-bf16.safetensors"
+   ],
+   "submit_s": 0.1,
+   "exec_s": 34.2,
+   "wall_s": 36.3,
+   "chat_overlap": 0,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 7.5,
+    "gpu_alloc_peak_gb": 72.16,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 70.76
+   },
+   "cold": false
+  },
+  {
+   "case": "ltx_2_5_distilled_first_last_frame_to_video",
+   "family": "ltx_2_5",
+   "job_type": "i2v (first+last frame)",
+   "seed": 12345,
+   "values": {
+    "prompt": "The paper boat drifts slowly across the pond, gentle ripples, slow push-in camera",
+    "seed": 12345,
+    "duration_seconds": 5,
+    "width": 1280,
+    "height": 720,
+    "fps": 24
+   },
+   "images_used": {
+    "first_frame": {
+     "file": "fixtures/fixture_wide.png",
+     "sha256_12": "3452ce38b0fb",
+     "bytes": 1317476
+    },
+    "last_frame": {
+     "file": "fixtures/fixture_wide2.png",
+     "sha256_12": "85116afb6cc6",
+     "bytes": 1898728
+    }
+   },
+   "status": "done",
+   "error": null,
+   "outputs": [
+    "bench/ltx_2_5_distilled_first_last_frame_to_video_00001_.mp4"
+   ],
+   "notes": [
+    "dropped strength-0 LoraLoader placeholder(s)",
+    "mac weights: ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors -> ltx-2.5-22b-distilled-transformer-bf16.safetensors"
+   ],
+   "submit_s": 0.1,
+   "exec_s": 260.4,
+   "wall_s": 261.3,
+   "chat_overlap": 0,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 10.33,
+    "gpu_alloc_peak_gb": 74.79,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 73.52
+   },
+   "cold": false
+  }
+ ],
+ "finished": "2026-12-07 03:07:45",
+ "note": "Full 21-case suite, Mac-friendly weights (mps_swaps.json, 11 swaps), ComfyUI --use-pytorch-cross-attention --gpu-only, cold per family (--unload-between), router quiet (--retry-contended). Videos ran first (02:00-02:30), images after; the krea_2 pair was rerun after adding setup/files/comfyui/mtplx_mps_compat."
+}

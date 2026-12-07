@@ -904,6 +904,10 @@ def install_comfy() -> None:
         run([pip, "install", "-q", "torch", "torchvision", "torchaudio"], quiet=True)
         run([pip, "install", "-q", "-r", root / "ComfyUI" / "requirements.txt",
              "huggingface_hub"], quiet=True)
+    # --gpu-only keeps images on the GPU, where MPS refuses uneven "area" resizes (Qwen-VL reference
+    # images in Krea/Qwen edit graphs); this startup patch runs just those on the CPU
+    shutil.copytree(SETUP / "files" / "comfyui" / "mtplx_mps_compat",
+                    root / "ComfyUI" / "custom_nodes" / "mtplx_mps_compat", dirs_exist_ok=True)
     kit = MT / "comfyui-kit-v3"
     if not (kit / "setup.sh").exists():
         log("  ComfyUI kit missing: copy it with --copy-from, or pass --kit <folder>")

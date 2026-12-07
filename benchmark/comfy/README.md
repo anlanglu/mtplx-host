@@ -21,6 +21,7 @@ The kit itself is not needed at runtime.
 | `make_cases.py` | regenerates `cases.json` from a kit checkout (`--kit DIR`, default `$COMFY_KIT` or `~/Downloads/comfyui-agent-kit-v2`). Re-run after a kit update and commit the diff. |
 | `comfy_bench.py` | the runner. Stdlib-only, Python 3.10+, macOS **and** Windows. Talks to ComfyUI's HTTP API (`--base`, default `http://127.0.0.1:8188`) — no MCP needed. |
 | `fetch_models.sh` | host-side: downloads every model file the 21 workflows need (~230 GB) into `~/.mtplx/comfyui/ComfyUI/models`. `--check` lists what is missing. `--repo OWNER/NAME --to DIR` mirrors one whole Hugging Face repo with the same parallel chunks. |
+| `gpu_microbench.py` | one minute: achieved TFLOPS of a diffusion step's matmul and attention per dtype, in PyTorch-MPS and MLX (whichever the python has). Run with the GPU otherwise idle. |
 | `mlx_bench.py` | runs the Qwen 2.1, Fibo 2.0 dev and Ideogram 4 quick cases on **mflux (MLX)** instead of ComfyUI: same prompts, sizes, steps, guidance, seed. Writes comfy_bench-shaped JSON and the images. See "MLX (mflux) instead of ComfyUI" below. |
 | `mlx_from_comfy.py` | builds the official Hugging Face folders mflux loads from the ComfyUI files already on disk (renames, splits fused weights, trims padding), checks sampled bytes bit for bit against the repo, and downloads only what has no local twin. Resumable, SHA-256 checked. |
 | `compare.py` | joins two result files (ours + Sean's) into a markdown table + JSON. |
@@ -76,6 +77,10 @@ M=~/.mtplx/comfyui/ComfyUI/models/text_encoders
 for f in qwen3.5_9b_flux3_prompt_upsampler_w4a8 qwen3.5_9b_w4a8_gptq; do
   ~/.mtplx/comfyui/.venv/bin/python comfy/mps_bf16.py $M/$f.safetensors   # -> $f.mps_bf16.safetensors
 done
+# MiniMax H3 video (full suite only): no published bf16, so decode the kit's int8 files (~30 s)
+M=~/.mtplx/comfyui/ComfyUI/models
+~/.mtplx/comfyui/.venv/bin/python comfy/mps_bf16.py $M/diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors
+~/.mtplx/comfyui/.venv/bin/python comfy/mps_bf16.py $M/vae/minimax_h3_video_vae_int8_convrot.safetensors
 ```
 
 A swap whose target file is missing is skipped (the run prints which), so the kit file is used.
@@ -133,10 +138,10 @@ Fixtures are committed, so both sides hash-verify the same input images
 | fibo | int8_convrot | **yes, as-is** (2026-12-05) | none — 343.0 s vs ~30 s estimate (slowest image family so far); tree peak 20.0 GB (`comfy-fibo.json`) |
 | qwen_image_2_1 | int8_convrot | **yes, as-is** (2026-12-05) | none — all 5 cases done: t2i cold 78.2 s / turbo 26.1 s, edit 120.5 s, turbo edit 30.2 s, inspired 116.5 s; tree peak 25.4 GB (`comfy-qwen-image-2-1.json`) |
 | minimax_h3_image | int8_convrot + nvfp4_awq + w4a8 | loads and samples, but the 32B **nvfp4_awq encoder runs emulated on CPU** | second attempt (v2 graphs): t2i **interrupted at the TextGenerateV2 node** (23:15) after 167 s; edit **crashed ComfyUI** (connection reset, tree peak 147 GB — memory pressure). The v3 graphs switch that enhancer branch off — vendoring them is the candidate fix, with an int8/bf16 encoder swap (kit v3 §1.2 G) as backup (`comfy-minimax-h3-image.json`). **2026-12-06 quick run: the v2 t2i does complete — 2 h 31 m total, ~2 h 27 m of it the w4a8 9B prompt enhancer on CPU (~3000 tokens at 2–3.5 tok/s); the H3 16MP sampling itself is 4 m 10 s (6 steps, 42 s/step) + VAE** (`comfy-quick.json`) **Later 2026-12-06: flags + `--mac-weights` (9B enhancer in bf16 via `mps_bf16.py`, 32B encoder int8, H3 bf16) → 495–630 s; see "Speeding up our side"** |
-| minimax_h3_video | int8_convrot | ? | |
+| minimax_h3_video | int8_convrot (+ nvfp4 32B encoder) | **yes, with `--mac-weights`** (2026-12-07) | diffusion model and video VAE → `mps_bf16.py` copies, encoder → int8; t2v 648.8 s (20 steps × ~25 s), i2v 643.8 s; tree peak 91 GB (`comfy-all-mac.json`) |
 | krea_2 | fp8_scaled | **yes, as-is** (2026-12-05) | none — t2i 191.7 s, style-reference LoRA 116.4 s vs ~20 s friend estimates (fp8 emulated on MPS); tree peak 21.0 / 26.9 GB (`comfy-krea-2.json`) |
 | flux_3_klein | int8_convrot + w4a8 | **yes, as-is** (2026-12-06) | none — t2i wall 1751.8 s, but ~29 m of it is the w4a8 9B prompt **upsampler on CPU** (~6.4 tok/s); the flux sampling itself is a small fraction; tree peak 36.5 GB (`comfy-quick.json`) **Later 2026-12-06: flags + `--mac-weights` (upsampler in bf16, 12.6 tok/s) → 52 s** |
-| ltx_2_5 | int8_convrot | ? | |
+| ltx_2_5 | int8_convrot | **yes, with `--mac-weights`** (2026-12-07) | 22B transformer → Lightricks' bf16 (Gemma 12B encoder kept int8, one pass); t2v 75.9 s cold, i2v 34.2 s, first+last frame 260.4 s; tree peak 74 GB (`comfy-all-mac.json`) |
 | flux_fill | fp16/bf16 (t5xxl, fill dev) | **yes, as-is** (2026-12-06) | none — outpaint preview wall 94.5 s / exec 92.4 s (vs Sean's 24.2 s); tree peak 32.4 GB (`comfy-quick.json`) |
 
 **2026-12-05 follow-up (v3 kit):** the kit's `model_compatibility.json` lists bf16 alternates
@@ -238,6 +243,60 @@ Notes on the new numbers:
   compute. Sean's whole case takes 21 s, so his GPU is >11× faster per step.
 - The remaining 2–13× is hardware: per-step diffusion compute (M5 Max GPU vs RTX 5090) plus model
   loads from disk on every cold case.
+
+### All 21 cases on Mac weights (2026-12-07, night)
+
+`comfy_bench.py --mac-weights --unload-between --retry-contended N` over the whole suite, with the
+flags above and 11 swaps (three new ones for the video families: LTX 2.5's 22B transformer to
+Lightricks' bf16, and MiniMax H3 video's diffusion model and VAE to `mps_bf16.py` copies). The
+prompt enhancers of the Qwen and LTX graphs ship switched off, so their int8 LLMs never load and
+need no swap. Videos ran first (02:00–02:30, chat quiet, at most 1 rerun), then images. All 21
+done with no chat overlap and no reruns; every image and video was checked by eye.
+Results: `../results/M5Max-128GB/comfy-all-mac.json`.
+
+| case | ours now (s) | ours before (s) | 5090: Sean measured / estimate (s) |
+|---|---|---|---|
+| qwen 2.1 quality t2i | 48.6 | 120.1 | 10.5 |
+| qwen 2.1 turbo t2i | 17.9 | 26.1 | ~10 |
+| qwen 2.1 quality edit (2 slots) | 55.1 | 120.5 | ~20 |
+| qwen 2.1 turbo edit | 20.0 | 30.2 | ~10 |
+| qwen 2.1 quality inspired (2 slots) | 54.9 | 116.5 | ~20 |
+| minimax h3 image t2i 16MP | 407.7 | 9 092.8 | 47.2 |
+| minimax h3 image edit | 521.3 | crashed | ~20 |
+| flux 3 klein inspired | 69.4 | – | ~50 |
+| flux 3 klein t2i | 37.6 (model loaded; cold 52.0) | 1 750.5 | 10.8 |
+| krea 2 turbo t2i | 29.1 | 41.5 | 9.7 |
+| krea 2 style-reference LoRA | 64.6 | 116.4 | ~20 |
+| ming design t2i | 30.1 | 74.3 | 14.0 |
+| fibo 2.0 dev t2i | 241.4 | 327.4 | 21.2 |
+| ideogram v4 t2i | 119.8 | 104.3 | 22.8 |
+| flux fill outpaint preview | 65.9 | 92.4 | 22.9 |
+| flux fill export 5120/7680 | 5.4 (reuses the preview's cached sampling) | – | ~10 |
+| minimax h3 t2v (5 s, 864×480) | 648.8 | never ran | ~110 |
+| minimax h3 i2v (5 s, 640×640) | 643.8 | never ran | ~120 |
+| ltx 2.5 t2v (3 s, 832×448) | 75.9 | never ran | ~160 |
+| ltx 2.5 i2v (3 s, 832×448) | 34.2 | never ran | ~160 |
+| ltx 2.5 first+last frame (5 s, 1280×704) | 260.4 | never ran | ~80 |
+
+"Before" is the kit's exact files without the launch flags (Dec 5 per-family runs, Dec 6 quick
+run). "~" values are Sean's own guesses from the kit (`friend_seconds`), not measurements; only the
+8 unmarked ones were timed on his 5090. On those 8 we are now **6.3× slower** (994 s vs 159 s with
+klein cold), down from 73× before any tuning and 7.8× in yesterday's quick run (MiniMax image
+gained most: 408 s with no chat model resident vs 630 s). Each family's first case is cold
+(models loaded from disk), later cases reuse loaded models, the same on both sides.
+
+Where the rest goes: sampling is 70–95 % of a case and the GPU is 100 % busy during it (CPU
+idle), so there is nothing left to parallelize. A microbenchmark of a 1 MP transformer step's
+math (`matmul` 4096×3072×12288, SDPA 24×4096×128) on the M5 Max: **65 TFLOPS fp16 = bf16** in
+PyTorch-MPS and 61 in MLX, attention ~49 TFLOPS in both. That is the GPU's matrix hardware at
+work in both frameworks (it explains the MLX tie), and fp16 buys nothing over bf16. The gap is
+the 5090's raw matrix throughput, larger still in the fp8/int8/fp4 formats the kit ships for it.
+
+`--gpu-only` side effect, fixed: it keeps images on the GPU, where MPS refuses "area" resizes
+whose sizes do not divide evenly (Qwen-VL reference images: the Krea style-reference case failed
+with "Adaptive pool MPS: input sizes must be divisible"). `setup/files/comfyui/mtplx_mps_compat`
+(installed by `newhost.py` into ComfyUI's `custom_nodes`) runs just those ops on the CPU,
+bit-identical, milliseconds.
 
 ### MLX (mflux) instead of ComfyUI (2026-12-06, evening)
 

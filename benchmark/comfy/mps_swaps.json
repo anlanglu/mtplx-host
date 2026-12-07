@@ -8,10 +8,14 @@
   "qwen_image_2.1_turbo_int8_convrot.safetensors": "qwen_image_2.1_turbo_bf16.safetensors",
   "flux3-image-klein-int8-convrot.safetensors": "flux3-image-klein-bf16.safetensors",
   "fibo2_dev_int8_convrot.safetensors": "fibo2_dev_bf16.safetensors",
-  "minimax_h3_image_pruned_int8_convrot.safetensors": "minimax_h3_image_pruned_bf16.safetensors"
+  "minimax_h3_image_pruned_int8_convrot.safetensors": "minimax_h3_image_pruned_bf16.safetensors",
+  "ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors": "ltx-2.5-22b-distilled-transformer-bf16.safetensors",
+  "minimax_h3_fl2va_pruned_int8_convrot.safetensors": "minimax_h3_fl2va_pruned_int8_convrot.mps_bf16.safetensors",
+  "minimax_h3_video_vae_int8_convrot.safetensors": "minimax_h3_video_vae_int8_convrot.mps_bf16.safetensors"
  },
  "_not_swapped": {
-  "_note": "considered, not used: fp8 steps as fast as bf16 and loads in half the time; one-pass encoders gain little from bf16 and the files are 2-3x bigger (ming's MoE encoder: 36.7 GB bf16 vs 12.8 GB w4a8). The *.mps_bf16 copies named here were deleted from the host; mps_bf16.py remakes them.",
+  "_note": "considered, not used: fp8 steps as fast as bf16 and loads in half the time; one-pass encoders gain little from bf16 and the files are 2-3x bigger (ming's MoE encoder: 36.7 GB bf16 vs 12.8 GB w4a8). The *.mps_bf16 copies named here were deleted from the host; mps_bf16.py remakes them. Prompt-enhancer LLMs whose graphs ship with the enhancer switched off never load, so they need no swap: qwen 2.1's qwen3.5_9b pe_t2i/pe_i2i (prompt_enhancer_on false) and LTX 2.5's gemma4_e2b_it (Enable Prompt Enhance false).",
+  "gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors": "gemma4-12b-with-proj-ltx-2.5-bf16.safetensors",
   "krea2_turbo_fp8_scaled.safetensors": "krea2_turbo_bf16.safetensors",
   "ideogram4_fp8_scaled.safetensors": "ideogram4_fp8_scaled.mps_bf16.safetensors",
   "ideogram4_unconditional_fp8_scaled.safetensors": "ideogram4_unconditional_fp8_scaled.mps_bf16.safetensors",
