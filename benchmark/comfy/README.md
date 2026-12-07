@@ -87,7 +87,24 @@ A swap whose target file is missing is skipped (the run prints which), so the ki
 On the host, use `--unload-between --retry-contended 3` (see "Speeding up our side").
 
 The runner refuses to start while the router is busy (same fairness rule as
-`media.py`; `--force` overrides). Cases run grouped by family; the first case
+`media.py`; `--force` overrides).
+
+On the host the run goes through the router's memory budget. It holds a router lease while
+ComfyUI works: the same `MemoryLease` that the kit's MCP takes for friends' jobs. So the router
+evicts idle chat models to make room and holds chat requests back while memory is short, instead
+of loading a chat model into memory ComfyUI is using.
+- **Lease size.** Each family's lease is its largest `tree_peak_gb` in this host's earlier
+  results with the same weights, plus 10%, capped at the router budget. A family with no earlier
+  result gets the kit's default: 32 GB for images, 64 GB for video. `--check` prints the sizes.
+- **Handing memory back.** With `--unload-between`, each family hands its lease back before the
+  next one starts. At the end of the run, also on Ctrl+C, ComfyUI is unloaded first and then the
+  lease is released, so nothing is left holding memory.
+- **What a lease does not stop.** When the lease and the chat model both fit in the budget, chat
+  keeps running beside ComfyUI. In a test, 5 chat requests made Krea take 46 s instead of 29 s.
+  `--retry-contended` still matters on the host.
+- **Without a router** (Sean's machine), all of this is skipped.
+
+Cases run grouped by family; the first case
 of each family is recorded `cold: true` because it pays the model load —
 compare warm numbers, or run twice with `--resume` and keep the second run.
 

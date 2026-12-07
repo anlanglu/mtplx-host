@@ -28,16 +28,29 @@ Fairness rules (same spirit as media.py):
   - the host's router must be idle (no active requests, empty queue, no
     leases) unless --force; Sean's machine has no router, so the guard
     skips itself when port 8100 does not answer;
+  - on the host the run goes through the router's memory budget: it holds a
+    router lease while ComfyUI works (the same MemoryLease the kit's MCP takes
+    for friends' jobs), sized per family from this host's earlier measured
+    peaks, so the router evicts chat models to make room and holds chat back
+    while memory is short. At the end (and between families with
+    --unload-between) ComfyUI is unloaded first, then the lease released;
   - ComfyUI's own queue must be empty before each case;
   - cases run grouped by family (cases.json order) so model swaps are
     minimal; the first case of each family is recorded `cold: true`
     (it pays the model load — compare warm numbers, or run --resume
     twice and keep the second run).
 """
-import argparse, copy, hashlib, json, os, platform, re, subprocess, sys
+import argparse, copy, glob, hashlib, json, os, platform, re, subprocess, sys
 import threading, time, urllib.request, urllib.parse, uuid
 
 SUITE = os.path.dirname(os.path.abspath(__file__))
+try:   # the host's router lease client, at the repo root; Sean's package has none, so there it stays None
+    sys.path.insert(0, os.path.normpath(os.path.join(SUITE, "..", "..")))
+    from mtplx_lease import MemoryLease
+except ImportError:
+    MemoryLease = None
+finally:
+    sys.path.pop(0)
 CASES = os.path.join(SUITE, "cases.json")
 VIDEO_TYPES = ("t2v", "i2v")
 SAVE_ADVANCED = ("SaveImageAdvanced", "SaveVideo", "SaveAudioAdvanced")
@@ -244,11 +257,11 @@ def chat_overlap(t0, t1, path=os.path.expanduser("~/.mtplx/logs/usage.jsonl")):
     return n
 
 
-def wait_quiet(quiet_s=60, give_up_s=2700):
+def wait_quiet(quiet_s=60, give_up_s=2700, own_lease=None):
     """Block until the router has been idle for quiet_s in a row (True), or give_up_s passed (False)."""
     t_end, quiet_since = time.time() + give_up_s, time.time()
     while time.time() < t_end:
-        ok, _ = router_idle()
+        ok, _ = router_idle(own_lease)
         if ok is None:
             return True
         if ok is False:
@@ -612,9 +625,9 @@ def environment(base):
     return env
 
 
-def router_idle(base_router="http://127.0.0.1:8100"):
-    """(ok, why) — the host guard from media.py; None when no router answers.
-    /router/status needs the admin key like everywhere else."""
+def router_status(base_router="http://127.0.0.1:8100"):
+    """The host router's /router/status (it needs the admin key like everywhere else); None when no
+    router answers, as on Sean's machine."""
     headers = {}
     try:
         key = open(os.path.expanduser("~/.mtplx/router.key")).read().strip()
@@ -624,16 +637,105 @@ def router_idle(base_router="http://127.0.0.1:8100"):
         pass
     try:
         req = urllib.request.Request(base_router + "/router/status", headers=headers)
-        st = json.loads(urllib.request.urlopen(req, timeout=5).read())
+        return json.loads(urllib.request.urlopen(req, timeout=5).read())
     except Exception:
+        return None
+
+
+def router_idle(own_lease=None):
+    """(ok, why) — the host guard from media.py; None when no router answers. While the benchmark
+    holds its own lease, that lease does not count, and neither do queued chat requests: they are
+    waiting for the memory the lease holds, not using the GPU."""
+    st = router_status()
+    if st is None:
         return None, "no router on this machine"
     if st.get("active"):
         return False, f"{len(st['active'])} active request(s)"
-    if st.get("queue"):
+    if st.get("queue") and not own_lease:
         return False, f"{len(st['queue'])} queued"
-    if st.get("leases"):
-        return False, f"{len(st['leases'])} lease(s)"
+    others = [l for l in st.get("leases") or [] if l.get("id") != own_lease]
+    if others:
+        return False, f"{len(others)} lease(s)"
     return True, "idle"
+
+
+LEASE_DEFAULT_GB = {"image": 32.0, "video": 64.0}   # the kit MCP's lease sizes for friends' jobs
+
+
+def measured_peaks(results_dir, weights):
+    """The largest ComfyUI tree peak (GB) this host measured per family in earlier runs with the same
+    weights (results files written by this script)."""
+    peak = {}
+    for f in glob.glob(os.path.join(results_dir, "comfy-*.json")):
+        try:
+            d = json.load(open(f))
+        except Exception:  # noqa: BLE001
+            continue
+        if (d.get("weights") or "kit (exact files)") != weights:
+            continue
+        for r in d.get("runs") or []:
+            gb = (r.get("mem") or {}).get("tree_peak_gb")
+            if r.get("status") == "done" and gb:
+                peak[r["family"]] = max(peak.get(r["family"], 0.0), gb)
+    return peak
+
+
+class BenchLease:
+    """Host only: run the benchmark through the router's memory budget. ComfyUI lives outside the
+    router, so without a lease the router loads chat models into memory ComfyUI is using (and macOS
+    compresses ComfyUI's models to fit them). With one, the router evicts idle chat models to make
+    room and holds chat requests back while memory is short, as for friends' kit jobs. Does nothing
+    where there is no router or no lease client (Sean's machine)."""
+
+    def __init__(self, base, results_dir, weights):
+        st = router_status() if MemoryLease else None
+        self.on = st is not None
+        self.base, self.budget = base, (st or {}).get("budget_gb")
+        self.peaks = measured_peaks(results_dir, weights) if self.on else {}
+        self.lease, self.gb = None, 0.0
+
+    @property
+    def id(self):
+        return self.lease.lease_id if self.lease else None
+
+    def size_for(self, case):
+        """Measured family peak +10%, or the kit's default for the job type; at most the router budget."""
+        if case["family"] in self.peaks:
+            gb = self.peaks[case["family"]] * 1.1
+        else:
+            gb = LEASE_DEFAULT_GB["video" if case["job_type"].startswith(VIDEO_TYPES) else "image"]
+        return round(min(gb, self.budget or gb))
+
+    def hold(self, gb):
+        """Hold at least gb, waiting for the router to grant it (it evicts idle chat models first)."""
+        if not self.on or (self.lease and gb <= self.gb):
+            return
+        if self.lease:          # a bigger family next: re-lease at the new size (the models stay loaded)
+            self.lease.release()
+            self.lease, self.gb = None, 0.0
+        print(f"  router lease: asking for {gb} GB", flush=True)
+        lease = MemoryLease("comfy-bench", gb)
+        if lease.acquire() and lease.lease_id:
+            self.lease, self.gb = lease, gb
+            print(f"  router lease: {gb} GB granted", flush=True)
+        else:
+            print("  router lease: not granted (router timed out or did not answer); running without", flush=True)
+
+    def end(self):
+        """Hand the memory back. The lease is only the router's bookkeeping and ComfyUI keeps its models
+        until told, so unload ComfyUI first, then release. True if ComfyUI was unloaded."""
+        if self.lease is None:
+            return False
+        ok = True
+        try:
+            unload(self.base)
+        except Exception as e:  # noqa: BLE001
+            ok = False
+            print(f"  (unload before releasing the lease failed: {e})", flush=True)
+        self.lease.release()
+        self.lease, self.gb = None, 0.0
+        print("  router lease: released", flush=True)
+        return ok
 
 
 # --------------------------------------------------------------------- main
@@ -663,7 +765,8 @@ def main():
     ap.add_argument("--unload-between", action="store_true",
                     help="unload ComfyUI's models (POST /free) before each family's cold case, so a family never "
                          "pays for the previous one's memory (unified memory: ComfyUI keeps models until macOS "
-                         "reports pressure, and bf16 stacks are 30-100 GB)")
+                         "reports pressure, and bf16 stacks are 30-100 GB). On the host each family also "
+                         "hands its router lease back, so chat gets a turn between families")
     args = ap.parse_args()
 
     doc = json.load(open(CASES))
@@ -693,6 +796,7 @@ def main():
     out = args.out or os.path.normpath(os.path.join(SUITE, "..", "results", hid,
                                                     name + ("-mac" if args.mac_weights else "") + ".json"))
     os.makedirs(os.path.dirname(out), exist_ok=True)
+    weights = "mac (mps_swaps.json)" if args.mac_weights else "kit (exact files)"
 
     # --check / startup facts
     try:
@@ -710,6 +814,13 @@ def main():
         print(f"cases={len(cases)} missing_files={missing or 'none'}")
         ok, why = router_idle()
         print(f"router guard: {why}" + ("" if ok in (None, True) or args.force else " (would refuse; --force overrides)"))
+        bl = BenchLease(args.base, os.path.dirname(out), weights)
+        if bl.on:
+            fams = {}
+            for c in cases:
+                fams[c["family"]] = max(fams.get(c["family"], 0), bl.size_for(c))
+            print(f"router lease (budget {bl.budget:.0f} GB), GB per family: "
+                  + ", ".join(f"{f} {g}" for f, g in fams.items()))
         if cv:
             report_missing_models(args.base, cases, load_swaps(args.base)[0] if args.mac_weights else None)
         return
@@ -744,68 +855,79 @@ def main():
     blob = {"suite": "comfy", "comfyui_version": cv, "comfy_base": args.base,
             "host": hid, "hardware": hw, "kit": doc.get("kit"),
             "started": time.strftime("%F %T"), "repeat": args.repeat,
-            "weights": "mac (mps_swaps.json)" if args.mac_weights else "kit (exact files)",
+            "weights": weights,
             "unload_between": args.unload_between,
             "env": environment(args.base), "runs": runs}
+    lease = BenchLease(args.base, os.path.dirname(out), weights)
+    blob["router_lease"] = lease.on
 
     def save():
         blob["finished"] = time.strftime("%F %T")
         json.dump(blob, open(out, "w"), indent=1)
 
     save()
-    for case in cases:
-        if case["name"] in done:
-            print(f"[{case['family']}] {case['name']} ... done (resume)", flush=True)
-            continue
-        timeout = args.timeout or (6 * 3600 if case["job_type"].startswith(VIDEO_TYPES) else 1800)
-        cold = case["family"] not in seen_family
-        seen_family.add(case["family"])
-        if args.retry_contended:
-            wait_quiet(30)
-        if cold and args.unload_between:
-            try:
-                unload(args.base)
-            except Exception as e:  # noqa: BLE001
-                print(f"  (unload before {case['family']} failed: {e})", flush=True)
-        print(f"[{case['family']}] {case['name']} ... (timeout {timeout}s, cold={cold})", flush=True)
-        rec = run_case(args.base, case, timeout, port, swaps)
-        tries = []
-        while rec.get("chat_overlap") and rec["status"] == "done" and len(tries) < args.retry_contended:
-            # it shared the GPU with chat requests: not comparable. Wait for a quiet router, start cold again.
-            tries.append({k: rec.get(k) for k in ("exec_s", "wall_s", "chat_overlap")})
-            print(f"  contended ({rec['chat_overlap']} chat request(s), exec {rec.get('exec_s')}s); "
-                  f"waiting for a quiet router, then retry {len(tries)}/{args.retry_contended}", flush=True)
-            wait_quiet()
-            try:
-                unload(args.base)
-            except Exception:  # noqa: BLE001
-                pass
+    try:
+        for case in cases:
+            if case["name"] in done:
+                print(f"[{case['family']}] {case['name']} ... done (resume)", flush=True)
+                continue
+            timeout = args.timeout or (6 * 3600 if case["job_type"].startswith(VIDEO_TYPES) else 1800)
+            cold = case["family"] not in seen_family
+            seen_family.add(case["family"])
+            if cold and args.unload_between:
+                # the previous family's memory goes back to the router (lease.end unloads ComfyUI first);
+                # without a lease, just unload
+                if not lease.end():
+                    try:
+                        unload(args.base)
+                    except Exception as e:  # noqa: BLE001
+                        print(f"  (unload before {case['family']} failed: {e})", flush=True)
+            lease.hold(lease.size_for(case))
+            if args.retry_contended:
+                wait_quiet(30, own_lease=lease.id)
+            print(f"[{case['family']}] {case['name']} ... (timeout {timeout}s, cold={cold})", flush=True)
             rec = run_case(args.base, case, timeout, port, swaps)
-        if tries:
-            rec["contended_tries"] = tries
-        rec["cold"] = cold
-        runs.append(rec)
-        save()
-        for i in range(2, max(1, args.repeat) + 1):
-            if rec["status"] != "done":
-                break            # a failing case will not get faster the second time
-            print(f"  repeat {i}/{args.repeat} (warm) ...", flush=True)
-            rep = run_case(args.base, case, timeout, port, swaps)
-            rec.setdefault("repeats", []).append(
-                {k: rep.get(k) for k in ("status", "error", "wall_s", "exec_s", "mem")})
-            if rep["status"] == "done" and rep.get("wall_s") is not None:
-                rec["warm_s"] = min(rec.get("warm_s") or 1e9, rep["wall_s"])
-                if rep.get("exec_s") is not None:
-                    rec["warm_exec_s"] = min(rec.get("warm_exec_s") or 1e9, rep["exec_s"])
+            tries = []
+            while rec.get("chat_overlap") and rec["status"] == "done" and len(tries) < args.retry_contended:
+                # it shared the GPU with chat requests: not comparable. Wait for a quiet router, start cold again.
+                tries.append({k: rec.get(k) for k in ("exec_s", "wall_s", "chat_overlap")})
+                print(f"  contended ({rec['chat_overlap']} chat request(s), exec {rec.get('exec_s')}s); "
+                      f"waiting for a quiet router, then retry {len(tries)}/{args.retry_contended}", flush=True)
+                wait_quiet(own_lease=lease.id)
+                try:
+                    unload(args.base)
+                except Exception:  # noqa: BLE001
+                    pass
+                rec = run_case(args.base, case, timeout, port, swaps)
+            if tries:
+                rec["contended_tries"] = tries
+            rec["cold"] = cold
+            if lease.gb:
+                rec["lease_gb"] = lease.gb
+            runs.append(rec)
             save()
-        mem = rec.get("mem", {})
-        print(f"  -> {rec['status']} {rec.get('wall_s')}s"
-              + (f" (exec {rec['exec_s']}s)" if rec.get("exec_s") is not None else "")
-              + (f" warm {rec['warm_s']}s" if rec.get("warm_s") is not None else "")
-              + (f" sys+{mem.get('system_rise_gb')}GB" if mem.get("system_rise_gb") else "")
-              + (f" tree {mem.get('tree_peak_gb')}GB" if mem.get("tree_peak_gb") else "")
-              + (f" vram {mem.get('vram_peak_gb')}GB" if mem.get("vram_peak_gb") else "")
-              + (f" ERROR {rec['error']}" if rec.get("error") else ""), flush=True)
+            for i in range(2, max(1, args.repeat) + 1):
+                if rec["status"] != "done":
+                    break            # a failing case will not get faster the second time
+                print(f"  repeat {i}/{args.repeat} (warm) ...", flush=True)
+                rep = run_case(args.base, case, timeout, port, swaps)
+                rec.setdefault("repeats", []).append(
+                    {k: rep.get(k) for k in ("status", "error", "wall_s", "exec_s", "mem")})
+                if rep["status"] == "done" and rep.get("wall_s") is not None:
+                    rec["warm_s"] = min(rec.get("warm_s") or 1e9, rep["wall_s"])
+                    if rep.get("exec_s") is not None:
+                        rec["warm_exec_s"] = min(rec.get("warm_exec_s") or 1e9, rep["exec_s"])
+                save()
+            mem = rec.get("mem", {})
+            print(f"  -> {rec['status']} {rec.get('wall_s')}s"
+                  + (f" (exec {rec['exec_s']}s)" if rec.get("exec_s") is not None else "")
+                  + (f" warm {rec['warm_s']}s" if rec.get("warm_s") is not None else "")
+                  + (f" sys+{mem.get('system_rise_gb')}GB" if mem.get("system_rise_gb") else "")
+                  + (f" tree {mem.get('tree_peak_gb')}GB" if mem.get("tree_peak_gb") else "")
+                  + (f" vram {mem.get('vram_peak_gb')}GB" if mem.get("vram_peak_gb") else "")
+                  + (f" ERROR {rec['error']}" if rec.get("error") else ""), flush=True)
+    finally:
+        lease.end()   # also on Ctrl+C: ComfyUI unloaded, memory back to the router
 
     selected = {c["name"] for c in cases}
     n_done = sum(1 for r in runs if r.get("status") == "done" and r["case"] in selected)
