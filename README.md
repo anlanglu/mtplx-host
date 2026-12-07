@@ -473,6 +473,22 @@ needs `cryptography` in the router's Python: `/usr/bin/python3 -m pip install
 --user cryptography`; without it the endpoint answers 503 and nothing is
 stored.
 
+### Task server for other AI agents (MCP)
+
+`mtplx-tasks-mcp.py` lets Claude (claude.ai, Desktop, Code), Codex and other
+MCP clients hand text tasks to the host's models at
+`https://mtplx-host.taild96075.ts.net/tasks/mcp`. Its tools are `delegate_task`,
+`check_task`, `cancel_task` and `list_tasks`. Each task is a background chat job
+(above), submitted with the caller's own key, so classes, queueing, sealing
+and the 48 h retention are the router's. Callers sign in with
+`Authorization: Bearer <key>` or with OAuth 2.1 (DCR + PKCE, for claude.ai
+connectors). The tokens are the key sealed with `~/.mtplx/tasks-mcp.secret`,
+and nothing is stored. Runs as launchd `com.anlanglu.mtplx-tasks-mcp` (port
+8202, system Python + `cryptography`) behind three Funnel routes: `/tasks` and
+the two OAuth `/.well-known/` paths at the root, because `/` is the router's.
+Test: `/usr/bin/python3 mtplx-tasks-mcp.py selftest`. How to connect each
+client, and the owner's commands: `TASKS_MCP.md`. Security: `SECURITY.md`.
+
 ### Memory leases (image, video and 3D)
 
 Those three services are not router models, but their working sets are huge
@@ -795,6 +811,10 @@ configured during Tailscale setup. Serve config routes:
   "Video generation" above)
 - `/3d` → `http://127.0.0.1:8009` (image-to-3D job service; see
   "Image-to-3D generation" above)
+- `/tasks` → `http://127.0.0.1:8202`, plus
+  `/.well-known/oauth-protected-resource` and
+  `/.well-known/oauth-authorization-server` → the same paths on 8202 (task
+  server; see "Task server for other AI agents" above)
 
 > **Never point `/` at the static server (8199).** The model API is served by
 > the router at 8100; the Python static server cannot handle POST, so every

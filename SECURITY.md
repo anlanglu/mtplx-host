@@ -10,8 +10,10 @@ https://github.com/anlanglu/timeshare-website).
 
 ## In one paragraph
 
-Your API key never leaves your machine except in the `Authorization` header,
-and the host stores only its SHA-256 hash. From your key the host derives a
+Your API key never leaves your machine except in the `Authorization` header
+(or, if you connect an app such as claude.ai to the task server with OAuth,
+once on the host's own sign-in page; see "Task server (MCP)"), and the host
+stores only its SHA-256 hash. From your key the host derives a
 key pair. When you submit a job it keeps only the **public** half. The moment
 the job finishes, your prompt, any pictures you uploaded and the result are
 **sealed** to that public half. To open them again the host needs the private
@@ -178,6 +180,50 @@ cancelled and discarded (nothing partial is stored); "stop" cancels at once.
   waiting or 2 preemptions join the regular queue for good. A cancelled run is
   discarded; nothing partial is stored.
 * Limits: 16 unfinished jobs per key, 64 across the host, 200 stored per key.
+
+## Task server (MCP)
+
+`mtplx-tasks-mcp.py` (port 8202, public at `/tasks/mcp`) lets other AI agents
+(Claude, Codex, ...) hand a text task to the host's models. Guide:
+`TASKS_MCP.md`.
+
+* **A task is a background chat job.** The server submits it to
+  `POST /v1/chat/jobs` with the caller's own key, so everything in "Background
+  chat jobs" above applies unchanged: plain on disk while queued or running,
+  sealed to the caller's key when it finishes, deleted 48 hours later, and
+  readable only with that key. Usage is logged under the caller's key name.
+* **The server keeps nothing.** No task text, keys, tokens or client list on
+  disk. The task and the answer pass through its memory while a tool call
+  runs. Its log (`~/.mtplx/logs/tasks-mcp.log`) holds the path, status,
+  timing, the task id, model and length, and an 8-hex-digit tag derived from
+  a SHA-256 hash of the key. It never holds text, keys or tokens.
+* **Two ways to sign in.** (1) The header `Authorization: Bearer <key>`, as
+  for chat. (2) OAuth 2.1, for clients that cannot send a header (claude.ai
+  and Claude Desktop custom connectors). With OAuth, the person types their key
+  into the host's sign-in page (`/tasks/oauth/authorize`, served from this
+  host, with framing blocked). The app then receives tokens, not the key.
+* **What an OAuth token is.** Client ids, authorization codes, access tokens
+  (24 h) and refresh tokens (90 days) are JSON sealed with AES-256-GCM under a
+  key derived from `~/.mtplx/tasks-mcp.secret` (32 random bytes, mode 0600,
+  made on first start). Each kind has its own associated data, so a code
+  cannot be used as a token. A token holds the person's router key in
+  encrypted form. The app that stores it (for claude.ai, Anthropic's servers)
+  cannot read the key, but the host can. So **someone holding a token and the
+  host's secret file has the key**. A token alone works only on the task
+  server, for 24 hours (refresh: 90 days).
+* **PKCE is mandatory** (S256 only). Codes live 10 minutes and are
+  single-use. Refresh tokens are tied to the app they were issued to. Apps that
+  registered with a client secret must present it. Redirect addresses must be
+  `https`, loopback `http`, or an app's own URL scheme, and they must match
+  the registration exactly (any port on loopback, per RFC 8252). Wrong keys
+  on the sign-in page are slowed to 1 per second, with at most 10 per address
+  per 10 minutes.
+* **Revocation.** Every request re-checks the key with the router (cached
+  60 s), so `key rm` cuts off a person's header access and all of their
+  tokens. Deleting the secret file and restarting the service signs out every
+  OAuth connection at once. Header users are not affected.
+* **Not protected:** the same as for background chat jobs. Also, a token
+  copied out of an app can start tasks as that person until it expires.
 
 ## Chat
 
