@@ -25,22 +25,23 @@ usage:
   comfy_bench.py --base URL --out FILE --timeout S --force
 
 Fairness rules (same spirit as media.py):
-  - the host's router must be idle (no active requests, empty queue, no
-    leases) unless --force; Sean's machine has no router, so the guard
-    skips itself when port 8100 does not answer;
-  - on the host the run goes through the router's memory budget: it holds a
-    router lease while ComfyUI works (the same MemoryLease the kit's MCP takes
-    for friends' jobs), sized per family from this host's earlier measured
-    peaks, so the router evicts chat models to make room and holds chat back
-    while memory is short. At the end (and between families with
-    --unload-between) ComfyUI is unloaded first, then the lease released;
+  - on the host the run takes the router's whole memory budget as a lease
+    (the same MemoryLease the kit's MCP takes for friends' jobs) and holds it
+    to the end: the router lets running chat requests finish, unloads the chat
+    models, and queues chat, friends' ComfyUI jobs and the media services
+    until the run ends (a contended result would mean running it all again).
+    At the end, also on Ctrl+C, ComfyUI is unloaded, then the lease released;
+  - without the lease client but with a router (this suite copied elsewhere on
+    the host), the router must be idle at start (no active requests, empty
+    queue, no leases) unless --force; Sean's machine has no router, so both
+    skip themselves when port 8100 does not answer;
   - ComfyUI's own queue must be empty before each case;
   - cases run grouped by family (cases.json order) so model swaps are
     minimal; the first case of each family is recorded `cold: true`
     (it pays the model load — compare warm numbers, or run --resume
     twice and keep the second run).
 """
-import argparse, copy, glob, hashlib, json, os, platform, re, subprocess, sys
+import argparse, copy, hashlib, json, os, platform, re, subprocess, sys
 import threading, time, urllib.request, urllib.parse, uuid
 
 SUITE = os.path.dirname(os.path.abspath(__file__))
@@ -659,83 +660,61 @@ def router_idle(own_lease=None):
     return True, "idle"
 
 
-LEASE_DEFAULT_GB = {"image": 32.0, "video": 64.0}   # the kit MCP's lease sizes for friends' jobs
-
-
-def measured_peaks(results_dir, weights):
-    """The largest ComfyUI tree peak (GB) this host measured per family in earlier runs with the same
-    weights (results files written by this script)."""
-    peak = {}
-    for f in glob.glob(os.path.join(results_dir, "comfy-*.json")):
-        try:
-            d = json.load(open(f))
-        except Exception:  # noqa: BLE001
-            continue
-        if (d.get("weights") or "kit (exact files)") != weights:
-            continue
-        for r in d.get("runs") or []:
-            gb = (r.get("mem") or {}).get("tree_peak_gb")
-            if r.get("status") == "done" and gb:
-                peak[r["family"]] = max(peak.get(r["family"], 0.0), gb)
-    return peak
+LEASE_WAIT_S = 900    # running chat requests finish first; a 150k-token prefill takes minutes
 
 
 class BenchLease:
-    """Host only: run the benchmark through the router's memory budget. ComfyUI lives outside the
-    router, so without a lease the router loads chat models into memory ComfyUI is using (and macOS
-    compresses ComfyUI's models to fit them). With one, the router evicts idle chat models to make
-    room and holds chat requests back while memory is short, as for friends' kit jobs. Does nothing
-    where there is no router or no lease client (Sean's machine)."""
+    """Host only: the benchmark takes the router's WHOLE memory budget for the entire run, so nothing
+    shares the machine with it. The router lets running chat requests finish, unloads the chat models
+    and then grants it; until it is released, chat requests, friends' ComfyUI jobs and the media
+    services wait in the router's queue. A contended result would mean running the benchmark again,
+    which disrupts more than one blocking run. Does nothing where there is no router or no lease
+    client (Sean's machine)."""
 
-    def __init__(self, base, results_dir, weights):
+    def __init__(self, base):
         st = router_status() if MemoryLease else None
         self.on = st is not None
         self.base, self.budget = base, (st or {}).get("budget_gb")
-        self.peaks = measured_peaks(results_dir, weights) if self.on else {}
-        self.lease, self.gb = None, 0.0
+        self.lease = None
 
     @property
     def id(self):
         return self.lease.lease_id if self.lease else None
 
-    def size_for(self, case):
-        """Measured family peak +10%, or the kit's default for the job type; at most the router budget."""
-        if case["family"] in self.peaks:
-            gb = self.peaks[case["family"]] * 1.1
-        else:
-            gb = LEASE_DEFAULT_GB["video" if case["job_type"].startswith(VIDEO_TYPES) else "image"]
-        return round(min(gb, self.budget or gb))
-
-    def hold(self, gb):
-        """Hold at least gb, waiting for the router to grant it (it evicts idle chat models first)."""
-        if not self.on or (self.lease and gb <= self.gb):
-            return
-        if self.lease:          # a bigger family next: re-lease at the new size (the models stay loaded)
-            self.lease.release()
-            self.lease, self.gb = None, 0.0
-        print(f"  router lease: asking for {gb} GB", flush=True)
-        lease = MemoryLease("comfy-bench", gb)
+    def hold(self):
+        """Block until the router grants the whole budget. False if it did not within LEASE_WAIT_S."""
+        if not self.on or self.lease:
+            return True
+        # The router grants only when macOS has the memory free too (budget + its margin), and
+        # ComfyUI's models sit outside the router: unload them first, or the grant waits on them.
+        if wait_queue_empty(self.base, 10):
+            try:
+                unload(self.base)
+            except Exception as e:  # noqa: BLE001
+                print(f"(unload before the lease failed: {e})", flush=True)
+        print(f"router lease: asking for the whole budget ({self.budget:.0f} GB); the router lets running "
+              "chat requests finish and unloads the chat models first ...", flush=True)
+        t0 = time.time()
+        lease = MemoryLease("comfy-bench", self.budget, wait_timeout_s=LEASE_WAIT_S)
         if lease.acquire() and lease.lease_id:
-            self.lease, self.gb = lease, gb
-            print(f"  router lease: {gb} GB granted", flush=True)
-        else:
-            print("  router lease: not granted (router timed out or did not answer); running without", flush=True)
+            self.lease = lease
+            print(f"router lease: granted after {time.time() - t0:.0f}s; chat and other jobs wait until "
+                  "the run ends", flush=True)
+            return True
+        return False
 
     def end(self):
         """Hand the memory back. The lease is only the router's bookkeeping and ComfyUI keeps its models
-        until told, so unload ComfyUI first, then release. True if ComfyUI was unloaded."""
+        until told, so unload ComfyUI first, then release."""
         if self.lease is None:
-            return False
-        ok = True
+            return
         try:
             unload(self.base)
         except Exception as e:  # noqa: BLE001
-            ok = False
-            print(f"  (unload before releasing the lease failed: {e})", flush=True)
+            print(f"(unload before releasing the lease failed: {e})", flush=True)
         self.lease.release()
-        self.lease, self.gb = None, 0.0
-        print("  router lease: released", flush=True)
-        return ok
+        self.lease = None
+        print("router lease: released; chat resumes", flush=True)
 
 
 # --------------------------------------------------------------------- main
@@ -765,8 +744,7 @@ def main():
     ap.add_argument("--unload-between", action="store_true",
                     help="unload ComfyUI's models (POST /free) before each family's cold case, so a family never "
                          "pays for the previous one's memory (unified memory: ComfyUI keeps models until macOS "
-                         "reports pressure, and bf16 stacks are 30-100 GB). On the host each family also "
-                         "hands its router lease back, so chat gets a turn between families")
+                         "reports pressure, and bf16 stacks are 30-100 GB)")
     args = ap.parse_args()
 
     doc = json.load(open(CASES))
@@ -795,7 +773,7 @@ def main():
             else "comfy-quick" if args.quick else "comfy-all")
     out = args.out or os.path.normpath(os.path.join(SUITE, "..", "results", hid,
                                                     name + ("-mac" if args.mac_weights else "") + ".json"))
-    os.makedirs(os.path.dirname(out), exist_ok=True)
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)   # --out may be a bare file name
     weights = "mac (mps_swaps.json)" if args.mac_weights else "kit (exact files)"
 
     # --check / startup facts
@@ -814,20 +792,18 @@ def main():
         print(f"cases={len(cases)} missing_files={missing or 'none'}")
         ok, why = router_idle()
         print(f"router guard: {why}" + ("" if ok in (None, True) or args.force else " (would refuse; --force overrides)"))
-        bl = BenchLease(args.base, os.path.dirname(out), weights)
+        bl = BenchLease(args.base)
         if bl.on:
-            fams = {}
-            for c in cases:
-                fams[c["family"]] = max(fams.get(c["family"], 0), bl.size_for(c))
-            print(f"router lease (budget {bl.budget:.0f} GB), GB per family: "
-                  + ", ".join(f"{f} {g}" for f, g in fams.items()))
+            print(f"router lease: the run will hold the whole budget ({bl.budget:.0f} GB); chat and other "
+                  "jobs wait until it ends")
         if cv:
             report_missing_models(args.base, cases, load_swaps(args.base)[0] if args.mac_weights else None)
         return
     if missing:
         sys.exit(f"missing files: {missing}")
 
-    if not args.force:
+    lease = BenchLease(args.base)
+    if not lease.on and not args.force:   # with a lease the router itself waits for running requests
         ok, why = router_idle()
         if ok is False:
             sys.exit(f"router not idle ({why}); run when the host is idle or pass --force")
@@ -851,15 +827,18 @@ def main():
     done = {r["case"] for r in prev if r.get("status") == "done"}
     seen_family = {r["family"] for r in prev}
 
+    if not lease.hold():
+        sys.exit(f"the router did not grant the whole budget within {LEASE_WAIT_S // 60} min "
+                 "(see its log: memory still in use, or a long chat request); nothing was run")
+
     runs = list(prev)
     blob = {"suite": "comfy", "comfyui_version": cv, "comfy_base": args.base,
             "host": hid, "hardware": hw, "kit": doc.get("kit"),
             "started": time.strftime("%F %T"), "repeat": args.repeat,
             "weights": weights,
             "unload_between": args.unload_between,
+            "router_lease": f"whole budget ({lease.budget:.0f} GB) for the run" if lease.lease else None,
             "env": environment(args.base), "runs": runs}
-    lease = BenchLease(args.base, os.path.dirname(out), weights)
-    blob["router_lease"] = lease.on
 
     def save():
         blob["finished"] = time.strftime("%F %T")
@@ -874,17 +853,13 @@ def main():
             timeout = args.timeout or (6 * 3600 if case["job_type"].startswith(VIDEO_TYPES) else 1800)
             cold = case["family"] not in seen_family
             seen_family.add(case["family"])
-            if cold and args.unload_between:
-                # the previous family's memory goes back to the router (lease.end unloads ComfyUI first);
-                # without a lease, just unload
-                if not lease.end():
-                    try:
-                        unload(args.base)
-                    except Exception as e:  # noqa: BLE001
-                        print(f"  (unload before {case['family']} failed: {e})", flush=True)
-            lease.hold(lease.size_for(case))
             if args.retry_contended:
                 wait_quiet(30, own_lease=lease.id)
+            if cold and args.unload_between:
+                try:
+                    unload(args.base)
+                except Exception as e:  # noqa: BLE001
+                    print(f"  (unload before {case['family']} failed: {e})", flush=True)
             print(f"[{case['family']}] {case['name']} ... (timeout {timeout}s, cold={cold})", flush=True)
             rec = run_case(args.base, case, timeout, port, swaps)
             tries = []
@@ -902,8 +877,6 @@ def main():
             if tries:
                 rec["contended_tries"] = tries
             rec["cold"] = cold
-            if lease.gb:
-                rec["lease_gb"] = lease.gb
             runs.append(rec)
             save()
             for i in range(2, max(1, args.repeat) + 1):
@@ -926,6 +899,12 @@ def main():
                   + (f" tree {mem.get('tree_peak_gb')}GB" if mem.get("tree_peak_gb") else "")
                   + (f" vram {mem.get('vram_peak_gb')}GB" if mem.get("vram_peak_gb") else "")
                   + (f" ERROR {rec['error']}" if rec.get("error") else ""), flush=True)
+    except KeyboardInterrupt:
+        try:   # stop the case ComfyUI is running (ours: its queue was empty before each case)
+            http(args.base, "POST", "/interrupt", body={}, timeout=10, resp_raw=True)
+        except Exception:  # noqa: BLE001
+            pass
+        raise
     finally:
         lease.end()   # also on Ctrl+C: ComfyUI unloaded, memory back to the router
 
