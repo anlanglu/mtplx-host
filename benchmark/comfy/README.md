@@ -93,8 +93,12 @@ compare warm numbers, or run twice with `--resume` and keep the second run.
 
 ## Running on Sean's side
 
-**Ready-made package and instructions: `SEAN.md`** (also zipped as
-`~/local_ai_host/sean-comfy-bench.zip`). The runner records, per case, the cold first run and
+**Ready-made package and instructions: `SEAN.md`**, now for the full 21-case run with
+`--unload-between`, to match `comfy-all-mac.json` (zipped as
+`~/local_ai_host/sean-comfy-bench-full.zip`; the 2026-12-05 quick-run package was
+`sean-comfy-bench.zip`). `--check` also lists model files a case loads that his ComfyUI does not
+have (`/models/<folder>` listings, after the same graph preparation as a run), and a real run
+prints the same list as a warning. The runner records, per case, the cold first run and
 (with `--repeat 2`) a warm second run (`warm_s`), ComfyUI's own execution time (`exec_s`, from
 the history timestamps: load + sampling + decode, no upload or queue wait), and the
 environment (`env`: ComfyUI's `/system_stats` incl. launch flags and torch version, plus the

@@ -449,6 +449,58 @@ def swap_weights(graph, swaps):
     return sorted(set(done))
 
 
+MODEL_EXT = (".safetensors", ".sft", ".pth", ".pt", ".ckpt", ".bin", ".gguf")
+
+
+def comfy_model_files(base):
+    """Basenames of every model file this ComfyUI can see, across all of its model folders."""
+    try:
+        folders = http(base, "GET", "/models", timeout=15) or list(MODEL_FOLDERS)
+    except Exception:  # noqa: BLE001 — a ComfyUI without the folder list
+        folders = list(MODEL_FOLDERS)
+    have = set()
+    for folder in folders:
+        try:
+            have.update(os.path.basename(f.replace("\\", "/"))
+                        for f in http(base, "GET", "/models/" + folder, timeout=15) or [])
+        except Exception:  # noqa: BLE001
+            pass
+    return have
+
+
+def missing_models(cases, have, swaps=None):
+    """{case: [model files its graph loads that this ComfyUI does not have]}, so a long run can say up
+    front which cases will fail. Same graph preparation as run_case (values, strength-0 LoRAs, swaps)."""
+    out = {}
+    for case in cases:
+        try:
+            g = apply_values(json.load(open(os.path.join(SUITE, case["file"]))), case,
+                             {**case["values"], **{p: "fixture.png" for p in case.get("images", {})}})
+        except Exception as e:  # noqa: BLE001
+            out[case["name"]] = [f"(graph not readable: {e})"]
+            continue
+        drop_zero_strength_loras(g)
+        if swaps:
+            swap_weights(g, swaps)
+        need = {v for n in g.values() for v in (n.get("inputs") or {}).values()
+                if isinstance(v, str) and v.lower().endswith(MODEL_EXT)}
+        gone = sorted(v for v in need if os.path.basename(v.replace("\\", "/")) not in have)
+        if gone:
+            out[case["name"]] = gone
+    return out
+
+
+def report_missing_models(base, cases, swaps=None):
+    gone = missing_models(cases, comfy_model_files(base), swaps)
+    if not gone:
+        print("model files: all present")
+    else:
+        print(f"model files missing, {len(gone)} case(s) will fail:")
+        for name, files in gone.items():
+            print(f"  {name}: {', '.join(files)}")
+    return gone
+
+
 def run_case(base, case, timeout_s, port, swaps=None):
     t0 = time.time()
     rec = {"case": case["name"], "family": case["family"], "job_type": case["job_type"],
@@ -658,6 +710,8 @@ def main():
         print(f"cases={len(cases)} missing_files={missing or 'none'}")
         ok, why = router_idle()
         print(f"router guard: {why}" + ("" if ok in (None, True) or args.force else " (would refuse; --force overrides)"))
+        if cv:
+            report_missing_models(args.base, cases, load_swaps(args.base)[0] if args.mac_weights else None)
         return
     if missing:
         sys.exit(f"missing files: {missing}")
@@ -672,6 +726,10 @@ def main():
         swaps, absent = load_swaps(args.base)
         print(f"mac weights: {len(swaps)} swap(s) available"
               + (f"; not on this ComfyUI (kit file kept): {', '.join(sorted(absent.values()))}" if absent else ""))
+    try:
+        report_missing_models(args.base, cases, swaps)   # a warning only: those cases record their error
+    except Exception as e:  # noqa: BLE001
+        print(f"(model file check skipped: {e})")
 
     prev = []
     if args.resume and os.path.isfile(out):
