@@ -20,7 +20,9 @@ The kit itself is not needed at runtime.
 | `cases.json` | the bench definition: 21 cases, fixed values + registry targets, fixtures, Sean's `typical_seconds` estimates. Generated — edit `make_cases.py`, not this. |
 | `make_cases.py` | regenerates `cases.json` from a kit checkout (`--kit DIR`, default `$COMFY_KIT` or `~/Downloads/comfyui-agent-kit-v2`). Re-run after a kit update and commit the diff. |
 | `comfy_bench.py` | the runner. Stdlib-only, Python 3.10+, macOS **and** Windows. Talks to ComfyUI's HTTP API (`--base`, default `http://127.0.0.1:8188`) — no MCP needed. |
-| `fetch_models.sh` | host-side: downloads every model file the 21 workflows need (~230 GB) into `~/.mtplx/comfyui/ComfyUI/models`. `--check` lists what is missing. |
+| `fetch_models.sh` | host-side: downloads every model file the 21 workflows need (~230 GB) into `~/.mtplx/comfyui/ComfyUI/models`. `--check` lists what is missing. `--repo OWNER/NAME --to DIR` mirrors one whole Hugging Face repo with the same parallel chunks. |
+| `mlx_bench.py` | runs the Qwen 2.1, Fibo 2.0 dev and Ideogram 4 quick cases on **mflux (MLX)** instead of ComfyUI: same prompts, sizes, steps, guidance, seed. Writes comfy_bench-shaped JSON and the images. See "MLX (mflux) instead of ComfyUI" below. |
+| `mlx_from_comfy.py` | builds the official Hugging Face folders mflux loads from the ComfyUI files already on disk (renames, splits fused weights, trims padding), checks sampled bytes bit for bit against the repo, and downloads only what has no local twin. Resumable, SHA-256 checked. |
 | `compare.py` | joins two result files (ours + Sean's) into a markdown table + JSON. |
 | `mps_swaps.json` | `--mac-weights`: kit file → the same model in bf16 (what MPS runs natively). |
 | `mps_bf16.py` | decodes an fp8 / int8 / w4a8 file into a bf16 copy once (`*.mps_bf16.safetensors`), for models with no published bf16. Run with ComfyUI's python. |
@@ -236,6 +238,57 @@ Notes on the new numbers:
   compute. Sean's whole case takes 21 s, so his GPU is >11× faster per step.
 - The remaining 2–13× is hardware: per-step diffusion compute (M5 Max GPU vs RTX 5090) plus model
   loads from disk on every cold case.
+
+### MLX (mflux) instead of ComfyUI (2026-12-06, evening)
+
+Question: do the same models run faster on Apple's own ML framework (MLX, via
+[mflux](https://github.com/filipstrand/mflux) 0.24.0) than in ComfyUI on PyTorch's MPS backend?
+Same model, prompt, size, steps, guidance and seed on both. MLX draws different noise for a given
+seed, so compositions differ the way two seeds do; what has to match is quality.
+
+mflux loads the **official** Hugging Face folders (Qwen/Qwen-Image-2.1, briaai/Fibo-2.0-dev,
+ideogram-ai/ideogram-4-fp8; the last two are gated, accept once with the host's HF account).
+`mlx_from_comfy.py` builds the first two from the ComfyUI files already on disk: Comfy-Org
+stores the same weights fused (gate+up, qkv) and padded to kernel-friendly sizes, and the script
+splits and trims them back and checks sampled bytes bit for bit against the repo (Fibo: 246
+tensors identical; only the VAEs downloaded). Ideogram had to be downloaded whole (27 GB):
+Comfy-Org re-quantized it (one fp8 scale per tensor instead of per channel), so it is the same
+model but not the same bytes.
+
+```sh
+python3 -m venv ~/.mtplx/mflux/.venv && ~/.mtplx/mflux/.venv/bin/pip install mflux==0.24.0
+~/.mtplx/mflux/.venv/bin/python benchmark/comfy/mlx_from_comfy.py --list
+~/.mtplx/mflux/.venv/bin/python benchmark/comfy/mlx_from_comfy.py fibo-2.0-dev      # --check-only to just compare
+python3 benchmark/comfy/mlx_bench.py --only qwen_2_1_quality_text_to_image --retry-contended 3
+python3 benchmark/comfy/mlx_bench.py --force --only fibo_2_0_dev_text_to_image     # busy router: pair it (below)
+```
+
+mflux lives in its own venv on purpose: installing it into ComfyUI's would downgrade transformers
+(5.26 → 5.24.1) under the kit's nodes.
+
+Results: `../results/M5Max-128GB/mlx-vs-comfy.json` (Ideogram ComfyUI rounds 1–2 had no MLX
+partner, as the transformer was still downloading; the table uses the paired rounds 3–4).
+
+| case | ComfyUI (tuned) | mflux (MLX) | conditions | images |
+|---|---|---|---|---|
+| qwen 2.1 quality t2i | 51.3 s | **43.2 s** (−16%), peak 60 GB | both clean (no chat overlap) | same quality |
+| fibo 2.0 dev t2i | 391.5, 368.1 s (avg 380) | 377.0, 386.9 s (avg 382) | paired, chat load on both (8–15 overlapping requests) | same quality |
+| ideogram v4 t2i | 195.9, 204.9 s (avg 200) | 204.9, 187.1 s (avg 196), peak 32 GB | paired, chat load (1–4 overlapping requests) | same quality, same quirk (below) |
+
+Fibo and Ideogram are ties: per step, MLX and MPS run these models at the same speed. Only
+Qwen gains (16%), and that is too little to justify a second engine on its own. The big win on
+this host was the weight format and launch flags ("Speeding up our side" above), not the engine;
+what remains is the GPU itself.
+
+Ideogram quirk: with this prompt ("clean product photo", plain background) Ideogram 4 sometimes
+paints a grey-white checkerboard, the usual "transparent background" pattern, where the
+background should be. It shows on both engines: ComfyUI at seeds 12345 and 1 (also on Dec 5,
+before the launch flags), mflux at seed 2, out of 4 seeds each. It comes from the model, not the
+engine or Comfy-Org's re-quantized weights.
+**Paired runs:** that evening the router never had a quiet minute (248 chat requests in two hours,
+longest gap 29 s), so `mlx_bench.py --force` / `comfy_bench.py --force` ran back to back, order
+flipped each round, so both engines shared the same load. Absolute times are inflated (Fibo
+380 s vs 254 s clean); the comparison between them holds.
 
 Rule: try the kit's exact file first (same weights = fairest comparison);
 only when MPS fails or falls back to CPU, download the family's fp16/bf16

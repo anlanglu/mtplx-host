@@ -134,13 +134,32 @@ PTH_URL="https://github.com/Xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESR
 
 CHECK=0
 WANT=""
-for a in "$@"; do
-  case "$a" in
+REPO=""
+TO=""
+while [ $# -gt 0 ]; do
+  case "$1" in
     --check) CHECK=1 ;;
+    # --repo OWNER/NAME --to DIR: mirror a whole HF repo (every file, same paths) into DIR with
+    # the same parallel-chunk downloader, e.g. a diffusers repo for mflux to load as a local path.
+    --repo) REPO="${2:?--repo needs OWNER/NAME}"; shift ;;
+    --to) TO="${2:?--to needs a folder}"; shift ;;
     all) WANT="" ;;
-    *) WANT="$WANT $a" ;;
+    *) WANT="$WANT $1" ;;
   esac
+  shift
 done
+if [ -n "$REPO" ]; then
+  [ -n "$TO" ] || { echo "--repo needs --to DIR" >&2; exit 2; }
+  MODELS="$TO"
+  WANT="repo"           # only this repo's files: no flux_fill / extras .pth side downloads into DIR
+  FILES=()
+  while IFS= read -r p; do
+    [ -n "$p" ] && FILES+=("repo|$REPO|$p|")
+  done < <(curl -s -m 60 ${AUTH_HDR:+-H @"$AUTH_HDR"} "https://huggingface.co/api/models/$REPO/tree/main?recursive=true" \
+           | python3 -c 'import json,sys; [print(x["path"]) for x in json.load(sys.stdin) if x.get("type") == "file"]')
+  [ ${#FILES[@]} -gt 0 ] || { echo "no files listed for $REPO (gated and not accepted? typo?)" >&2; exit 1; }
+  echo "$REPO: ${#FILES[@]} files -> $TO" >&2
+fi
 
 wanted() { # family -> 0 when in scope (bash 3.2 safe: no empty-array expansion)
   [ -z "$WANT" ] && return 0
@@ -244,8 +263,8 @@ fetch_one() { # repo path dest -> 0 ok
     [ "$n" -gt "$MAX_PAR" ] && n="$MAX_PAR"
     [ "$n" -lt 1 ] && n=1
     chunk=$(( (total + n - 1) / n ))
-    nips=$(printf '%s\n' $ips | grep -c . 2>/dev/null || echo 0)
-    [ "$nips" -lt 1 ] && nips=0
+    nips=$(printf '%s\n' $ips | grep -c . 2>/dev/null)   # grep -c prints 0 itself on no match
+    nips=${nips:-0}
     sets=$nips; [ "$sets" -lt 1 ] && sets=1
     parts="$target.parts"; rm -rf "$parts"; mkdir -p "$parts"
     log "   $path: $((total/1024/1024)) MB in $n parallel chunk(s) over $sets connection set(s), attempt $try"

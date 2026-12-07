@@ -1,0 +1,233 @@
+{
+ "suite": "mlx-vs-comfy",
+ "date": "2026-12-06",
+ "engine_mlx": {
+  "mflux": "0.24.0",
+  "mlx": "0.32.5"
+ },
+ "host": "M5Max-128GB",
+ "hardware": {
+  "chip": "Apple M5 Max",
+  "ram_gb": 128
+ },
+ "doc": "MLX (mflux) vs tuned ComfyUI (--use-pytorch-cross-attention --gpu-only, --mac-weights, cold per case). qwen: both clean (comfyui number from comfy-quick-mac.json). fibo/ideogram: paired runs under the same chat load (the router had no quiet minute), order M C C M; absolute times inflated, the comparison holds.",
+ "clean": [
+  {
+   "case": "qwen_2_1_quality_text_to_image",
+   "family": "qwen_image_2_1",
+   "job_type": "t2i",
+   "seed": 12345,
+   "values": {
+    "prompt": "A red ceramic teapot on a wooden table, studio light",
+    "negative_prompt": "",
+    "seed": 12345,
+    "size_aspect_ratio": "1:1 (Square)",
+    "size_megapixels": 1,
+    "prompt_enhancer_on": false,
+    "steps": 25,
+    "cfg": 1,
+    "region_enabled": false,
+    "sampler": "euler",
+    "scheduler": "simple",
+    "denoise": 1
+   },
+   "engine": "mflux",
+   "status": "done",
+   "error": null,
+   "outputs": [
+    "~/.mtplx/mflux/out/qwen_2_1_quality_text_to_image.png"
+   ],
+   "notes": [
+    "1:1 1MP = 1024x1024 (ComfyUI ResolutionSelector, multiple 8); guidance 1 = no negative pass, as cfg 1"
+   ],
+   "cli": [
+    "mflux-generate-qwen-2.1",
+    "--model",
+    "~/.mtplx/mflux/models/Qwen-Image-2.1",
+    "--base-model",
+    "qwen-image-2.1",
+    "--seed",
+    "12345",
+    "--output",
+    "~/.mtplx/mflux/out/qwen_2_1_quality_text_to_image.png",
+    "--prompt",
+    "A red ceramic teapot on a wooden table, studio light",
+    "--steps",
+    "25",
+    "--guidance",
+    "1.0",
+    "--width",
+    "1024",
+    "--height",
+    "1024"
+   ],
+   "mem": {
+    "sampler": "macos-time",
+    "peak_footprint_gb": 60.28
+   },
+   "exec_s": 43.2,
+   "wall_s": 43.2,
+   "chat_overlap": 0
+  }
+ ],
+ "pairs": [
+  {
+   "engine": "comfyui",
+   "round": 1,
+   "case": "fibo_2_0_dev_text_to_image",
+   "exec_s": 391.5,
+   "chat_overlap": 8,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 31.36,
+    "gpu_alloc_peak_gb": 90.98,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 25.81
+   },
+   "outputs": [
+    "bench/fibo_2_0_dev_text_to_image_00006_.png"
+   ]
+  },
+  {
+   "engine": "comfyui",
+   "round": 2,
+   "case": "fibo_2_0_dev_text_to_image",
+   "exec_s": 368.1,
+   "chat_overlap": 10,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 46.63,
+    "gpu_alloc_peak_gb": 108.27,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 29.15
+   },
+   "outputs": [
+    "bench/fibo_2_0_dev_text_to_image_00007_.png"
+   ]
+  },
+  {
+   "engine": "comfyui",
+   "round": 1,
+   "case": "ideogram_v4_text_to_image",
+   "exec_s": 225.8,
+   "chat_overlap": 4,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 45.56,
+    "gpu_alloc_peak_gb": 112.24,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 32.88
+   },
+   "outputs": [
+    "bench/ideogram_v4_text_to_image_00006_.png"
+   ]
+  },
+  {
+   "engine": "comfyui",
+   "round": 2,
+   "case": "ideogram_v4_text_to_image",
+   "exec_s": 213.4,
+   "chat_overlap": 5,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 43.7,
+    "gpu_alloc_peak_gb": 115.49,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 34.56
+   },
+   "outputs": [
+    "bench/ideogram_v4_text_to_image_00007_.png"
+   ]
+  },
+  {
+   "engine": "comfyui",
+   "round": 3,
+   "case": "ideogram_v4_text_to_image",
+   "exec_s": 195.9,
+   "chat_overlap": 3,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 40.75,
+    "gpu_alloc_peak_gb": 94.68,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 37.56
+   },
+   "outputs": [
+    "bench/ideogram_v4_text_to_image_00008_.png"
+   ]
+  },
+  {
+   "engine": "comfyui",
+   "round": 4,
+   "case": "ideogram_v4_text_to_image",
+   "exec_s": 204.9,
+   "chat_overlap": 4,
+   "mem": {
+    "sampler": "macos",
+    "system_rise_gb": 35.8,
+    "gpu_alloc_peak_gb": 94.26,
+    "vram_peak_gb": null,
+    "tree_peak_gb": 35.63
+   },
+   "outputs": [
+    "bench/ideogram_v4_text_to_image_00009_.png"
+   ]
+  },
+  {
+   "engine": "mflux",
+   "round": 1,
+   "case": "fibo_2_0_dev_text_to_image",
+   "exec_s": 377.0,
+   "chat_overlap": 12,
+   "mem": {
+    "sampler": "macos-time",
+    "peak_footprint_gb": 28.92
+   },
+   "outputs": [
+    "~/.mtplx/mflux/out/fibo_2_0_dev_text_to_image.png"
+   ]
+  },
+  {
+   "engine": "mflux",
+   "round": 2,
+   "case": "fibo_2_0_dev_text_to_image",
+   "exec_s": 386.9,
+   "chat_overlap": 15,
+   "mem": {
+    "sampler": "macos-time",
+    "peak_footprint_gb": 28.93
+   },
+   "outputs": [
+    "~/.mtplx/mflux/out/fibo_2_0_dev_text_to_image.png"
+   ]
+  },
+  {
+   "engine": "mflux",
+   "round": 3,
+   "case": "ideogram_v4_text_to_image",
+   "exec_s": 204.9,
+   "chat_overlap": 3,
+   "mem": {
+    "sampler": "macos-time",
+    "peak_footprint_gb": 32.41
+   },
+   "outputs": [
+    "~/.mtplx/mflux/out/ideogram_v4_text_to_image.png"
+   ]
+  },
+  {
+   "engine": "mflux",
+   "round": 4,
+   "case": "ideogram_v4_text_to_image",
+   "exec_s": 187.1,
+   "chat_overlap": 1,
+   "mem": {
+    "sampler": "macos-time",
+    "peak_footprint_gb": 32.42
+   },
+   "outputs": [
+    "~/.mtplx/mflux/out/ideogram_v4_text_to_image.png"
+   ]
+  }
+ ]
+}
