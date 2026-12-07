@@ -233,7 +233,6 @@ all_req_records = []
 for recs in port_records.values():
     all_req_records.extend(recs)
 
-req_durations = [safe_float(r, "request_elapsed_s") for r in all_req_records if safe_float(r, "request_elapsed_s") > 0]
 req_ttft = [safe_float(r, "ttft_s") for r in all_req_records if safe_float(r, "ttft_s") > 0]
 req_prompt_tps = [safe_float(r, "prompt_tps") for r in all_req_records if safe_float(r, "prompt_tps") > 0]
 req_decode_tps = [safe_float(r, "decode_tok_s") for r in all_req_records if safe_float(r, "decode_tok_s") > 0]
@@ -461,7 +460,29 @@ data["throughput"] = {
 
 data["hourly"] = {"labels": sorted_hours, "values": [hourly_requests.get(h, 0) for h in sorted_hours]}
 
-data["duration"] = {"hist": hist(req_durations, 20, 40)}
+# "How long answers take": per request, the router's duration_s (arrival to last word, so any wait
+# in line is included), split by whether the request waited. The wait comes from the request's
+# "admitted" line (same seq and request_start). "Started right away" means admitted within 1 s, the
+# same line the "Waiting in line" card draws. The few done lines without an admitted line (older
+# logs) have no known wait and are left out of the split.
+_wait_of = {}
+for r in usage_records:
+    if r.get("status") == "admitted":
+        rs, at = safe_float(r, "request_start"), safe_float(r, "admission_time")
+        if rs > 0 and at > 0:
+            _wait_of[(r.get("seq"), rs)] = at - rs
+_dur_quick, _dur_waited = [], []
+for r in done_records:
+    _d = safe_float(r, "duration_s")
+    _w = _wait_of.get((r.get("seq"), safe_float(r, "request_start")))
+    if _d > 0 and _w is not None:
+        (_dur_waited if _w >= 1 else _dur_quick).append(_d)
+_dq, _dw = hist(_dur_quick, 20, 40), hist(_dur_waited, 20, 40)
+data["duration"] = {
+    "hist": {"labels": _dq["labels"], "values": [a + b for a, b in zip(_dq["values"], _dw["values"])]},
+    "quick": _dq["values"],      # started right away (admitted within 1 s)
+    "waited": _dw["values"],     # waited 1 s or more before the model started
+}
 
 # ── context sizes per request (router usage.jsonl "done" lines) ─────────────
 # New lines carry real_prompt (engine-counted), est_prompt (router estimate),
