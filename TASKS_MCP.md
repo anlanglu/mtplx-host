@@ -1,9 +1,10 @@
 # Task server: let other AI agents use the host
 
-Claude, Codex and other AI agents can hand a text task to the host's models: drafting,
-summarising, reviewing code, a second opinion. The agent sends the instructions plus whatever
-text it pastes in, and gets the answer back. The host model has no tools, no files and no
-internet. It sees only what the agent sends.
+Claude, Codex and other AI agents can hand a task to an agent that runs on the host's own models.
+By default it is a full **OpenCode agent**. It can run shell commands (python, git, curl, pip),
+read and write files in its own scratch folder, and fetch and search the web. Then it sends back
+its answer and any files it made. It works inside a macOS sandbox on the host, so it cannot see
+your files or anyone else's. Give it what it needs in the task.
 
 - URL: `https://mtplx-host.taild96075.ts.net/tasks/mcp`
 - You need an mtplx key (`mtr_...`). Any key works, and you get the models your key allows.
@@ -40,29 +41,35 @@ bearer_token_env_var = "MTPLX_KEY"     # then: export MTPLX_KEY=mtr_YOUR_KEY
 
 ## Use it
 
-Ask your agent in plain words, for example: *"Use mtplx-tasks to get a second opinion on this
-function."* It has four tools:
+Ask your agent in plain words, for example: *"Use mtplx-tasks to research X and write it up as
+a markdown file."* It has five tools:
 
 | Tool | What it does |
 |---|---|
-| `delegate_task` | Starts a task and waits up to 45 s for the answer. A slower task gives back a task id. |
-| `check_task` | Collects the answer for a task id. Long answers come in pages. |
-| `cancel_task` | Stops a running task, or deletes a finished one. |
+| `delegate_task` | Starts a task and waits up to 45 s. A slower task gives back a task id. `mode`: `agent` (the default) or `text` (one quick reply, no tools). `files`: files to put in the agent's folder. `max_minutes`: time limit (default 20, at most 120). |
+| `check_task` | Collects the result, or shows progress: steps, tool calls, and the last thing it did. |
+| `get_task_file` | Fetches a file the agent made. Text comes back as text, images as images. |
+| `cancel_task` | Stops a task, or deletes a finished one. |
 | `list_tasks` | Lists your recent tasks, in case the agent lost an id. |
 
-Tasks run as background chats. They wait while people are chatting live, they keep running if
-your agent disconnects, and the answers are locked to your key and deleted after 48 hours.
+Agent tasks run on the same queue as everyone's chats. They keep running if your agent
+disconnects, and the result and files are locked to your key and deleted after 48 hours.
+
+Limits per task: 2 running at once per key, 2 GB of files, 8 GB of memory and 2 GB of internet
+traffic. The agent can reach websites on ports 80 and 443 only. It cannot reach the host's own
+services, your network, or the tailnet.
 
 ## For the host owner
 
 ```sh
-# status, log, restart (a restart never loses tasks: they live in the router)
+# status, log, restart (a restart fails running agent tasks; text tasks live in the router)
 curl -s http://127.0.0.1:8202/health
 tail -f ~/.mtplx/logs/tasks-mcp.log
 launchctl kickstart -k gui/$(id -u)/com.anlanglu.mtplx-tasks-mcp
 
-# test (fake router, touches nothing live)
+# tests: fake router and fake OpenCode (61 checks); sandbox escapes on this Mac (29 checks)
 cd ~/repos/mtplx-host && /usr/bin/python3 mtplx-tasks-mcp.py selftest
+/usr/bin/python3 mtplx_agent.py sandbox-check
 
 # cut one person off: remove their key (their sign-ins stop working within a minute)
 ./mtplx-router.sh key rm "Their Name"
@@ -70,8 +77,14 @@ cd ~/repos/mtplx-host && /usr/bin/python3 mtplx-tasks-mcp.py selftest
 rm ~/.mtplx/tasks-mcp.secret && launchctl kickstart -k gui/$(id -u)/com.anlanglu.mtplx-tasks-mcp
 ```
 
-It runs as the launchd job `com.anlanglu.mtplx-tasks-mcp` on port 8202, on the system Python with
-`cryptography`. It needs three Funnel routes (`setup/newhost.py` adds them on a new host):
+Run `sandbox-check` after every macOS update and every OpenCode update: it fails loudly if
+any way out of the sandbox opens up.
+
+It runs as the launchd job `com.anlanglu.mtplx-tasks-mcp` on port 8202, on the system Python
+with `cryptography`. Agent mode also uses OpenCode at `~/.opencode/bin/opencode` and a gateway
+on 127.0.0.1:8203 that is never published. While a task runs, its folder is
+`/private/tmp/mtplx-agent/<id>`. Sealed results are kept in `~/.mtplx/agent-tasks/`. It needs
+three Funnel routes (`setup/newhost.py` adds them, and installs OpenCode, on a new host):
 
 ```sh
 TS=/Applications/Tailscale.app/Contents/MacOS/Tailscale
@@ -80,4 +93,5 @@ $TS funnel --bg --set-path /.well-known/oauth-protected-resource http://127.0.0.
 $TS funnel --bg --set-path /.well-known/oauth-authorization-server http://127.0.0.1:8202/.well-known/oauth-authorization-server
 ```
 
-Design and security: the top of `mtplx-tasks-mcp.py`, and `SECURITY.md` "Task server (MCP)".
+Design and security: the top of `mtplx-tasks-mcp.py` and `mtplx_agent.py`, and `SECURITY.md`
+"Task server (MCP)".

@@ -780,8 +780,12 @@ def install_base(plan: Plan) -> None:
     if subprocess.run(["/usr/bin/python3", "-c", "import cryptography"],
                       capture_output=True).returncode != 0:
         run(["/usr/bin/python3", "-m", "pip", "install", "--user", "-q", "cryptography"], quiet=True)
+    # The task server's agent mode runs OpenCode on this host (mtplx_agent.py looks for it
+    # at ~/.opencode/bin/opencode, where the official installer puts it).
+    if "chat" in plan.stacks() and not (HOME / ".opencode" / "bin" / "opencode").exists():
+        run(["/bin/bash", "-c", "curl -fsSL https://opencode.ai/install | bash"], quiet=True)
     log("  ok: Homebrew, Python 3.12, ffmpeg, git, Tailscale"
-        + (", oMLX" if "omlx" in engines else "") + ", router crypto")
+        + (", oMLX" if "omlx" in engines else "") + ", router crypto, OpenCode")
 
 
 def install_repos() -> None:

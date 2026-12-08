@@ -476,18 +476,35 @@ stored.
 ### Task server for other AI agents (MCP)
 
 `mtplx-tasks-mcp.py` lets Claude (claude.ai, Desktop, Code), Codex and other
-MCP clients hand text tasks to the host's models at
+MCP clients hand tasks to an agent on the host's models at
 `https://mtplx-host.taild96075.ts.net/tasks/mcp`. Its tools are `delegate_task`,
-`check_task`, `cancel_task` and `list_tasks`. Each task is a background chat job
-(above), submitted with the caller's own key, so classes, queueing, sealing
-and the 48 h retention are the router's. Callers sign in with
-`Authorization: Bearer <key>` or with OAuth 2.1 (DCR + PKCE, for claude.ai
-connectors). The tokens are the key sealed with `~/.mtplx/tasks-mcp.secret`,
-and nothing is stored. Runs as launchd `com.anlanglu.mtplx-tasks-mcp` (port
-8202, system Python + `cryptography`) behind three Funnel routes: `/tasks` and
-the two OAuth `/.well-known/` paths at the root, because `/` is the router's.
-Test: `/usr/bin/python3 mtplx-tasks-mcp.py selftest`. How to connect each
-client, and the owner's commands: `TASKS_MCP.md`. Security: `SECURITY.md`.
+`check_task`, `get_task_file`, `cancel_task` and `list_tasks`.
+
+- **Agent mode (default).** `mtplx_agent.py` runs a real OpenCode agent
+  (`~/.opencode/bin/opencode`: shell, files, web fetch and search) per task,
+  in a throwaway folder under `/private/tmp/mtplx-agent/` inside a macOS
+  sandbox. Its model calls and its internet access both go through a gateway
+  on 127.0.0.1:8203. The gateway swaps a task token for the caller's key and
+  lets through only ports 80/443 of public addresses. The final answer and
+  the folder's files are sealed to the caller's key in `~/.mtplx/agent-tasks/`
+  and deleted after 48 h.
+- **Text mode.** One background chat job (above).
+
+Callers sign in with `Authorization: Bearer <key>` or with OAuth 2.1 (DCR +
+PKCE, for claude.ai connectors). The tokens are the key sealed with
+`~/.mtplx/tasks-mcp.secret`, and nothing is stored. The server runs as launchd
+`com.anlanglu.mtplx-tasks-mcp` (port 8202, system Python + `cryptography`)
+behind three Funnel routes: `/tasks` and the two OAuth `/.well-known/` paths at
+the root, because `/` is the router's.
+
+Tests:
+- `/usr/bin/python3 mtplx-tasks-mcp.py selftest` (61 checks, fake router and
+  fake OpenCode in the real sandbox).
+- `/usr/bin/python3 mtplx_agent.py sandbox-check` (29 escape and refusal checks
+  on the live machine; re-run after macOS or OpenCode updates).
+
+How to connect each client, and the owner's commands: `TASKS_MCP.md`.
+Security: `SECURITY.md`.
 
 ### Memory leases (image, video and 3D)
 

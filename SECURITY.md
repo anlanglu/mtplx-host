@@ -184,19 +184,74 @@ cancelled and discarded (nothing partial is stored); "stop" cancels at once.
 ## Task server (MCP)
 
 `mtplx-tasks-mcp.py` (port 8202, public at `/tasks/mcp`) lets other AI agents
-(Claude, Codex, ...) hand a text task to the host's models. Guide:
-`TASKS_MCP.md`.
+(Claude, Codex, ...) hand a task to an agent on the host's models. Guide:
+`TASKS_MCP.md`. A task runs in one of two modes.
 
-* **A task is a background chat job.** The server submits it to
+* **Text mode is a background chat job.** The server submits it to
   `POST /v1/chat/jobs` with the caller's own key, so everything in "Background
   chat jobs" above applies unchanged: plain on disk while queued or running,
   sealed to the caller's key when it finishes, deleted 48 hours later, and
-  readable only with that key. Usage is logged under the caller's key name.
-* **The server keeps nothing.** No task text, keys, tokens or client list on
-  disk. The task and the answer pass through its memory while a tool call
-  runs. Its log (`~/.mtplx/logs/tasks-mcp.log`) holds the path, status,
-  timing, the task id, model and length, and an 8-hex-digit tag derived from
-  a SHA-256 hash of the key. It never holds text, keys or tokens.
+  readable only with that key.
+* **Agent mode (the default) runs commands on the host.** `mtplx_agent.py`
+  starts a real OpenCode agent (shell, files, web fetch and search) for the
+  task, in a macOS sandbox (`sandbox-exec`, the Seatbelt mechanism Codex CLI
+  and Claude Code use). Every key holder can do this. What the sandbox
+  allows and denies:
+  - **Files.** It works in `/private/tmp/mtplx-agent/<id>/` (mode 0700). It
+    may write only there. It may not read `/Users` (the owner's home: keys,
+    logs, everyone's jobs), `/Volumes`, other temp folders or
+    `/Library/Keychains`. It can read the rest of the system: programs and
+    libraries.
+  - **Network.** It may connect to two places only: its own OpenCode server
+    port and the gateway on 127.0.0.1:8203. It cannot reach the router, the
+    model servers, ComfyUI, the LAN or the tailnet directly, and it cannot
+    look up DNS.
+  - **The gateway** does two jobs:
+    - It swaps a random per-task token for the caller's router key, so the
+      key never enters the sandbox and a prompt-injected agent cannot leak it.
+      It forwards only `chat/completions` and `models`.
+    - It is the only way to the internet: an HTTP proxy that requires the
+      task's token and reaches ports 80 and 443 of global addresses only. It
+      resolves each name itself and connects to the address it checked, so a
+      name pointed at a private address is refused, rebinding included.
+  - **Processes.** It may not signal or inspect processes outside the
+    sandbox. It may not create launchd jobs, send Apple Events, open apps
+    through LaunchServices, write preferences, register mach services, or
+    look up mach services outside a short allowlist. The keychain's
+    SecurityServer is not on that allowlist. Those are the usual ways out of a
+    Seatbelt sandbox.
+  - **Tested.** `python3 mtplx_agent.py sandbox-check` tries all of the above
+    on the host: 29 checks, each verified to work outside the sandbox and fail
+    inside it. Re-run it after macOS or OpenCode updates.
+  - **Limits per task.** 2 running per key and 6 on the host; 20 minutes by
+    default (120 at most); 2 GB of files; 8 GB of memory; 2 GB of internet
+    traffic. Breaking a limit kills the task's processes. Stragglers are
+    found by an environment tag and killed too.
+  - **What is on disk.**
+    - While it runs: the task's folder, holding the caller's task, context
+      and files, OpenCode's session database (the whole conversation) and
+      whatever the agent wrote. All plain, as for a queued job.
+    - When it ends: the final answer, a list of tool calls (name and a short
+      argument) and a tar of the work folder (regular files only, at most
+      200 MB) are sealed to the caller's key (`mtplx_vault`, the same lock as
+      everything else). The folder, including OpenCode's database, is
+      deleted. `meta.json` keeps only the id, a SHA-256 of the key, status,
+      model, times and counts.
+    - Sealed results are deleted after 48 hours. A restart of the task server
+      fails running tasks (the key was only in memory) and deletes their
+      folders.
+  - **Usage.** Model calls are logged under the caller's key name, like
+    their own OpenCode, so agent tasks appear in their usage stats.
+  - **Not protected.** Prompt injection can make the agent do anything it is
+    able to: fetch any public website, burn the time limit, write junk into
+    its folder. It cannot reach the key, other people's data, or the host.
+    The internet sees the host's IP address. A sandbox escape through a macOS
+    bug would run as the host's user. That is why `sandbox-check` exists and
+    why the egress filter does not rely on the sandbox alone.
+* **The server itself keeps nothing else.** No task text, keys, tokens or
+  client list on disk. Its log (`~/.mtplx/logs/tasks-mcp.log`) holds the path,
+  status, timing, task id, model, counts, and an 8-hex-digit tag derived from a
+  SHA-256 hash of the key. It never holds text, keys or tokens.
 * **Two ways to sign in.** (1) The header `Authorization: Bearer <key>`, as
   for chat. (2) OAuth 2.1, for clients that cannot send a header (claude.ai
   and Claude Desktop custom connectors). With OAuth, the person types their key
