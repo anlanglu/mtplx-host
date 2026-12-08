@@ -77,7 +77,11 @@ for keys named in `~/.mtplx/connections.json` on the host:
 {"allowed_keys": ["Anlang", "Anlang (Mac Mini)"]}
 ```
 
-- **Sign-in:** Robinhood's own page; the host never sees the password.
+- **Sign-in:** Robinhood's own page; the host never sees the password. Robinhood only sends
+  people back to partner sites or `localhost`, so after you approve, your browser lands on a
+  `http://localhost:53682/callback?...` page that cannot load. Copy that address and paste it
+  into Settings. The host then finishes the sign-in. The code in it works once, only together
+  with a secret the host kept, and only for your key.
 - **The token:** locked to the key that connected. No other key can use it, not even the admin
   key.
 - **Read-only:** the agent can read quotes, positions and history. Order, transfer, watchlist and
