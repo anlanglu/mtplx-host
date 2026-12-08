@@ -96,6 +96,10 @@ DEFAULT_WAIT_S = 45        # under Codex's 60 s default tool timeout
 MAX_WAIT_S = 120
 PAGE_CHARS = 60_000        # ~15k tokens: under Claude Code's 25k-token tool output cap
 MAX_BINARY = 5 << 20      # largest non-text file get_task_file returns (base64)
+# Images an agent made are attached to its result, so a client sees them even if its
+# cached tool list predates get_task_file.
+INLINE_IMAGES, INLINE_IMAGE_MAX = 4, 3 << 20
+IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif")
 MAX_BODY = 12 * 1024 * 1024
 ACCESS_TTL_S = 24 * 3600
 REFRESH_TTL_S = 90 * 24 * 3600
@@ -668,7 +672,7 @@ class Tools:
             res = self.app.agents.result(tid, key)
         except mtplx_agent.AgentError as exc:
             raise ToolError(f"Task {tid} {v.get('status')}: {exc.message}")
-        return self._agent_answer(tid, v, res, offset)
+        return self._agent_answer(key, tid, v, res, offset)
 
     @staticmethod
     def _agent_progress(tid: str, v: dict) -> str:
@@ -682,8 +686,7 @@ class Tools:
                 f'Call check_task with task_id="{tid}" to collect the result; each call waits up '
                 f"to {DEFAULT_WAIT_S}s. You can do other work in the meantime.")
 
-    @staticmethod
-    def _agent_answer(tid: str, v: dict, res: dict, offset: int) -> dict:
+    def _agent_answer(self, key: str, tid: str, v: dict, res: dict, offset: int) -> dict:
         status = res.get("status") or v.get("status")
         answer = (res.get("answer") or "").strip()
         head = ""
@@ -694,11 +697,28 @@ class Tools:
         text = head + (answer or ("[The agent gave no final message.]" if status == "done" else ""))
         parts = [_page(text, offset, tid)]
         files = res.get("files") or []
+        images, image_names = [], []
+        if offset == 0 and status == "done":
+            for f in files:
+                p = str(f.get("path") or "")
+                if (len(images) >= INLINE_IMAGES or not p.lower().endswith(IMAGE_EXTS)
+                        or int(f.get("size") or 0) > INLINE_IMAGE_MAX):
+                    continue
+                try:
+                    data = self.app.agents.read_file(tid, key, p)
+                except mtplx_agent.AgentError:
+                    continue
+                images.append({"type": "image", "data": base64.b64encode(data).decode(),
+                               "mimeType": mimetypes.guess_type(p)[0] or "image/png"})
+                image_names.append(p)
         if files and offset == 0:
             shown = files[:60]
-            parts.append("\n\nFiles in its folder (read them with get_task_file):\n" + "\n".join(
+            parts.append("\n\nFiles in its folder (read them with get_task_file; if you have no "
+                         "such tool, reconnect to this server to refresh its tool list):\n" + "\n".join(
                 f"- {f['path']} ({fmt_size(int(f.get('size') or 0))})" for f in shown)
                 + (f"\n- ... and {len(files) - 60} more" if len(files) > 60 else ""))
+        if image_names:
+            parts.append("\n\nAttached below: " + ", ".join(image_names) + ".")
         if res.get("skipped_files") and offset == 0:
             parts.append(f"\n({len(res['skipped_files'])} large files were not kept: past the "
                          f"{mtplx_agent.MAX_SEALED_FILES_BYTES >> 20} MB limit.)")
@@ -717,7 +737,7 @@ class Tools:
         if v.get("finished") and v.get("created"):
             meta.append(f"took {fmt_dur(v['finished'] - v['created'])}")
         parts.append("\n\n— " + " · ".join(m for m in meta if m))
-        return {"content": [{"type": "text", "text": "".join(parts)}],
+        return {"content": [{"type": "text", "text": "".join(parts)}] + images,
                 "isError": status == "failed"}
 
     # -- check_task / cancel_task / list_tasks / get_task_file ---------------------
@@ -1897,7 +1917,13 @@ def selftest() -> None:  # noqa: C901 - one linear script
         text, err = tool(good, "get_task_file", {"task_id": aid, "path": "out.txt"})
         ok(not err and text.startswith("made by the agent"), "get_task_file")
         text, err = tool(good, "check_task", {"task_id": aid, "wait_seconds": 0})
-        ok(not err and "AGENT DONE" in text, "check_task on a finished agent task")
+        ok(not err and "AGENT DONE" in text and "Attached below: pic.png" in text,
+           "check_task on a finished agent task")
+        st, _, obj = rpc(good, "tools/call", {"name": "check_task",
+                                              "arguments": {"task_id": aid, "wait_seconds": 0}})
+        imgs = [c for c in obj["result"]["content"] if c.get("type") == "image"]
+        ok(len(imgs) == 1 and base64.b64decode(imgs[0]["data"]) == PNG,
+           "images the agent made are attached to its result (no get_task_file needed)")
         text, err = tool(other, "get_task_file", {"task_id": aid, "path": "out.txt"})
         ok(err and "unknown task" in text, "another key cannot read agent files")
         text, err = tool(good, "delegate_task", {"task": "SLEEP please", "wait_seconds": 0})
