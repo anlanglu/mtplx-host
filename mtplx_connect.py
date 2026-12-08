@@ -19,6 +19,12 @@ How it fits together
     gateway (mtplx_agent.py, /connect/<provider>/mcp), which opens the sealed tokens with
     the task owner's key (held in memory for the task), refreshes them when needed, and
     adds the Authorization header on the way out.
+  * Loopback sign-in. Some services (Robinhood) only accept partner domains or localhost
+    as the return address. For them the host registers http://localhost:<port>/callback:
+    after approving, the browser lands on a page that cannot load, the person pastes that
+    address into the chat's Settings, and the host finishes the exchange (POST
+    /v1/agent/connections/<id>/finish). The one-time code only works with the PKCE verifier
+    the host kept, and only for the key that started the sign-in.
   * Read-only, enforced by the gateway: tools/list answers are filtered to read tools
     (READ_ONLY: get_..., list_..., search...) and any other tools/call is refused before it
     leaves the host, so a prompt-injected agent cannot place an order even if it crafts
@@ -66,7 +72,10 @@ USER_AGENT = "mtplx-host/1.0 (connected accounts)"
 
 # Outside MCP servers the owner may connect. Read-only is enforced by the gateway.
 PROVIDERS = {
-    "robinhood": {"name": "Robinhood", "url": "https://agent.robinhood.com/mcp/trading"},
+    # Robinhood accepts listed partners and "any localhost platform" as return addresses,
+    # not other domains (2026-12-07: our https callback got its oauth/error page).
+    "robinhood": {"name": "Robinhood", "url": "https://agent.robinhood.com/mcp/trading",
+                  "redirect": "http://localhost:53682/callback"},
 }
 READ_ONLY = re.compile(r"^(get|list|search|lookup|fetch|read|describe|show|find)(_|$)")
 
@@ -194,6 +203,9 @@ class ConnectService:
             f.write(data)
         os.replace(tmp, path)
 
+    def redirect_for(self, provider: str) -> str:
+        return PROVIDERS.get(provider, {}).get("redirect") or self.callback
+
     # -- discovery and registration ----------------------------------------------------
 
     def discover(self, provider: str) -> dict:
@@ -254,7 +266,7 @@ class ConnectService:
         path = STORE / f"{provider}.client.json"
         try:
             c = json.loads(path.read_text())
-            if c.get("redirect_uri") == self.callback and c.get("client_id"):
+            if c.get("redirect_uri") == self.redirect_for(provider) and c.get("client_id"):
                 return c
         except (OSError, ValueError):
             pass
@@ -264,7 +276,7 @@ class ConnectService:
                                     "register themselves")
         st, _, d = _http("POST", meta["registration_endpoint"], body={
             "client_name": "mtplx host (connected accounts)",
-            "redirect_uris": [self.callback],
+            "redirect_uris": [self.redirect_for(provider)],
             "grant_types": ["authorization_code", "refresh_token"],
             "response_types": ["code"], "token_endpoint_auth_method": "none"})
         if st not in (200, 201) or not isinstance(d, dict) or not d.get("client_id"):
@@ -272,7 +284,7 @@ class ConnectService:
             raise ConnectError(502, f"{PROVIDERS[provider]['name']} refused to register this host"
                                     f" (HTTP {st}{': ' + str(why) if why else ''})")
         c = {"client_id": d["client_id"], "client_secret": d.get("client_secret"),
-             "redirect_uri": self.callback, "registered": int(time.time())}
+             "redirect_uri": self.redirect_for(provider), "registered": int(time.time())}
         self._write(path, json.dumps(c).encode())
         log.info("registered with %s as %s", provider, c["client_id"][:12])
         return c
@@ -294,7 +306,8 @@ class ConnectService:
             self.pending[state] = {"owner": owner_of(key), "pub": vault.pub_for(key),
                                    "provider": provider, "verifier": verifier,
                                    "name": self.key_name(key), "exp": now + PENDING_TTL_S}
-        q = {"response_type": "code", "client_id": c["client_id"], "redirect_uri": self.callback,
+        q = {"response_type": "code", "client_id": c["client_id"],
+             "redirect_uri": self.redirect_for(provider),
              "code_challenge": b64u(hashlib.sha256(verifier.encode()).digest()),
              "code_challenge_method": "S256", "state": state, "resource": meta["resource"]}
         if meta["scopes"]:
@@ -302,20 +315,33 @@ class ConnectService:
         sep = "&" if "?" in meta["authorization_endpoint"] else "?"
         return meta["authorization_endpoint"] + sep + urllib.parse.urlencode(q)
 
-    def finish(self, query: str) -> tuple:
-        """The provider's redirect back. Returns (ok, message) for the page."""
+    def finish_pasted(self, key: str, provider: str, pasted: str) -> tuple:
+        """Loopback sign-in: the address the browser landed on, pasted by the person."""
+        if not self.allowed(key):
+            raise ConnectError(403, "connected accounts are not available to this key")
+        text = (pasted or "").strip()
+        query = urllib.parse.urlsplit(text).query if "://" in text else text.lstrip("?")
+        return self.finish(query, owner=owner_of(key), provider=provider)
+
+    def finish(self, query: str, owner: str = "", provider: str = "") -> tuple:
+        """The provider's redirect back (or a pasted one). Returns (ok, message)."""
         q = {k: v[0] for k, v in urllib.parse.parse_qs(query).items()}
         with self.lock:
-            p = self.pending.pop(q.get("state", ""), None)
+            p = self.pending.get(q.get("state", ""))
+            if p and ((owner and p["owner"] != owner) or (provider and p["provider"] != provider)):
+                p = None                         # someone else's sign-in: leave it alone
+            if p:
+                del self.pending[q["state"]]
         if not p or p["exp"] < time.time():
-            return False, "This sign-in link has expired or was already used. Start again from the chat's Settings."
+            return False, ("That address does not match a sign-in in progress (it may have "
+                           "expired, been used, or be from another try). Press Connect again.")
         name = PROVIDERS[p["provider"]]["name"]
         if q.get("error"):
             return False, f"{name} did not connect: {q.get('error_description') or q['error']}."
         meta, c = self.discover(p["provider"]), self.client(p["provider"])
         st, _, tok = _http("POST", meta["token_endpoint"], form={
             "grant_type": "authorization_code", "code": q.get("code", ""),
-            "redirect_uri": self.callback, "client_id": c["client_id"],
+            "redirect_uri": self.redirect_for(p["provider"]), "client_id": c["client_id"],
             "client_secret": c.get("client_secret"), "code_verifier": p["verifier"],
             "resource": meta["resource"]})
         if st != 200 or not isinstance(tok, dict) or not tok.get("access_token"):
@@ -328,7 +354,7 @@ class ConnectService:
         self._write(metapath, json.dumps({"provider": p["provider"], "key_name": p["name"],
                                           "connected_at": int(time.time())}).encode())
         log.info("%s connected for key %s", p["provider"], p["name"])
-        return True, f"{name} is connected. You can close this tab and go back to the chat."
+        return True, f"{name} is connected."
 
     def disconnect(self, key: str, provider: str) -> None:
         if not self.allowed(key):

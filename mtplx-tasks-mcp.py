@@ -1308,7 +1308,15 @@ class Handler(BaseHTTPRequestHandler):
                 if rest == ["connections"] and method == "GET":
                     return self._json(200, cs.status(key))
                 if len(rest) == 3 and rest[2] == "start" and method == "POST":
-                    return self._json(200, {"url": cs.start(key, rest[1])})
+                    return self._json(200, {"url": cs.start(key, rest[1]),
+                                            "paste": cs.redirect_for(rest[1]) != cs.callback})
+                if len(rest) == 3 and rest[2] == "finish" and method == "POST":
+                    try:
+                        args = json.loads(self._body() or b"{}")
+                    except ValueError:
+                        args = {}
+                    ok, message = cs.finish_pasted(key, rest[1], str((args or {}).get("url") or ""))
+                    return self._json(200 if ok else 400, {"ok": ok, "message": message})
                 if len(rest) == 2 and method == "DELETE":
                     cs.disconnect(key, rest[1])
                     return self._json(200, {"id": rest[1], "connected": False})
@@ -1969,6 +1977,9 @@ def selftest() -> None:  # noqa: C901 - one linear script
     mtplx_connect.PROVIDERS.clear()
     mtplx_connect.PROVIDERS["fakebroker"] = {"name": "FakeBroker",
                                              "url": f"http://127.0.0.1:{fbroker.server_address[1]}/mcp"}
+    mtplx_connect.PROVIDERS["fakeloop"] = {"name": "FakeLoop",
+                                           "url": f"http://127.0.0.1:{fbroker.server_address[1]}/mcp",
+                                           "redirect": "http://localhost:53682/callback"}
     threading.Thread(target=fcomfy.serve_forever, daemon=True).start()
     mtplx_agent.COMFY_URL = f"http://127.0.0.1:{fcomfy.server_address[1]}"
     fake = Server(("127.0.0.1", 0), FakeRouter)
@@ -2239,7 +2250,7 @@ def selftest() -> None:  # noqa: C901 - one linear script
         aq = {k: v[0] for k, v in urllib.parse.parse_qs(au.query).items()}
         ok(st == 200 and au.path == "/authorize" and aq.get("code_challenge_method") == "S256"
            and aq.get("redirect_uri") == "https://host.example/tasks/connect/callback"
-           and aq.get("resource", "").endswith("/mcp") and broker_state["registered"] == 1,
+           and aq.get("resource", "").endswith("/mcp") and broker_state["registered"] >= 1,
            "connect: discovery, registration and a PKCE sign-in link")
         bc = http.client.HTTPConnection("127.0.0.1", fbroker.server_address[1], timeout=10)
         bc.request("GET", au.path + "?" + au.query)
@@ -2254,6 +2265,23 @@ def selftest() -> None:  # noqa: C901 - one linear script
         ok("expired" in page, "connect: a forged or reused sign-in is refused")
         st, _, cs = req("GET", "/tasks/v1/agent/connections", headers=H)
         ok(cs["providers"][0]["connected"], "connect: shows as connected")
+        # loopback sign-in (Robinhood-style): the person pastes the localhost address
+        st, _, d = req("POST", "/tasks/v1/agent/connections/fakeloop/start", headers=H)
+        lu = urllib.parse.urlsplit(d.get("url", ""))
+        lq = {k: v[0] for k, v in urllib.parse.parse_qs(lu.query).items()}
+        ok(st == 200 and d.get("paste") is True and lq.get("redirect_uri") == "http://localhost:53682/callback",
+           "connect (loopback): a localhost return address, and the page is told to ask for a paste")
+        bc = http.client.HTTPConnection("127.0.0.1", fbroker.server_address[1], timeout=10)
+        bc.request("GET", lu.path + "?" + lu.query)
+        landed = bc.getresponse().getheader("Location")
+        bc.close()
+        st, _, r = req("POST", "/tasks/v1/agent/connections/fakeloop/finish", {"url": landed}, headers=HB)
+        ok(st in (400, 403), "connect (loopback): another key cannot finish your sign-in")
+        st, _, r = req("POST", "/tasks/v1/agent/connections/fakeloop/finish", {"url": landed}, headers=H)
+        ok(st == 200 and r["ok"] and "is connected" in r["message"], "connect (loopback): the pasted address finishes it")
+        st, _, r = req("POST", "/tasks/v1/agent/connections/fakeloop/finish", {"url": landed}, headers=H)
+        ok(st == 400 and not r["ok"], "connect (loopback): the same address cannot be used twice")
+        req("DELETE", "/tasks/v1/agent/connections/fakeloop", headers=H)
         desc_a = [t for t in rpc(good, "tools/list")[2]["result"]["tools"]
                   if t["name"] == "delegate_task"][0]["description"]
         desc_b = [t for t in rpc(other, "tools/list")[2]["result"]["tools"]
