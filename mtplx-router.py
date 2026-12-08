@@ -106,6 +106,13 @@ ADMIN_ONLY_CLASSES = ("deprecated",)
 DEFAULT_MODEL_CLASS = "unrestricted"
 DEFAULT_KEY_CLASSES = ("unrestricted", "testing")
 KEY_PREFIX = "mtr_"
+# Browsers: the website's chat page (timeshare-website chat.html, luckysourdough.com) calls
+# the router directly with the visitor's key. Only these origins get CORS headers; keys are
+# bearer tokens, never cookies, so nothing is sent on a visitor's behalf by another site.
+CORS_ORIGINS = tuple(o.strip().rstrip("/") for o in os.environ.get(
+    "MTPLX_CORS_ORIGINS", "https://luckysourdough.com,https://www.luckysourdough.com").split(",")
+    if o.strip())
+CORS_ALLOW_HEADERS = "Authorization, Content-Type, x-mtplx-resume, x-mtplx-session-id, x-mtplx-client"
 # Forwarded upstream without these; client credentials stop at the router.
 STRIP_HEADERS = (
     "host", "content-length", "connection", "transfer-encoding",
@@ -1750,6 +1757,33 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args) -> None:  # noqa: A003
         log.debug("%s - %s", self.address_string(), fmt % args)
 
+    # -- CORS (the website's chat page) -----------------------------------
+
+    def _cors_origin(self):
+        headers = getattr(self, "headers", None)
+        origin = (headers.get("Origin") or "").rstrip("/") if headers is not None else ""
+        return origin if origin and origin in CORS_ORIGINS else None
+
+    def end_headers(self) -> None:
+        origin = self._cors_origin()
+        if origin:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+        super().end_headers()
+
+    def do_OPTIONS(self) -> None:  # noqa: N802
+        """CORS preflight: no key needed, and only the website's origins pass."""
+        ok = self._cors_origin() is not None
+        self.send_response(204 if ok else 403)
+        if ok:
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", CORS_ALLOW_HEADERS)
+            self.send_header("Access-Control-Max-Age", "86400")
+        self.send_header("Content-Length", "0")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+
     # -- auth -------------------------------------------------------------
 
     def _bearer(self) -> str:
@@ -2637,6 +2671,8 @@ class Handler(BaseHTTPRequestHandler):
             for k, v in resp.getheaders():
                 if k.lower() in ("transfer-encoding", "content-length", "connection"):
                     continue
+                if k.lower().startswith("access-control-"):
+                    continue          # the router sets CORS itself (end_headers)
                 self.send_header(k, v)
             self.send_header("Connection", "close")
             self.end_headers()
@@ -3200,6 +3236,32 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     assert BY_KEY["sushi"].vision
     if mtplx_chatjobs is not None:
         mtplx_chatjobs.selftest()
+    # CORS: the website's origin passes the preflight and gets its header back; others don't
+    import http.client as _hc
+    _H = type("CorsTestHandler", (Handler,), {"require_auth": False})
+    _srv = RouterHTTPServer(("127.0.0.1", 0), _H)
+    threading.Thread(target=_srv.serve_forever, daemon=True).start()
+
+    def _req(method, path, origin):
+        c = _hc.HTTPConnection("127.0.0.1", _srv.server_address[1], timeout=10)
+        c.request(method, path, headers={"Origin": origin,
+                                         "Access-Control-Request-Method": "POST"})
+        r = c.getresponse()
+        r.read()
+        c.close()
+        return r.status, {k.lower(): v for k, v in r.getheaders()}
+
+    st, h = _req("OPTIONS", "/mtplx-qwen4/v1/chat/completions", CORS_ORIGINS[0])
+    assert st == 204 and h.get("access-control-allow-origin") == CORS_ORIGINS[0], (st, h)
+    assert "x-mtplx-resume" in h.get("access-control-allow-headers", ""), h
+    st, h = _req("OPTIONS", "/v1/chat/completions", "https://evil.example")
+    assert st == 403 and "access-control-allow-origin" not in h, (st, h)
+    st, h = _req("GET", "/health", CORS_ORIGINS[0])
+    assert st == 200 and h.get("access-control-allow-origin") == CORS_ORIGINS[0], (st, h)
+    st, h = _req("GET", "/health", "https://evil.example")
+    assert st == 200 and "access-control-allow-origin" not in h, (st, h)
+    _srv.shutdown()
+
     print("selftest ok")
     return 0
 
