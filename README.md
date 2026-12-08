@@ -41,6 +41,27 @@ The rules are in the router's docstring and `_victim`/`_fast_jump`/
 `_fast_reload_ok`, with tests in `_fast_lane_selftest`. The download script on
 the host is `~/.mtplx/q35a-fetch.sh`.
 
+**Chat first (media leases, 2026-12-08):** image, video, 3D and ComfyUI jobs
+let chat go ahead. Before this, an image job took the memory in the few seconds
+between two turns of an agent, and the next turn waited ~31 s: the image (~19 s)
+plus reloading the 56 GB default model (~12 s).
+- Queued chat requests are served before a queued lease, even ones that arrived
+  after it.
+- A lease does not unload a chat model that finished a request in the last 30 s
+  (`CHAT_GRACE_S`). 96% of the pauses on qwen4ou were shorter than that. The fast
+  lane gets no grace: it reloads in ~8 s.
+- Both rules end once the lease has waited 3 min (`LEASE_YIELD_S`). From then on
+  it is FIFO by arrival, as before, so a chat never waits longer than it used to.
+  Media jobs wait longer instead.
+- The router log says `lease … lets chat go first: …` once per lease, and
+  `lease … granted after N s`. Tests 3 and 9–11 in `_fast_lane_selftest`.
+
+**Idle timeout:** an idle chat model (other than the fast lane, which is never
+stopped for idling) is stopped after 2 hours (`--idle-timeout`,
+`MTPLX_ROUTER_IDLE_S`; 15 min until 2026-12-08). Memory is reclaimed on demand
+anyway: stopping an idle model when another needs the memory takes ~2 s, while
+reloading one takes ~11 s.
+
 **Sushi:** `yomie4343`'s uncensored checkpoint is a Sushi-native affine pack
 (`qwen4_exp`) that mtplx 2.13.3 cannot load, so `sushi.conf` sets
 `ENGINE=sushi` and `mtplx-serve.sh` launches it with the Sushi engine

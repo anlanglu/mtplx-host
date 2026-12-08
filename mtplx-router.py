@@ -18,13 +18,18 @@ Strict FIFO is deliberate: a 78 GiB Flash-Next request cannot be starved by a
 steady stream of 9B requests, because later requests are not admitted while an
 earlier one is waiting.
 
-The one exception is the fast lane: a small model whose conf sets FAST_LANE=yes.
+One exception is the fast lane: a small model whose conf sets FAST_LANE=yes.
 It is kept loaded, and its requests may go ahead of the queue, but only when
 that cannot delay the head: the head fits beside it now, or the head is waiting
 for other work and fits beside the whole fast lane once that work ends. Whenever the head (a chat request
 or a media lease) is short of memory, the fast model takes no new requests, is
 the first model unloaded, and a busy fast model is waited for rather than
 unloading a bigger model. It is reloaded once nothing big is waiting.
+
+Media leases (image, video, 3D, ComfyUI) let chat go first: queued chat
+requests are served before a lease, and a lease does not unload a chat model
+that answered in the last CHAT_GRACE_S (30 s), until the lease has waited
+LEASE_YIELD_S (3 min). After that it is FIFO by arrival again.
 Model loads and unloads run on a worker thread, one at a time, so requests to
 models that are already loaded keep being admitted while another one loads.
 
@@ -268,7 +273,11 @@ MEDIA_CAPABILITIES = ("image", "video", "3d")
 DEFAULT_PORT = 8100
 DEFAULT_BUDGET_GB = 100.0    # was 90; raised so flash-next (80) can co-locate with the 9B
 DEFAULT_MARGIN_GB = 6.0      # headroom for macOS + OpenCode
-DEFAULT_IDLE_S = 900.0       # stop an idle daemon after 15 minutes
+# Stop an idle daemon after 2 hours (15 minutes until 2026-12-08). Memory is
+# reclaimed on demand anyway (_victim, LRU), and stopping an idle model then
+# costs ~2 s, while a reload costs ~11 s. 2026-12-05..08, the pauses that ended
+# in a reload after an idle stop were nearly all 15 min to 2 h long.
+DEFAULT_IDLE_S = 7200.0
 DEFAULT_MAX_WAIT_S = 3600.0  # give up on a queued request after an hour
 DEFAULT_MAX_QUEUE = 64       # refuse new work rather than buffer without bound
 DEFAULT_TIMEOUT_S = 3600.0   # backend socket timeout
@@ -599,6 +608,17 @@ FAST_RELOAD_COOLDOWN_S = 30.0
 FAST_RELOAD_CHECK_S = 5.0
 LEASE_TTL_S = 120.0
 MAX_LEASE_GB = 120.0
+# Chat first (2026-12-08). A media lease (image, video, 3D, ComfyUI) lets chat
+# go ahead: while chat requests are queued they are served before it, and it
+# does not unload a chat model that finished a request less than CHAT_GRACE_S
+# ago, because an agent's next turn usually follows within seconds (96% of the
+# pauses on qwen4ou were under 30 s, 2026-12-05..08). Before this, an image job
+# took the memory in the gap between two turns and the next turn waited ~31 s
+# (the image plus a reload). Both rules end once the lease has waited
+# LEASE_YIELD_S: from then on it is FIFO by arrival, as before, so a chat never
+# waits longer than it did. The fast lane gets no grace: it reloads in ~8 s.
+CHAT_GRACE_S = 30.0
+LEASE_YIELD_S = 180.0
 
 
 @dataclass
@@ -617,6 +637,7 @@ class Lease:
     # releases it at its next poll (see Router._request_idle_lease_release).
     idle: bool = False
     reclaim: bool = False
+    yielded: bool = False           # logged once that it let chat go first
 
 
 # ---------------------------------------------------------------------------
@@ -1289,13 +1310,37 @@ class Router:
             log.warning("queued lease %s %s abandoned", lease.id, lease.name)
 
     def _lease_due(self) -> Lease | None:
-        """Head lease if it should go before the head chat request (FIFO)."""
+        """Head lease if it should go before the head chat request. Chat first:
+        any queued chat request goes before a lease that has waited less than
+        LEASE_YIELD_S; after that, FIFO by arrival."""
         if not self.lease_queue:
             return None
         head = self.lease_queue[0]
-        if self.pending and self.pending[0].created < head.created:
-            return None
+        if self.pending:
+            if not self._lease_overdue(head, time.time()):
+                return None
+            if self.pending[0].created < head.created:
+                return None
         return head
+
+    @staticmethod
+    def _lease_overdue(lease: Lease, now: float) -> bool:
+        """True once ``lease`` has waited LEASE_YIELD_S: chat no longer goes first."""
+        return now - lease.created >= LEASE_YIELD_S
+
+    def _in_chat_grace(self, st: ModelState, lease: Lease, now: float) -> bool:
+        """Caller holds self.lock. True when ``lease`` must not unload ``st`` yet:
+        a chat model other than the fast lane that finished a request less than
+        CHAT_GRACE_S ago, while the lease has not waited LEASE_YIELD_S."""
+        return (not self._is_fast(st)
+                and now - (st.last_used or 0.0) < CHAT_GRACE_S
+                and not self._lease_overdue(lease, now))
+
+    def _note_yield(self, lease: Lease, why: str) -> None:
+        """Caller holds self.lock. Log, once per lease, that it let chat go first."""
+        if not lease.yielded:
+            lease.yielded = True
+            log.info("lease %s %s lets chat go first: %s", lease.id, lease.name, why)
 
     # -- per-session serialization ---------------------------------------
 
@@ -1395,18 +1440,29 @@ class Router:
                             continue
                     if stop_model is None:
                         due = self._lease_due()
+                        if (due is None and self.lease_queue and self.pending
+                                and self.pending[-1].created > self.lease_queue[0].created
+                                and not self._lease_overdue(self.lease_queue[0], now)):
+                            self._note_yield(self.lease_queue[0], "chat requests are queued")
                         if due is not None:
                             if self._fits(due.need):
                                 self.lease_queue.popleft()
                                 self._grant_lease(due)
                                 self.lock.notify_all()
-                                log.info("lease %s %s granted (used %.1f GB)",
-                                         due.id, due.name, self.used / 1e9)
+                                log.info("lease %s %s granted after %.0f s (used %.1f GB)",
+                                         due.id, due.name, now - due.created,
+                                         self.used / 1e9)
                                 continue
                             if self.launch_busy:
                                 self.lock.wait(0.5)
                                 continue
                             stop_model = self._victim(exclude="", need=due.need)
+                            if stop_model is not None and self._in_chat_grace(
+                                    stop_model, due, now):
+                                self._note_yield(due, "%s answered %.0f s ago" % (
+                                    stop_model.spec.key, now - stop_model.last_used))
+                                self.lock.wait(0.5)
+                                continue
                             if stop_model is None:
                                 if not self._fast_draining("", due.need):
                                     self._request_idle_lease_release()
@@ -1635,6 +1691,8 @@ class Router:
                 "swap_used_gb": round(swap_used_bytes() / 1e9, 2),
                 "pressure_level": pressure_level(),
                 "idle_timeout_s": self.idle_s,
+                "chat_grace_s": CHAT_GRACE_S,
+                "lease_yield_s": LEASE_YIELD_S,
                 "max_queue": self.max_queue,
                 "queue": queue,
                 "sessions": sessions,
@@ -3241,8 +3299,10 @@ def _fast_lane_selftest() -> int:
     r.shutdown()
     checks += 1
 
-    # 3) The fast model is busy: wait for it rather than unload the big model,
-    #    and a new fast request does not go ahead while the job waits.
+    # 3) The fast model is busy: wait for it rather than unload the big model.
+    #    A new fast request goes ahead of a young job (chat first), but not of
+    #    one that has waited LEASE_YIELD_S, so a steady stream of fast requests
+    #    cannot hold the job off for good.
     r = router(gb)
     ready(r, fast.key, big.key)
     f = ask(r, fast)
@@ -3253,10 +3313,15 @@ def _fast_lane_selftest() -> int:
     time.sleep(1.0)
     assert r.lease_poll(lease.id)["status"] == "queued"
     assert r.models[big.key].status == "ready" and r.models[fast.key].status == "ready"
-    f2 = ask(r, fast)                   # the job waits for the fast lane: no going ahead
+    f2 = ask(r, fast)                   # chat first: a young job lets it go ahead
+    assert until(lambda: f2.admitted), "a chat did not go ahead of a young job"
+    r.release(f2)
+    with r.lock:
+        lease.created -= LEASE_YIELD_S  # the job has now waited its turn
+    f3 = ask(r, fast)                   # it waits for the fast lane: no going ahead
     time.sleep(1.0)
-    assert not f2.admitted, "a fast request went ahead of a job waiting for the fast lane"
-    r.cancel(f2)
+    assert not f3.admitted, "a fast request went ahead of a job waiting for the fast lane"
+    r.cancel(f3)
     r.release(f)
     assert until(lambda: r.lease_poll(lease.id)["status"] == "granted")
     assert r.models[big.key].status == "ready" and r.models[fast.key].status == "stopped"
@@ -3331,12 +3396,14 @@ def _fast_lane_selftest() -> int:
     checks += 1
 
     # 9) A media job that needs the fast lane's memory too (it fits only
-    #    without it) waits for a busy big model: no fast request goes ahead,
-    #    since each would have to be drained before the job could start.
+    #    without it) and has waited its turn (a young one lets chat go first,
+    #    see 10) waits for a busy big model: no fast request goes ahead, since
+    #    each would have to be drained before the job could start.
     r = router(gb)
     ready(r, fast.key, big.key)
     r.models[big.key].active = 1
     lease = r.lease_request("3d", gb - 4.0, "admin")
+    lease.created -= LEASE_YIELD_S
     f = ask(r, fast)
     r.start()
     time.sleep(1.0)
@@ -3346,6 +3413,54 @@ def _fast_lane_selftest() -> int:
         r.models[big.key].active = 0
         r.lock.notify_all()
     assert until(lambda: r.lease_poll(lease.id)["status"] == "granted")
+    r.shutdown()
+    checks += 1
+
+    # 10) Chat first: a chat that arrives after a young media job still goes
+    #     first, and the job then leaves the chat model alone for CHAT_GRACE_S
+    #     after its last answer (an agent's next turn is usually seconds away).
+    #     The job needs the big model's memory; the fast lane alone is not enough.
+    r = router(gb)
+    ready(r, fast.key, big.key)
+    r.models[big.key].active = 1                 # an earlier turn is running
+    lease = r.lease_request("image", big.base_gb, "admin")
+    h = ask(r, big)                              # arrives after the job
+    r.start()
+    assert until(lambda: h.admitted), "a chat did not go ahead of a young media job"
+    with r.lock:
+        r.models[big.key].active -= 1            # the earlier turn ends
+        r.lock.notify_all()
+    r.release(h)                                 # answered just now: grace
+    time.sleep(1.0)
+    assert r.lease_poll(lease.id)["status"] == "queued", \
+        "a media job unloaded a chat model that had just answered"
+    assert r.models[big.key].status == "ready"
+    with r.lock:
+        r.models[big.key].last_used -= CHAT_GRACE_S   # no next turn came
+        r.lock.notify_all()
+    assert until(lambda: r.lease_poll(lease.id)["status"] == "granted")
+    assert r.models[big.key].status == "stopped" and r.models[fast.key].status == "ready"
+    r.shutdown()
+    checks += 1
+
+    # 11) Once the job has waited LEASE_YIELD_S it is served in arrival order,
+    #     as before chat first, grace or not: a chat never waits longer than it
+    #     used to.
+    r = router(gb)
+    ready(r, fast.key, big.key)
+    r.models[big.key].active = 1
+    lease = r.lease_request("image", big.base_gb, "admin")
+    lease.created -= LEASE_YIELD_S
+    h = ask(r, big)
+    r.start()
+    time.sleep(1.0)
+    assert not h.admitted, "a chat went ahead of a media job that had waited its turn"
+    with r.lock:
+        r.models[big.key].active -= 1
+        r.models[big.key].last_used = time.time()  # it just answered
+        r.lock.notify_all()
+    assert until(lambda: r.lease_poll(lease.id)["status"] == "granted")
+    assert r.models[big.key].status == "stopped" and not h.admitted
     r.shutdown()
     checks += 1
 
