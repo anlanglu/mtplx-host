@@ -517,10 +517,15 @@ behind three Funnel routes: `/tasks` and the two OAuth `/.well-known/` paths at
 the root, because `/` is the router's.
 
 Tests:
-- `/usr/bin/python3 mtplx-tasks-mcp.py selftest` (68 checks, fake router, fake
+- `/usr/bin/python3 mtplx-tasks-mcp.py selftest` (92 checks, fake router, fake
   ComfyUI and fake OpenCode in the real sandbox).
-- `/usr/bin/python3 mtplx_agent.py sandbox-check` (31 escape and refusal checks
+- `/usr/bin/python3 mtplx_agent.py sandbox-check` (33 escape and refusal checks
   on the live machine; re-run after macOS or OpenCode updates).
+
+Connected accounts (`mtplx_connect.py`): the owner's keys only (`~/.mtplx/connections.json`)
+can connect an outside MCP account that needs a login (Robinhood). The token is sealed to
+the key, added by the task gateway, and read-only (the gateway filters and refuses write
+tools).
 
 How to connect each client, and the owner's commands: `TASKS_MCP.md`.
 Security: `SECURITY.md`.

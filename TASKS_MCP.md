@@ -67,6 +67,23 @@ services, your network, or the tailnet.
 The website's chat page (luckysourdough.com/chat.html) uses the same agent when its
 **Tools** switch is on. It calls the task server's JSON API at `/tasks/v1/agent`.
 
+## Connected accounts (owner only)
+
+The host owner can let their own agent tasks **read** an outside account that needs a login.
+Robinhood is the first one. The web chat's Settings has a **Connect** button. It appears only
+for keys named in `~/.mtplx/connections.json` on the host:
+
+```json
+{"allowed_keys": ["Anlang", "Anlang (Mac Mini)"]}
+```
+
+- **Sign-in:** Robinhood's own page; the host never sees the password.
+- **The token:** locked to the key that connected. No other key can use it, not even the admin
+  key.
+- **Read-only:** the agent can read quotes, positions and history. Order, transfer, watchlist and
+  alert tools are blocked by the host before they reach Robinhood.
+- **Disconnect** in Settings, or `rm ~/.mtplx/connections/robinhood.*` on the host.
+
 ## For the host owner
 
 ```sh
@@ -75,7 +92,7 @@ curl -s http://127.0.0.1:8202/health
 tail -f ~/.mtplx/logs/tasks-mcp.log
 launchctl kickstart -k gui/$(id -u)/com.anlanglu.mtplx-tasks-mcp
 
-# tests: fake router and fake OpenCode (79 checks); sandbox escapes on this Mac (31 checks)
+# tests: fake router and fake OpenCode (92 checks); sandbox escapes on this Mac (33 checks)
 cd ~/repos/mtplx-host && /usr/bin/python3 mtplx-tasks-mcp.py selftest
 /usr/bin/python3 mtplx_agent.py sandbox-check
 

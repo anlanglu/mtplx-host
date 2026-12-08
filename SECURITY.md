@@ -221,7 +221,7 @@ cancelled and discarded (nothing partial is stored); "stop" cancels at once.
     SecurityServer is not on that allowlist. Those are the usual ways out of a
     Seatbelt sandbox.
   - **Tested.** `python3 mtplx_agent.py sandbox-check` tries all of the above
-    on the host: 31 checks, each verified to work outside the sandbox and fail
+    on the host: 33 checks, each verified to work outside the sandbox and fail
     inside it. Re-run it after macOS or OpenCode updates.
   - **Limits per task.** 2 running per key and 6 on the host; 20 minutes by
     default (120 at most); 2 GB of files; 8 GB of memory; 2 GB of internet
@@ -270,6 +270,26 @@ cancelled and discarded (nothing partial is stored); "stop" cancels at once.
   `files_from`, API `inherit`). Their sealed files are opened with the caller's key and
   copied into the new task's folder, which is plain while it runs, like any input. Only
   the caller's own tasks qualify; an expired or foreign one is skipped.
+* **Connected accounts** (`mtplx_connect.py`).
+  - **Owner-only.** Only key names in `~/.mtplx/connections.json` may connect an
+    outside account such as Robinhood. Other keys get 403 and are never told the
+    feature exists.
+  - **Sign-in.** The host is an OAuth 2.1 client: discovery, dynamic registration, then
+    PKCE on the service's own sign-in page. The page returns to
+    `/tasks/connect/callback`, which accepts only a pending, single-use state from the
+    last 15 minutes.
+  - **Storage.** Tokens are sealed to the connecting key with `mtplx_vault`, in
+    `~/.mtplx/connections/`. That is outside the agent sandbox, which cannot read
+    `/Users`. Only that key opens them; the admin key cannot.
+  - **Use.** The agent's OpenCode reaches the account through the task gateway's
+    `/connect/<provider>/mcp` route. The gateway opens the token with the task owner's
+    key, refreshes it, and adds it on the way out. The sandbox never holds a token.
+  - **Read-only, enforced by the gateway.** `tools/list` answers keep only read tools
+    (`get_…`, `list_…`, `search…`), and any other `tools/call` is refused before it
+    leaves the host.
+  - **Not protected.** Whoever holds the connecting key can read the account through
+    tasks. The host sees tokens in memory while a task uses them. Account data the
+    agent reads can end up in its answer and files, which are sealed to the same key.
 * **The server itself keeps nothing else.** No task text, keys, tokens or
   client list on disk. Its log (`~/.mtplx/logs/tasks-mcp.log`) holds the path,
   status, timing, task id, model, counts, and an 8-hex-digit tag derived from a
