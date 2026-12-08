@@ -143,8 +143,10 @@ see the router docstring), `ENGINE` (`mtplx` default |
 `yes`/`no` = multi-token prediction; oMLX leaves it off unless told, even for "-mtp"
 packs. Check the pack really has MTP tensors (`mtp.` keys in
 `model.safetensors.index.json`; some conversions drop them but keep the config entry),
-and measure memory with it on: on Qwen4 it adds about 6 GB at 250k tokens. Benchmark both
-ways with `bench.py <key> --set MTP=no --tag _mtpoff`), plus launcher-required
+and measure memory with it on: on the Qwen4 packs it adds under 1 GB loaded but about 5 GB
+at 250k tokens, and makes four simultaneous requests about a quarter slower in total while
+one request alone is 13-20% faster on prose. Benchmark both ways with
+`bench.py <key> --set MTP=no --tag _mtpoff`), plus launcher-required
 `SCHED_MODE PROFILE DEPTH`. Copy `flashnext.conf` (mtplx) / `sushi.conf` /
 `qwen4.conf` (omlx) as the template.
 
