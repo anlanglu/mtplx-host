@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
-"""Hold a router lease (keeps real traffic out) and run bench.py per model."""
+"""Hold a router lease (keeps real traffic out) and run bench.py per model.
+
+LEASE_GB (default 94) sizes the lease. 94 keeps every chat out; a small model
+can be measured beside live traffic with a lease that covers only its own
+peak (e.g. LEASE_GB=30 for the 9B fast lane), so the router's ledger still
+accounts for it."""
 import json, os, subprocess, sys, threading, time, urllib.request
+GB = float(os.environ.get("LEASE_GB", "94"))
 H = os.path.expanduser("~"); K = open(H + "/.mtplx/router.key").read().strip()
 def api(method, path, body=None):
     r = urllib.request.Request("http://127.0.0.1:8100" + path, json.dumps(body).encode() if body is not None else None,
@@ -9,14 +15,14 @@ def api(method, path, body=None):
         return json.load(urllib.request.urlopen(r, timeout=30))
     except Exception as e:
         return {"error": str(e)}
-lease = api("POST", "/router/lease", {"name": "benchmark", "gb": 94, "client": "bench"})
+lease = api("POST", "/router/lease", {"name": "benchmark", "gb": GB, "client": "bench"})
 lid = lease["lease_id"]; print("lease", lid, flush=True)
 stop = threading.Event()
 def hb():
     while not stop.wait(25):
         st = api("GET", "/router/lease/" + lid)
         if st.get("error") or st.get("status") is None:
-            api("POST", "/router/lease", {"name": "benchmark", "gb": 94, "client": "bench", "held": True})
+            api("POST", "/router/lease", {"name": "benchmark", "gb": GB, "client": "bench", "held": True})
 threading.Thread(target=hb, daemon=True).start()
 for _ in range(240):
     st = api("GET", "/router/lease/" + lid)
