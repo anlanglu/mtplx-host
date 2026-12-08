@@ -191,7 +191,8 @@ class ConnectService:
                 except (OSError, ValueError):
                     m = {}
             out.append({"id": pid, "name": p["name"], "connected": ok and sealed.exists(),
-                        "connected_at": m.get("connected_at")})
+                        "connected_at": m.get("connected_at"),
+                        "paste": self.redirect_for(pid) != self.callback})
         return {"allowed": ok, "providers": out if ok else []}
 
     def _write(self, path: Path, data: bytes) -> None:
