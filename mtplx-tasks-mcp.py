@@ -343,6 +343,25 @@ class Keys:
     def display_names(self) -> dict:
         return {k: v["display"] for k, v in self.catalog().items()}
 
+    def comfy_ok(self, key: str) -> bool:
+        """Whether this key may use the host's ComfyUI kit: an authenticated probe of the
+        kit server (401/403 = no; down = no), cached 60 s."""
+        h = "comfy:" + hashlib.sha256(key.encode()).hexdigest()
+        now = time.time()
+        with self.lock:
+            hit = self.cache.get(h)
+            if hit and hit[0] > now:
+                return hit[1]
+        ok = False
+        try:
+            st, _ = Router(mtplx_agent.COMFY_URL).call("GET", "/v1/jobs", key, timeout=5)
+            ok = st == 200
+        except RouterDown:
+            pass
+        with self.lock:
+            self.cache[h] = (now + KEY_CACHE_S, ok)
+        return ok
+
 
 def default_model(ids: list) -> str:
     for m in PREFERRED:
@@ -353,7 +372,17 @@ def default_model(ids: list) -> str:
 
 # ---------------------------------------------------------------- the tools
 
-def tool_defs(app: "App", models: list) -> list:
+def agent_tools_text(comfy: bool) -> str:
+    """What the host's agent can do, for the caller's key (shown in delegate_task)."""
+    base = ("a shell (zsh, python3, git, curl, pip), reading and writing files in its own "
+            "folder, web fetch, web search and subagents")
+    if comfy:
+        return (base + ", plus the host's ComfyUI kit: image generation and editing, upscaling, "
+                "video and audio workflows, whose results it saves as files in its folder")
+    return base + ". (The host's ComfyUI workflows are not available to your key.)"
+
+
+def tool_defs(app: "App", models: list, key: str = "") -> list:
     ids = [m["id"] for m in models]
     names = app.keys.display_names()
     lines = []
@@ -368,6 +397,7 @@ def tool_defs(app: "App", models: list) -> list:
     if ids:
         model_prop["enum"] = ids
     agent_why = app.agents.available()
+    tools_text = agent_tools_text(bool(key) and not agent_why and app.keys.comfy_ok(key))
     mode_prop = {"type": "string", "enum": ["agent", "text"],
                  "description": ("agent (default): a full OpenCode agent with a shell, files and the "
                                  "web. text: one model reply, no tools; faster for pure writing.")}
@@ -388,9 +418,8 @@ def tool_defs(app: "App", models: list) -> list:
             "description": (
                 "Hand a task to an AI agent that runs on the mtplx host's own models, and get its "
                 "result. In agent mode (the default) it is a full OpenCode agent in a sandbox on "
-                "the host: it runs shell commands (python, git, curl, pip), reads and writes files "
-                "in its own scratch folder, fetches web pages and searches the web, then returns "
-                "its final answer plus any files it made (read them with get_task_file). It cannot "
+                f"the host. Its tools for your key: {tools_text}. It returns its final answer plus "
+                "any files it made (read them with get_task_file). It cannot "
                 "see your files or this conversation, so put everything it needs in `task`, "
                 "`context` and `files`. Text mode is one model reply with no tools. Tasks run in "
                 "the background: if one is not done within wait_seconds you get a task id to "
@@ -620,7 +649,7 @@ class Tools:
         ctx_len = int(spec.get("context_length") or cat.get("context") or 131072)
         try:
             t = self.app.agents.start(key, text, context, files, model, cat["prefix"], ctx_len,
-                                      minutes)
+                                      minutes, comfy=self.app.keys.comfy_ok(key))
         except mtplx_agent.AgentError as exc:
             raise ToolError("The host did not start the agent task: " + exc.message)
         log.info("agent task %s submitted by %s (%s, %d files)", t.id, who(key), model, len(files))
@@ -1252,7 +1281,7 @@ class Handler(BaseHTTPRequestHandler):
             elif method == "ping":
                 result = {}
             elif method == "tools/list":
-                result = {"tools": tool_defs(self.app, models)}
+                result = {"tools": tool_defs(self.app, models, key)}
             elif method == "tools/call":
                 result = self._call_tool(key, models, params)
             elif method == "resources/list":
@@ -1515,9 +1544,19 @@ reply = json.loads(urllib.request.urlopen(req, timeout=30).read())["choices"][0]
 open("out.txt", "w").write("made by the agent\n")
 ev("tool_use", messageID="m1", tool="write", state={"status": "completed", "input": {"filePath": "out.txt"}})
 ev("step_finish", messageID="m1", reason="tool-calls", tokens={"input": 10, "output": 5, "cache": {"read": 0}})
+comfy = ((cfg.get("mcp") or {}).get("servers") or {}).get("comfyui")
+if comfy:
+    r = urllib.request.Request(comfy["url"], data=b"{}", headers=dict(comfy["headers"], **{"Content-Type": "application/json"}))
+    saw = json.loads(urllib.request.urlopen(r, timeout=30).read())
+    note = " COMFY SAW %s %s" % (saw["saw"], saw["path"])
+    r = urllib.request.Request(os.environ["MTPLX_COMFY"] + "/v1/jobs/j1/files/pic.png",
+                               headers={"Authorization": "Bearer " + os.environ["MTPLX_TASK_TOKEN"]})
+    open("pic.png", "wb").write(urllib.request.urlopen(r, timeout=30).read())
+else:
+    note = " NO COMFY"
 if "SLEEP" in msg:
     time.sleep(120)
-ev("text", messageID="m2", text="AGENT DONE: " + reply + " websearch="
+ev("text", messageID="m2", text="AGENT DONE: " + reply + note + " websearch="
    + str((cfg.get("websearch") or {}).get("provider")))
 ev("step_finish", messageID="m2", reason="stop", tokens={"input": 3, "output": 4, "cache": {"read": 0}})
 '''
@@ -1641,6 +1680,47 @@ def selftest() -> None:  # noqa: C901 - one linear script
             del jobs[jid]
             return self._j(200, {"id": jid, "deleted": True})
 
+    class FakeComfy(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a):
+            pass
+
+        def _send(self, code, body: bytes, ctype="application/json"):
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(body)
+            self.close_connection = True
+
+        def _who(self):
+            name = names.get((self.headers.get("Authorization") or "")[7:])
+            if name is None:
+                self._send(401, b'{"error": "sign-in required"}')
+            elif name != "alice":
+                self._send(403, b'{"error": "no comfy capability"}')
+            return name if name == "alice" else None
+
+        def do_GET(self):
+            if self._who() is None:
+                return
+            if self.path.startswith("/v1/jobs/j1/files/"):
+                return self._send(200, PNG, "image/png")
+            self._send(200, b'{"jobs": []}')
+
+        def do_POST(self):
+            owner = self._who()
+            if owner is None:
+                return
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self._send(200, json.dumps({"saw": owner, "path": self.path}).encode())
+
+    PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(64))
+    fcomfy = Server(("127.0.0.1", 0), FakeComfy)
+    threading.Thread(target=fcomfy.serve_forever, daemon=True).start()
+    mtplx_agent.COMFY_URL = f"http://127.0.0.1:{fcomfy.server_address[1]}"
     fake = Server(("127.0.0.1", 0), FakeRouter)
     threading.Thread(target=fake.serve_forever, daemon=True).start()
     tmp = tempfile.mkdtemp(prefix="tasks-mcp-selftest-")
@@ -1797,7 +1877,23 @@ def selftest() -> None:  # noqa: C901 - one linear script
         ok(seen and seen[-1][0] == "alice" and seen[-1][1] == "/mtplx-qwen4/v1/chat/completions"
            and seen[-1][2].startswith("agent_") and seen[-1][3] == "tasks-agent",
            "gateway swapped the task token for the caller's key")
+        ok("COMFY SAW alice /mcp" in text and "pic.png" in text,
+           "ComfyUI through the gateway with the caller's key, result saved to the folder")
         aid = re.search(r"agent task (agent_[0-9a-f]+)", text).group(1)
+        st, _, obj = rpc(good, "tools/call", {"name": "get_task_file",
+                                              "arguments": {"task_id": aid, "path": "pic.png"}})
+        c0 = obj["result"]["content"][0]
+        ok(c0.get("type") == "image" and c0.get("mimeType") == "image/png"
+           and base64.b64decode(c0["data"]) == PNG, "get_task_file returns an image as an image")
+        desc_a = [t for t in rpc(good, "tools/list")[2]["result"]["tools"]
+                  if t["name"] == "delegate_task"][0]["description"]
+        desc_b = [t for t in rpc(other, "tools/list")[2]["result"]["tools"]
+                  if t["name"] == "delegate_task"][0]["description"]
+        ok("ComfyUI kit: image generation" in desc_a and "not available to your key" in desc_b,
+           "delegate_task tells each caller what the host agent can use")
+        text, err = tool(other, "delegate_task", {"task": "no comfy here", "wait_seconds": 60})
+        ok(not err and "AGENT DONE: ROUTER SAW bob NO COMFY" in text,
+           "a key without the ComfyUI capability gets no ComfyUI tools")
         text, err = tool(good, "get_task_file", {"task_id": aid, "path": "out.txt"})
         ok(not err and text.startswith("made by the agent"), "get_task_file")
         text, err = tool(good, "check_task", {"task_id": aid, "wait_seconds": 0})
@@ -1892,6 +1988,7 @@ def selftest() -> None:  # noqa: C901 - one linear script
     ok(st == 200 and "this computer" in page, "loopback redirect, any port")
 
     fake.shutdown()
+    fcomfy.shutdown()
     srv.shutdown()
     import shutil
     shutil.rmtree(agent_tmp, ignore_errors=True)

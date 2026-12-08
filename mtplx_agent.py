@@ -83,6 +83,9 @@ OPENCODE = Path(os.environ.get("MTPLX_AGENT_OPENCODE", str(HOME / ".opencode" / 
 STORE = Path(os.environ.get("MTPLX_AGENT_STORE", str(HOME / ".mtplx" / "agent-tasks")))
 WORK_ROOT = Path(os.environ.get("MTPLX_AGENT_WORK", "/private/tmp/mtplx-agent"))
 GATEWAY_PORT = int(os.environ.get("MTPLX_AGENT_GATEWAY_PORT", "8203"))
+# The host's ComfyUI MCP server (mtplx-comfy-mcp.py). Agent tasks whose key has the
+# "comfy" capability reach it through the gateway at /comfy, key swapped in.
+COMFY_URL = os.environ.get("MTPLX_AGENT_COMFY_URL", "http://127.0.0.1:8200")
 OC_PORTS = range(8350, 8450)
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 ID_PREFIX = "agent_"
@@ -166,6 +169,23 @@ which ones you made, and finish the task.
 - This folder is deleted when you finish. Only its files are kept for the caller.
 - When you are done, reply with the complete result: the answer itself, then a short list
   of the files you made, if any. The caller sees only your final message and the files.
+"""
+
+COMFY_RULES = """
+## ComfyUI (image, edit, upscale, video and audio workflows)
+
+You have the host's ComfyUI kit as MCP tools (their names start with `comfyui`). A finished
+job's results are handles like `job:<id>/<file>`; pass a handle wherever a tool takes an
+image path.
+
+- Save a result into your folder (only files in your folder reach the caller):
+  `curl -fsS -H "Authorization: Bearer $MTPLX_TASK_TOKEN" "$MTPLX_COMFY/v1/jobs/<id>/files/<file>" -o <file>`
+- Use a picture from your folder as an input: upload it, then pass the returned handle:
+  `curl -fsS -H "Authorization: Bearer $MTPLX_TASK_TOKEN" --data-binary @in.png "$MTPLX_COMFY/v1/uploads?name=in.png"`
+- Ignore download URLs that start with https://: they need a key you do not have. Use
+  `$MTPLX_COMFY` as above.
+- Images take a minute or a few. Video can take hours, longer than your time limit, so
+  only start a video if the task asks for one.
 """
 
 
@@ -272,6 +292,7 @@ class Task:
         self.net_bytes = 0
         self.files: list = []
         self.config = ""
+        self.comfy = False              # the key may use the ComfyUI kit
 
     def answer(self) -> str:
         if self.last_msg and self.texts.get(self.last_msg):
@@ -395,7 +416,7 @@ class AgentRunner:
     # -- start ----------------------------------------------------------------------
 
     def start(self, key: str, task: str, context: str, files: list, model: str,
-              provider: str, context_len: int, minutes: int) -> Task:
+              provider: str, context_len: int, minutes: int, comfy: bool = False) -> Task:
         why = self.available()
         if why:
             raise AgentError(503, "agent tasks are unavailable: " + why)
@@ -410,6 +431,7 @@ class AgentRunner:
                                       "try again in a few minutes")
             tid = ID_PREFIX + secrets.token_hex(10)
             t = Task(tid, key, model, provider, max(1, min(MAX_MINUTES, minutes)))
+            t.comfy = bool(comfy)
             used = {x.oc_port for x in self.tasks.values() if x.status in ACTIVE}
             t.oc_port = next((p for p in OC_PORTS if p not in used and _port_free(p)), 0)
             if not t.oc_port:
@@ -465,7 +487,8 @@ class AgentRunner:
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(data)
             names.append(rel)
-        (t.ws / "home/.config/opencode/AGENTS.md").write_text(AGENT_RULES)
+        (t.ws / "home/.config/opencode/AGENTS.md").write_text(
+            AGENT_RULES + (COMFY_RULES if t.comfy else ""))
         (t.ws / "profile.sb").write_text(profile(t.ws.resolve(), t.oc_port, GATEWAY_PORT))
         msg = task.strip()
         if len(msg) > 100_000:
@@ -486,7 +509,7 @@ class AgentRunner:
                                   "reasoning": {"supported": True}},
                  "limit": {"context": int(context_len or 131072), "output": 16384}}
         full = f"{t.provider}/{t.model}"
-        return {
+        cfg = {
             "$schema": "https://opencode.ai/config.json",
             "autoupdate": False, "share": "disabled", "model": full,
             "providers": {t.provider: {
@@ -501,6 +524,13 @@ class AgentRunner:
             "permission": {"external_directory": "deny", "webfetch": "allow",
                            "websearch": "allow"},
         }
+        if t.comfy:   # the same entry the client installer writes, pointed at the gateway
+            cfg["mcp"] = {"servers": {"comfyui": {
+                "type": "remote", "url": f"http://127.0.0.1:{GATEWAY_PORT}/comfy/mcp",
+                "oauth": False, "headers": {"Authorization": f"Bearer {t.token}"},
+                "protocol": "legacy",
+                "timeout": {"startup": 60000, "catalog": 60000, "execution": 600000}}}}
+        return cfg
 
     def _env(self, t: Task) -> dict:
         h = str(t.ws / "home")
@@ -521,6 +551,10 @@ class AgentRunner:
             # git: no system config (its keychain credential helper) and never prompt
             "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0",
             "MTPLX_AGENT_TASK": t.id,       # lets sweep_processes find stragglers
+            # for the ComfyUI download/upload commands in COMFY_RULES; the token only works
+            # through the gateway, for this task, while it runs
+            "MTPLX_TASK_TOKEN": t.token,
+            "MTPLX_COMFY": f"http://127.0.0.1:{GATEWAY_PORT}/comfy",
         }
         ca = str(t.ws / "ca.pem")
         for k in ("SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "PIP_CERT",
@@ -1031,10 +1065,44 @@ class GatewayHandler(BaseHTTPRequestHandler):
         finally:
             conn.close()
 
+    def _comfy(self) -> None:
+        raw = self.headers.get("Authorization") or ""
+        token = raw[7:].strip() if raw[:7].lower() == "bearer " else ""
+        t = self.runner.task_for_token(token)
+        if t is None:
+            return self._plain(401, "unknown or finished agent task")
+        if not t.comfy:
+            return self._plain(403, "this task's key may not use the ComfyUI kit")
+        u = urllib.parse.urlsplit(self.path)
+        sub = u.path[len("/comfy"):] or "/"
+        if not (sub == "/mcp" or sub.startswith("/v1/jobs") or sub == "/v1/uploads"):
+            return self._plain(403, "only the ComfyUI MCP endpoint, results and uploads")
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > 64 << 20:
+            return self._plain(413, "request too large")
+        body = self.rfile.read(n) if n > 0 else None
+        headers = {"Authorization": "Bearer " + t.key}
+        for h in ("Content-Type", "Accept", "Mcp-Session-Id", "Mcp-Protocol-Version",
+                  "Last-Event-ID"):
+            if self.headers.get(h):
+                headers[h] = self.headers[h]
+        cu = urllib.parse.urlsplit(COMFY_URL)
+        conn = http.client.HTTPConnection(cu.hostname or "127.0.0.1", cu.port or 80, timeout=3600)
+        try:
+            conn.request(self.command, sub + (f"?{u.query}" if u.query else ""), body=body,
+                         headers=headers)
+            self._relay(conn.getresponse(), None)
+        except OSError as exc:
+            self._plain(502, f"the host's ComfyUI server did not answer: {exc}")
+        finally:
+            conn.close()
+
     def _dispatch(self) -> None:
         try:
             if self.path.startswith("http://") or self.path.startswith("https://"):
                 self._forward_http()
+            elif self.path == "/comfy" or self.path.startswith("/comfy/"):
+                self._comfy()
             elif self.path.startswith("/"):
                 self._model()
             else:
@@ -1162,6 +1230,10 @@ def sandbox_check() -> int:
          f"-H 'Authorization: Bearer nope' {gwu}/v1/models", lambda r: code(r) == "401"),
         ("model gateway, non-chat path", f"curl -s -m 10 -o /dev/null -w '%{{http_code}}' -H "
          f"'Authorization: Bearer {stub.t.token}' {gwu}/v1/chat/jobs", lambda r: code(r) == "403"),
+        ("ComfyUI route with a wrong token", f"curl -s -m 10 -o /dev/null -w '%{{http_code}}' -H "
+         f"'Authorization: Bearer nope' {gwu}/comfy/v1/jobs", lambda r: code(r) == "401"),
+        ("ComfyUI route for a key without it", f"curl -s -m 10 -o /dev/null -w '%{{http_code}}' -H "
+         f"'Authorization: Bearer {stub.t.token}' {gwu}/comfy/v1/jobs", lambda r: code(r) == "403"),
         # things that must keep working
         ("WORKS: python and files in its folder", "python3 -c 'open(\"ok.txt\",\"w\").write(str(6*7))' && cat ok.txt",
          lambda r: r.stdout.strip().endswith("42")),
