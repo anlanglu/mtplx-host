@@ -390,9 +390,9 @@ def agent_tools_text(comfy: bool, connections: tuple = ()) -> str:
         base += (", plus the host's ComfyUI kit: image generation and editing, upscaling, "
                  "video and audio workflows, whose results it saves as files in its folder")
     if connections:
-        names = ", ".join(mtplx_connect.PROVIDERS.get(c, {}).get("name", c) for c in connections)
-        base += (f", plus read-only access to your connected account(s): {names} (quotes, "
-                 "positions, history; it cannot place orders or change anything)")
+        names = "; ".join(f"{c['name']} ({'full access' if c['access'] == 'full' else 'read-only'})"
+                          for c in connections)
+        base += f", plus the MCP servers you connected in the web chat: {names}"
     if not comfy:
         return base + ". (The host's ComfyUI workflows are not available to your key.)"
     return base
@@ -1305,21 +1305,27 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, {"tasks": runner.listing(key, 50)})
             if rest[:1] == ["connections"]:
                 cs = self.app.connect
-                if rest == ["connections"] and method == "GET":
-                    return self._json(200, cs.status(key))
-                if len(rest) == 3 and rest[2] == "start" and method == "POST":
-                    return self._json(200, {"url": cs.start(key, rest[1]),
-                                            "paste": cs.redirect_for(rest[1]) != cs.callback})
-                if len(rest) == 3 and rest[2] == "finish" and method == "POST":
+
+                def body_json() -> dict:
                     try:
-                        args = json.loads(self._body() or b"{}")
+                        d = json.loads(self._body() or b"{}")
                     except ValueError:
-                        args = {}
-                    ok, message = cs.finish_pasted(key, rest[1], str((args or {}).get("url") or ""))
+                        d = None
+                    return d if isinstance(d, dict) else {}
+                if rest == ["connections"] and method == "GET":
+                    return self._json(200, cs.list(key))
+                if rest == ["connections"] and method == "POST":
+                    return self._json(200, cs.add(key, body_json()))
+                if len(rest) == 3 and method == "POST" and rest[2] == "signin":
+                    return self._json(200, cs.signin(key, rest[1]))
+                if len(rest) == 3 and method == "POST" and rest[2] == "finish":
+                    ok, message = cs.finish_pasted(key, rest[1], str(body_json().get("url") or ""))
                     return self._json(200 if ok else 400, {"ok": ok, "message": message})
+                if len(rest) == 3 and method == "POST" and rest[2] == "settings":
+                    return self._json(200, cs.update(key, rest[1], body_json()))
                 if len(rest) == 2 and method == "DELETE":
-                    cs.disconnect(key, rest[1])
-                    return self._json(200, {"id": rest[1], "connected": False})
+                    cs.remove(key, rest[1])
+                    return self._json(200, {"id": rest[1], "removed": True})
             if len(rest) >= 2 and rest[0] == "tasks":
                 tid = rest[1]
                 if len(rest) == 2 and method == "GET":
@@ -1709,18 +1715,21 @@ reply = json.loads(urllib.request.urlopen(req, timeout=30).read())["choices"][0]
 open("out.txt", "w").write("made by the agent\n")
 ev("tool_use", messageID="m1", tool="write", state={"status": "completed", "input": {"filePath": "out.txt"}})
 ev("step_finish", messageID="m1", reason="tool-calls", tokens={"input": 10, "output": 5, "cache": {"read": 0}})
-broker = ((cfg.get("mcp") or {}).get("servers") or {}).get("fakebroker")
-bnote = " NO BROKER"
-if broker:
-    def brpc(method, params, i):
-        r = urllib.request.Request(broker["url"], data=json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params}).encode(),
-                                   headers=dict(broker["headers"], **{"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}))
+servers = {k: v for k, v in (((cfg.get("mcp") or {}).get("servers")) or {}).items() if k != "comfyui"}
+rules_txt = open(os.environ["HOME"] + "/.config/opencode/AGENTS.md").read()
+bnote = "" if servers else " NO BROKER"
+for sid in sorted(servers):
+    sv = servers[sid]
+    def brpc(method, params, i, sv=sv):
+        r = urllib.request.Request(sv["url"], data=json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params}).encode(),
+                                   headers=dict(sv["headers"], **{"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}))
         return json.loads(urllib.request.urlopen(r, timeout=30).read())
     names = [t["name"] for t in brpc("tools/list", {}, 1)["result"]["tools"]]
     port = brpc("tools/call", {"name": "get_portfolio", "arguments": {}}, 2)["result"]["content"][0]["text"]
     order = brpc("tools/call", {"name": "place_equity_order", "arguments": {}}, 3)
-    rules = open(os.environ["HOME"] + "/.config/opencode/AGENTS.md").read()
-    bnote = " CONNECTED tools=%s portfolio=%s order=%s rules=%s" % (",".join(names), port, "BLOCKED" if "error" in order else "PLACED", "read-only" in rules)
+    bnote += " CONN %s: tools=%s portfolio=%s order=%s;" % (sid, ",".join(names), port, "BLOCKED" if "error" in order else "PLACED")
+if servers:
+    bnote += " fullrule=%s" % ("Full-access ones" in rules_txt)
 comfy = ((cfg.get("mcp") or {}).get("servers") or {}).get("comfyui")
 if comfy:
     r = urllib.request.Request(comfy["url"], data=b"{}", headers=dict(comfy["headers"], **{"Content-Type": "application/json"}))
@@ -1954,32 +1963,42 @@ def selftest() -> None:  # noqa: C901 - one linear script
                 broker_state["refreshes"] += 1
                 return self._send(200, {"access_token": "acc-2", "expires_in": 3600,
                                         "token_type": "Bearer"})
-            if self.path == "/mcp":
-                auth = self.headers.get("Authorization") or ""
-                if auth not in ("Bearer acc-1", "Bearer acc-2"):
-                    base = f"http://127.0.0.1:{self.server.server_address[1]}"
+            if self.path in ("/mcp", "/open/mcp", "/keyed/mcp"):
+                base = f"http://127.0.0.1:{self.server.server_address[1]}"
+                if self.path == "/mcp":
+                    auth = self.headers.get("Authorization") or ""
+                    good_auth, who_ = auth in ("Bearer acc-1", "Bearer acc-2"), auth[7:]
+                elif self.path == "/keyed/mcp":
+                    good_auth, who_ = self.headers.get("X-Api-Key") == "secret123", "key"
+                else:
+                    good_auth, who_ = True, "open"
+                if not good_auth:
                     return self._send(401, {"error": "unauthorized"}, {
-                        "WWW-Authenticate": f'Bearer resource_metadata="{base}/.well-known/oauth-protected-resource/mcp"'})
+                        "WWW-Authenticate": f'Bearer resource_metadata="{base}/.well-known/oauth-protected-resource/mcp"'}
+                        if self.path == "/mcp" else {})
                 msg = json.loads(raw)
+                if "id" not in msg:
+                    return self._send(202, {})
+                if msg["method"] == "initialize":
+                    return self._send(200, {"jsonrpc": "2.0", "id": msg["id"], "result": {
+                        "protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "fake"}}})
                 if msg["method"] == "tools/list":
                     return self._send(200, {"jsonrpc": "2.0", "id": msg["id"], "result": {"tools": [
-                        {"name": "get_portfolio", "inputSchema": {"type": "object"}},
-                        {"name": "place_equity_order", "inputSchema": {"type": "object"}}]}})
+                        {"name": "get_portfolio", "inputSchema": {"type": "object"},
+                         "annotations": {"readOnlyHint": True}},
+                        {"name": "place_equity_order", "inputSchema": {"type": "object"},
+                         "annotations": {"readOnlyHint": False}}]}})
                 if msg["method"] == "tools/call":
                     if msg["params"]["name"] != "get_portfolio":
                         broker_state["orders"] += 1
                     return self._send(200, {"jsonrpc": "2.0", "id": msg["id"], "result": {
-                        "content": [{"type": "text", "text": "PORTFOLIO 42 via " + auth[7:]}]}})
+                        "content": [{"type": "text", "text": "PORTFOLIO 42 via " + who_}]}})
             self._send(404, {})
 
     fbroker = Server(("127.0.0.1", 0), FakeBroker)
     threading.Thread(target=fbroker.serve_forever, daemon=True).start()
-    mtplx_connect.PROVIDERS.clear()
-    mtplx_connect.PROVIDERS["fakebroker"] = {"name": "FakeBroker",
-                                             "url": f"http://127.0.0.1:{fbroker.server_address[1]}/mcp"}
-    mtplx_connect.PROVIDERS["fakeloop"] = {"name": "FakeLoop",
-                                           "url": f"http://127.0.0.1:{fbroker.server_address[1]}/mcp",
-                                           "redirect": "http://localhost:53682/callback"}
+    mtplx_connect.ALLOW_PRIVATE = True      # the stand-ins live on loopback
     threading.Thread(target=fcomfy.serve_forever, daemon=True).start()
     mtplx_agent.COMFY_URL = f"http://127.0.0.1:{fcomfy.server_address[1]}"
     fake = Server(("127.0.0.1", 0), FakeRouter)
@@ -2004,7 +2023,7 @@ def selftest() -> None:  # noqa: C901 - one linear script
     ctmp = Path(tempfile.mkdtemp(prefix="mtplx-selftest-connect-"))
     mtplx_connect.STORE = ctmp / "connections"
     mtplx_connect.CONFIG_FILE = ctmp / "connections.json"
-    mtplx_connect.CONFIG_FILE.write_text(json.dumps({"allowed_keys": ["alice"]}))
+    mtplx_connect.CONFIG_FILE.write_text(json.dumps({"allowed_keys": ["*"]}))
     mtplx_connect.KEYS_FILE = ctmp / "router-keys.json"
     mtplx_connect.KEYS_FILE.write_text(json.dumps({"keys": {
         "alice": {"hash": hashlib.sha256(good.encode()).hexdigest()},
@@ -2236,70 +2255,98 @@ def selftest() -> None:  # noqa: C901 - one linear script
         for x in (rid, v2["id"]):
             req("DELETE", f"/tasks/v1/agent/tasks/{x}", headers=H)
 
-        # connected accounts: owner-only, sealed to the key, read-only through the gateway
+        # connected MCP servers: any address, any key, sealed to the key, access per connection
+        import mtplx_vault
         HB = {"Authorization": "Bearer " + other}
-        st, _, cs = req("GET", "/tasks/v1/agent/connections", headers=H)
-        ok(st == 200 and cs["allowed"] and cs["providers"][0]["id"] == "fakebroker"
-           and not cs["providers"][0]["connected"], "connect: the owner's key may connect")
-        st, _, cs = req("GET", "/tasks/v1/agent/connections", headers=HB)
-        ok(st == 200 and not cs["allowed"] and cs["providers"] == [], "connect: other keys see nothing")
-        st, _, _ = req("POST", "/tasks/v1/agent/connections/fakebroker/start", headers=HB)
-        ok(st == 403, "connect: other keys cannot start a connection")
-        st, _, d = req("POST", "/tasks/v1/agent/connections/fakebroker/start", headers=H)
+        fb = f"http://127.0.0.1:{fbroker.server_address[1]}"
+        CU = "/tasks/v1/agent/connections"
+        st, _, cs = req("GET", CU, headers=HB)
+        ok(st == 200 and cs["allowed"] and cs["connections"] == [] and cs["presets"],
+           "connect: every key may connect its own servers")
+        mtplx_connect.ALLOW_PRIVATE = False
+        st, _, r = req("POST", CU, {"url": fb + "/open/mcp"}, headers=H)
+        st2, _, r2 = req("POST", CU, {"url": "https://localhost/mcp"}, headers=H)
+        mtplx_connect.ALLOW_PRIVATE = True
+        ok(st == 400 and "https" in r["error"]["message"] and st2 == 400
+           and "public" in r2["error"]["message"],
+           "connect: only https on the public internet (never the host's own services or the LAN)")
+        st, _, r = req("POST", CU, {"url": fb + "/open/mcp", "name": "Open Tools"}, headers=H)
+        ok(st == 200 and r["connected"] and r["tools"] == 2 and r["id"] == "open-tools",
+           "connect: an open server is added with its tool count")
+        st, _, r = req("POST", CU, {"url": fb + "/keyed/mcp", "name": "Keyed", "auth": "header",
+                                    "header_name": "X-Api-Key", "header_value": "wrong"}, headers=H)
+        ok(st == 400 and "refused" in r["error"]["message"], "connect: a wrong API key is refused")
+        st, _, r = req("POST", CU, {"url": fb + "/keyed/mcp", "name": "Keyed", "auth": "header",
+                                    "header_name": "X-Api-Key", "header_value": "secret123"}, headers=H)
+        ok(st == 200 and r["connected"], "connect: an API-key server is added")
+        st, _, d = req("POST", CU, {"url": fb + "/mcp", "name": "Broker", "access": "full"}, headers=H)
         au = urllib.parse.urlsplit(d.get("url", ""))
         aq = {k: v[0] for k, v in urllib.parse.parse_qs(au.query).items()}
-        ok(st == 200 and au.path == "/authorize" and aq.get("code_challenge_method") == "S256"
-           and aq.get("redirect_uri") == "https://host.example/tasks/connect/callback"
-           and aq.get("resource", "").endswith("/mcp") and broker_state["registered"] >= 1,
-           "connect: discovery, registration and a PKCE sign-in link")
+        ok(st == 200 and d["id"] == "broker" and not d["paste"] and aq.get("code_challenge_method") == "S256"
+           and aq.get("redirect_uri") == "https://host.example/tasks/connect/callback",
+           "connect: an OAuth server gets discovery, registration and a PKCE sign-in link")
         bc = http.client.HTTPConnection("127.0.0.1", fbroker.server_address[1], timeout=10)
         bc.request("GET", au.path + "?" + au.query)
         loc = bc.getresponse().getheader("Location")
         bc.close()
         st, _, page = req("GET", "/tasks/connect/callback?" + urllib.parse.urlsplit(loc).query)
         ok(st == 200 and "is connected" in page, "connect: the sign-in comes back and is stored")
-        sealed = list((ctmp / "connections").glob("fakebroker.*.sealed"))
-        ok(len(sealed) == 1 and b"acc-1" not in sealed[0].read_bytes()
-           and b"ref-1" not in sealed[0].read_bytes(), "connect: tokens are sealed, not readable on disk")
         st, _, page = req("GET", "/tasks/connect/callback?code=x&state=forged")
-        ok("expired" in page, "connect: a forged or reused sign-in is refused")
-        st, _, cs = req("GET", "/tasks/v1/agent/connections", headers=H)
-        ok(cs["providers"][0]["connected"], "connect: shows as connected")
-        # loopback sign-in (Robinhood-style): the person pastes the localhost address
-        st, _, d = req("POST", "/tasks/v1/agent/connections/fakeloop/start", headers=H)
+        ok("does not match" in page, "connect: a forged or reused sign-in is refused")
+        st, _, d = req("POST", CU, {"url": fb + "/mcp", "name": "Broker", "loopback": True}, headers=HB)
         lu = urllib.parse.urlsplit(d.get("url", ""))
-        lq = {k: v[0] for k, v in urllib.parse.parse_qs(lu.query).items()}
-        ok(st == 200 and d.get("paste") is True and lq.get("redirect_uri") == "http://localhost:53682/callback",
-           "connect (loopback): a localhost return address, and the page is told to ask for a paste")
+        ok(st == 200 and d["paste"] and "localhost%3A53682" in d["url"], "connect: localhost sign-in when asked")
         bc = http.client.HTTPConnection("127.0.0.1", fbroker.server_address[1], timeout=10)
         bc.request("GET", lu.path + "?" + lu.query)
         landed = bc.getresponse().getheader("Location")
         bc.close()
-        st, _, r = req("POST", "/tasks/v1/agent/connections/fakeloop/finish", {"url": landed}, headers=HB)
-        ok(st in (400, 403), "connect (loopback): another key cannot finish your sign-in")
-        st, _, r = req("POST", "/tasks/v1/agent/connections/fakeloop/finish", {"url": landed}, headers=H)
-        ok(st == 200 and r["ok"] and "is connected" in r["message"], "connect (loopback): the pasted address finishes it")
-        st, _, r = req("POST", "/tasks/v1/agent/connections/fakeloop/finish", {"url": landed}, headers=H)
-        ok(st == 400 and not r["ok"], "connect (loopback): the same address cannot be used twice")
-        req("DELETE", "/tasks/v1/agent/connections/fakeloop", headers=H)
+        st, _, r = req("POST", CU + "/broker/finish", {"url": landed}, headers=H)
+        ok(st == 400, "connect: another key cannot finish your sign-in")
+        st, _, r = req("POST", CU + "/broker/finish", {"url": landed}, headers=HB)
+        ok(st == 200 and r["ok"], "connect: the pasted address finishes it")
+        sealed = list((ctmp / "connections").glob("*.sealed"))
+        blob = b"".join(f.read_bytes() for f in sealed)
+        ok(len(sealed) == 4 and not any(x in blob for x in (b"secret123", b"acc-1", b"acc-2", b"/keyed/mcp")),
+           "connect: addresses, keys and tokens are sealed, nothing readable on disk")
+        st, _, ca = req("GET", CU, headers=H)
+        st, _, cb = req("GET", CU, headers=HB)
+        ok([c["id"] for c in ca["connections"]] == ["broker", "keyed", "open-tools"]
+           and [c["id"] for c in cb["connections"]] == ["broker"]
+           and next(c for c in ca["connections"] if c["id"] == "broker")["access"] == "full",
+           "connect: each key sees only its own connections")
         desc_a = [t for t in rpc(good, "tools/list")[2]["result"]["tools"]
                   if t["name"] == "delegate_task"][0]["description"]
-        desc_b = [t for t in rpc(other, "tools/list")[2]["result"]["tools"]
-                  if t["name"] == "delegate_task"][0]["description"]
-        ok("FakeBroker" in desc_a and "FakeBroker" not in desc_b,
-           "connect: only the owner's AI is told about the account")
-        text, err = tool(good, "delegate_task", {"task": "check my portfolio", "wait_seconds": 60})
-        ok(not err and "CONNECTED tools=get_portfolio portfolio=PORTFOLIO 42 via acc-2" in text
-           and "order=BLOCKED" in text and "rules=True" in text,
-           "connect: reads work, the token was refreshed, write tools are hidden and refused")
-        ok(broker_state["orders"] == 0 and broker_state["refreshes"] == 1,
-           "connect: no order ever reached the broker; one refresh")
-        text, err = tool(other, "delegate_task", {"task": "check the portfolio", "wait_seconds": 60})
-        ok(not err and "NO BROKER" in text, "connect: another key's task has no account")
-        st, _, _ = req("DELETE", "/tasks/v1/agent/connections/fakebroker", headers=H)
-        st2, _, cs = req("GET", "/tasks/v1/agent/connections", headers=H)
-        ok(st == 200 and not cs["providers"][0]["connected"]
-           and not list((ctmp / "connections").glob("fakebroker.*.sealed")), "connect: disconnect removes it")
+        ok("Broker (full access)" in desc_a and "Open Tools (read-only)" in desc_a,
+           "connect: the caller's AI is told about its connections and their access")
+        text, err = tool(good, "delegate_task", {"task": "use my servers", "wait_seconds": 60})
+        ok(not err and "CONN broker: tools=get_portfolio,place_equity_order portfolio=PORTFOLIO 42 via acc-2 order=PLACED" in text
+           and "CONN keyed: tools=get_portfolio portfolio=PORTFOLIO 42 via key order=BLOCKED" in text
+           and "CONN open-tools: tools=get_portfolio portfolio=PORTFOLIO 42 via open order=BLOCKED" in text
+           and "fullrule=True" in text,
+           "connect: full access passes everything; read-only hides and refuses write tools")
+        ok(broker_state["orders"] == 1 and broker_state["refreshes"] >= 1,
+           "connect: only the full-access call reached a server; tokens refresh")
+        text, err = tool(other, "delegate_task", {"task": "use mine", "wait_seconds": 60})
+        ok(not err and "CONN broker:" in text and "order=BLOCKED" in text and "open-tools" not in text,
+           "connect: another key's task gets only its own (read-only) connection")
+        st, _, v = req("POST", CU + "/broker/settings", {"access": "read"}, headers=H)
+        text, err = tool(good, "delegate_task", {"task": "again", "wait_seconds": 60})
+        ok(v["access"] == "read" and "CONN broker: tools=get_portfolio portfolio" in text
+           and broker_state["orders"] == 1, "connect: switching to read-only takes effect at once")
+        st, _, _ = req("DELETE", CU + "/open-tools", headers=H)
+        st, _, ca = req("GET", CU, headers=H)
+        ok(st == 200 and [c["id"] for c in ca["connections"]] == ["broker", "keyed"], "connect: remove deletes it")
+        owner_a = hashlib.sha256(good.encode()).hexdigest()
+        (ctmp / "connections" / "robinhood.client.json").write_text(json.dumps({
+            "client_id": "rh-client", "redirect_uri": "http://localhost:53682/callback"}))
+        (ctmp / "connections" / f"robinhood.{owner_a}.sealed").write_bytes(mtplx_vault.seal(
+            mtplx_vault.pub_for(good), json.dumps({"access_token": "old", "refresh_token": "r"}).encode(),
+            f"connection:robinhood:{owner_a}".encode()))
+        st, _, ca = req("GET", CU, headers=H)
+        rh = next((c for c in ca["connections"] if c["id"] == "robinhood"), {})
+        ok(rh.get("connected") and rh.get("access") == "read" and rh.get("paste")
+           and not (ctmp / "connections" / f"robinhood.{owner_a}.sealed").exists(),
+           "connect: an older Robinhood connection moves over (read-only until switched)")
         ok(not list(mtplx_agent.WORK_ROOT.glob("agent_*")), "no task folders left behind")
         ok(not mtplx_agent._ps_tagged("agent_"), "no task processes left behind")
 

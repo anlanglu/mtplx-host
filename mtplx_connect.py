@@ -1,39 +1,36 @@
-"""Connected accounts: let the owner's agent tasks use outside MCP servers that need a login
-(Robinhood first), without any other key being able to touch them.
+"""Connected MCP servers: anyone with a key can connect outside MCP servers (any address,
+added in the web chat's Settings) to their own agent tasks. Each connection belongs to the
+key that made it; no other key, not even the admin key, can use or see it.
 
 How it fits together
-  * Owner-only. Only key NAMES listed in ~/.mtplx/connections.json ("allowed_keys") may
-    connect an account; for everyone else the feature does not exist. The file is not in
-    git: edit it on the host.
-  * One connection per key. The host is an OAuth 2.1 client of the outside server: it
-    discovers the server's authorization server (RFC 9728 / 8414), registers itself once
-    (dynamic client registration, public client, PKCE S256), and sends the person to the
-    server's own sign-in page. The server redirects back to
-    <public>/tasks/connect/callback, where the host swaps the code for tokens.
-  * Tokens are sealed to the connecting key (mtplx_vault: X25519 + AES-256-GCM, the same
-    lock as task results) in ~/.mtplx/connections/<provider>.<sha256(key)>.sealed, so only
-    a request carrying that key can open them; not other keys, not the admin key. The
-    sign-in itself only needs the key's PUBLIC half (taken when the person clicks Connect),
-    so the raw key is never kept for the callback.
-  * The agent never sees a token. Its OpenCode reaches the account through the task
-    gateway (mtplx_agent.py, /connect/<provider>/mcp), which opens the sealed tokens with
-    the task owner's key (held in memory for the task), refreshes them when needed, and
-    adds the Authorization header on the way out.
-  * Loopback sign-in. Some services (Robinhood) only accept partner domains or localhost
-    as the return address. For them the host registers http://localhost:<port>/callback:
-    after approving, the browser lands on a page that cannot load, the person pastes that
-    address into the chat's Settings, and the host finishes the exchange (POST
-    /v1/agent/connections/<id>/finish). The one-time code only works with the PKCE verifier
-    the host kept, and only for the key that started the sign-in.
-  * Read-only, enforced by the gateway: tools/list answers are filtered to read tools
-    (READ_ONLY: get_..., list_..., search...) and any other tools/call is refused before it
-    leaves the host, so a prompt-injected agent cannot place an order even if it crafts
-    its own requests.
+  * Who. Every key except the admin key, unless ~/.mtplx/connections.json narrows it
+    ("allowed_keys": ["*"] is everyone; a list of key names limits it).
+  * What. A connection is an MCP server address plus how to sign in to it:
+      - oauth:  the host is an OAuth 2.1 client (RFC 9728 / 8414 discovery, dynamic client
+                registration or a client id the person gives, PKCE S256, refresh). The
+                service's own sign-in page returns to <public>/tasks/connect/callback, or,
+                for services that only accept localhost (Robinhood), to
+                http://localhost:53682/callback, and the person pastes that address into
+                Settings (POST .../finish).
+      - header: an API key or other header value the person pastes.
+      - none:   an open server.
+    and an access level the person picks: "read" (only read tools) or "full".
+  * Sealed. The whole connection (address, header values, tokens, settings) is sealed to the
+    key with mtplx_vault (X25519 + AES-256-GCM) in ~/.mtplx/connections/<sha256(key)>.<id>
+    .sealed. Only a request carrying that key opens it. The sign-in callback only needs the
+    key's PUBLIC half, taken when the person pressed Connect.
+  * The agent never sees a secret. Its OpenCode reaches a connection through the task
+    gateway (mtplx_agent.py, /connect/<id>/mcp), which opens the record with the task
+    owner's key, refreshes tokens, adds the credentials on the way out, and for read-only
+    connections filters tools/list and refuses other tools/call before they leave the host.
+  * Public internet only. Every request the host makes for a connection (probe, discovery,
+    sign-in, the gateway's forwarding) goes to https on a public (global) address: the name
+    is resolved and the connection pinned to the checked address, redirects re-checked. So a
+    key holder cannot make the host reach its own services, the LAN or the tailnet.
 
-Files (all in ~/.mtplx, outside the repos and outside the agent sandbox's reach)
-  connections.json                    {"allowed_keys": ["Anlang", ...]}
-  connections/<provider>.client.json  the host's client registration (not secret)
-  connections/<provider>.<owner>.sealed / .json   tokens (sealed) / when, which key name
+Files (in ~/.mtplx, outside the repos and the agent sandbox's reach)
+  connections.json                     optional {"allowed_keys": ["*"]}
+  connections/<owner>.<id>.sealed      one connection, sealed to its key
 """
 
 from __future__ import annotations
@@ -41,16 +38,18 @@ from __future__ import annotations
 import base64
 import hashlib
 import html
+import http.client
+import ipaddress
 import json
 import logging
 import os
 import re
 import secrets
+import socket
+import ssl
 import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from pathlib import Path
 from typing import Optional
 
@@ -67,21 +66,25 @@ CONFIG_FILE = Path(os.environ.get("MTPLX_CONNECT_CONFIG", str(MT / "connections.
 STORE = Path(os.environ.get("MTPLX_CONNECT_STORE", str(MT / "connections")))
 KEYS_FILE = MT / "router-keys.json"
 ADMIN_KEY_FILE = MT / "router.key"
+ALLOW_PRIVATE = False        # selftest only: lets connections reach loopback stand-ins
 PENDING_TTL_S = 900
-USER_AGENT = "mtplx-host/1.0 (connected accounts)"
+MAX_CONNECTIONS = 20
+USER_AGENT = "mtplx-host/1.0 (connected MCP servers)"
+RESERVED = {"comfyui"}
+LOOPBACK_REDIRECT = "http://localhost:53682/callback"
+# services known to accept only partner domains or localhost as the sign-in return address
+LOOPBACK_HOSTS = {"agent.robinhood.com"}
+PRESETS = [{"name": "Robinhood", "url": "https://agent.robinhood.com/mcp/trading", "loopback": True}]
+READ_ONLY = re.compile(r"^(get|list|search|lookup|fetch|read|describe|show|find|query|view|count)(_|$)", re.I)
+# legacy (single-provider) connections, migrated on first use with the key
+LEGACY = {"robinhood": {"name": "Robinhood", "url": "https://agent.robinhood.com/mcp/trading"}}
 
-# Outside MCP servers the owner may connect. Read-only is enforced by the gateway.
-PROVIDERS = {
-    # Robinhood accepts listed partners and "any localhost platform" as return addresses,
-    # not other domains (2026-12-07: our https callback got its oauth/error page).
-    "robinhood": {"name": "Robinhood", "url": "https://agent.robinhood.com/mcp/trading",
-                  "redirect": "http://localhost:53682/callback"},
-}
-READ_ONLY = re.compile(r"^(get|list|search|lookup|fetch|read|describe|show|find)(_|$)")
 
-
-def is_read_only(tool: str) -> bool:
-    return bool(READ_ONLY.match(str(tool or "")))
+def is_read_only(name: str, annotations=None) -> bool:
+    """A tool counts as read-only if the server says so (readOnlyHint), else by its name."""
+    if isinstance(annotations, dict) and "readOnlyHint" in annotations:
+        return bool(annotations["readOnlyHint"])
+    return bool(READ_ONLY.match(str(name or "")))
 
 
 def owner_of(key: str) -> str:
@@ -98,9 +101,76 @@ class ConnectError(Exception):
         self.status, self.message = status, message
 
 
-def _http(method: str, url: str, form: Optional[dict] = None, body: Optional[dict] = None,
-          headers: Optional[dict] = None, timeout: float = 20) -> tuple:
-    """(status, headers, parsed JSON or text) without raising on HTTP errors."""
+# ---------------------------------------------------------------- public-internet-only HTTP
+
+def public_ip(host: str) -> str:
+    try:
+        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    except (OSError, UnicodeError):
+        raise ConnectError(400, f"could not find {host}")
+    for _f, _t, _p, _c, sa in infos:
+        try:
+            ip = ipaddress.ip_address(str(sa[0]).split("%", 1)[0])
+        except ValueError:
+            continue
+        if ip.version == 6 and ip.ipv4_mapped:
+            ip = ip.ipv4_mapped
+        if ALLOW_PRIVATE or (ip.is_global and not ip.is_multicast):
+            return str(ip)
+    raise ConnectError(400, f"{host} is not a public internet address")
+
+
+def check_url(url: str):
+    u = urllib.parse.urlsplit(str(url or "").strip())
+    if u.scheme != "https" and not (ALLOW_PRIVATE and u.scheme == "http"):
+        raise ConnectError(400, "the address must start with https://")
+    if not u.hostname:
+        raise ConnectError(400, "that is not a web address")
+    if u.username or u.password:
+        raise ConnectError(400, "put credentials in the header field, not in the address")
+    return u
+
+
+class _Pinned(http.client.HTTPSConnection):
+    """HTTPS to a name, but connected to an address checked beforehand (no re-resolving)."""
+
+    def __init__(self, host: str, ip: str, port: int, timeout: float):
+        super().__init__(host, port, timeout=timeout, context=ssl.create_default_context())
+        self._ip = ip
+
+    def connect(self):
+        sock = socket.create_connection((self._ip, self.port), self.timeout)
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+class _PinnedPlain(http.client.HTTPConnection):
+    def __init__(self, host: str, ip: str, port: int, timeout: float):
+        super().__init__(host, port, timeout=timeout)
+        self._ip = ip
+
+    def connect(self):
+        self.sock = socket.create_connection((self._ip, self.port), self.timeout)
+
+
+def open_pinned(url: str, timeout: float = 60):
+    """(connection, path) for a public https address; the caller sends and closes."""
+    u = check_url(url)
+    ip = public_ip(u.hostname)
+    port = u.port or (443 if u.scheme == "https" else 80)
+    conn = (_Pinned if u.scheme == "https" else _PinnedPlain)(u.hostname, ip, port, timeout)
+    return conn, (u.path or "/") + (f"?{u.query}" if u.query else "")
+
+
+def hget(headers: dict, name: str) -> str:
+    for k, v in headers.items():
+        if k.lower() == name.lower():
+            return v
+    return ""
+
+
+def request(method: str, url: str, headers: Optional[dict] = None, body=None,
+            form: Optional[dict] = None, timeout: float = 20, redirects: int = 3) -> tuple:
+    """(status, headers, parsed body) over public https only; redirects re-checked."""
     h = {"User-Agent": USER_AGENT, "Accept": "application/json"}
     h.update(headers or {})
     data = None
@@ -109,20 +179,86 @@ def _http(method: str, url: str, form: Optional[dict] = None, body: Optional[dic
         h["Content-Type"] = "application/x-www-form-urlencoded"
     elif body is not None:
         data = json.dumps(body).encode()
-        h["Content-Type"] = "application/json"
-    req = urllib.request.Request(url, data=data, headers=h, method=method)
+        h.setdefault("Content-Type", "application/json")
+    for _ in range(redirects + 1):
+        conn, path = open_pinned(url, timeout)
+        try:
+            conn.request(method, path, body=data, headers=h)
+            r = conn.getresponse()
+            raw, status, rh = r.read(), r.status, dict(r.getheaders())
+        except (OSError, http.client.HTTPException) as e:
+            raise ConnectError(502, f"could not reach {urllib.parse.urlsplit(url).hostname}: {e}")
+        finally:
+            conn.close()
+        loc = hget(rh, "Location")
+        if status in (301, 302, 303, 307, 308) and loc and method == "GET":
+            url = urllib.parse.urljoin(url, loc)
+            continue
+        break
+    return status, rh, parse_body(raw, hget(rh, "Content-Type"))
+
+
+def parse_body(raw: bytes, ctype: str):
+    """JSON, an SSE stream of JSON events (returns the list), or text."""
+    if "text/event-stream" in (ctype or ""):
+        out = []
+        for line in raw.decode("utf-8", "replace").split("\n"):
+            if line.startswith("data:"):
+                try:
+                    out.append(json.loads(line[5:].strip()))
+                except ValueError:
+                    pass
+        return out
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            status, rh, raw = r.status, dict(r.headers), r.read()
-    except urllib.error.HTTPError as e:
-        status, rh, raw = e.code, dict(e.headers), e.read()
-    except (OSError, ValueError) as e:
-        raise ConnectError(502, f"could not reach {urllib.parse.urlsplit(url).netloc}: {e}")
-    try:
-        parsed = json.loads(raw) if raw else {}
+        return json.loads(raw) if raw else {}
     except ValueError:
-        parsed = raw.decode("utf-8", "replace")
-    return status, rh, parsed
+        return raw.decode("utf-8", "replace")
+
+
+def rpc_result(parsed, rid):
+    """The JSON-RPC reply with id `rid` from a JSON or SSE body."""
+    items = parsed if isinstance(parsed, list) else [parsed]
+    for x in items:
+        if isinstance(x, dict) and x.get("id") == rid:
+            return x
+    return None
+
+
+def mcp_probe(url: str, headers: dict) -> dict:
+    """Initialize and list tools. {"status", "www", "tools": [...] | None, "error"}."""
+    h = dict(headers, **{"Accept": "application/json, text/event-stream"})
+    st, rh, d = request("POST", url, h, body={
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                   "clientInfo": {"name": "mtplx-host", "version": "1"}}})
+    out = {"status": st, "www": hget(rh, "WWW-Authenticate"), "tools": None, "error": ""}
+    if st in (401, 403) or not 200 <= st < 300:
+        if not 200 <= st < 300 and st not in (401, 403):
+            out["error"] = f"the server answered HTTP {st}"
+        return out
+    sess = hget(rh, "Mcp-Session-Id")
+    if sess:
+        h["Mcp-Session-Id"] = sess
+    try:
+        request("POST", url, h, body={"jsonrpc": "2.0", "method": "notifications/initialized"})
+        st2, _, d2 = request("POST", url, h, body={"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+        res = rpc_result(d2, 2) or {}
+        tools = (res.get("result") or {}).get("tools")
+        out["tools"] = tools if isinstance(tools, list) else []
+        if not isinstance(tools, list):
+            out["error"] = f"tools/list answered HTTP {st2}"
+    except ConnectError as e:
+        out["error"] = e.message
+    return out
+
+
+# ---------------------------------------------------------------- the service
+
+def _slug(name: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", "-", str(name or "").lower()).strip("-")[:30].strip("-")
+    if not s or not s[0].isalpha():
+        s = "mcp-" + s if s else "mcp"
+    return s
 
 
 class ConnectService:
@@ -130,12 +266,11 @@ class ConnectService:
         """public_base: the task server's public URL, e.g. https://<host>/tasks."""
         self.callback = public_base.rstrip("/") + "/connect/callback"
         self.lock = threading.Lock()
-        self.pending: dict = {}          # state -> {owner, pub, provider, verifier, name, exp}
-        self.meta: dict = {}             # provider -> discovered metadata
+        self.pending: dict = {}
         self.key_locks: dict = {}
         self._names = (0.0, {})
 
-    # -- who may use it ------------------------------------------------------------
+    # -- who ---------------------------------------------------------------------------
 
     def key_name(self, key: str) -> str:
         try:
@@ -159,41 +294,28 @@ class ConnectService:
     def allowed(self, key: str) -> bool:
         if vault is None or not getattr(vault, "AVAILABLE", False):
             return False
-        try:
-            names = json.loads(CONFIG_FILE.read_text()).get("allowed_keys") or []
-        except (OSError, ValueError, AttributeError):
-            return False
         name = self.key_name(key)
-        return bool(name) and name in names
+        if not name or name == "admin":
+            return False
+        try:
+            names = json.loads(CONFIG_FILE.read_text()).get("allowed_keys")
+        except (OSError, ValueError, AttributeError):
+            names = None
+        return names is None or "*" in names or name in names
 
-    # -- storage ---------------------------------------------------------------------
-
-    def _paths(self, provider: str, owner: str) -> tuple:
-        return STORE / f"{provider}.{owner}.sealed", STORE / f"{provider}.{owner}.json"
-
-    def connected(self, key: str) -> list:
-        """Providers this key has connected (and may still use)."""
+    def _need(self, key: str) -> str:
         if not self.allowed(key):
-            return []
-        owner = owner_of(key)
-        return [p for p in PROVIDERS if self._paths(p, owner)[0].exists()]
+            raise ConnectError(403, "connected MCP servers are not available to this key")
+        return owner_of(key)
 
-    def status(self, key: str) -> dict:
-        ok = self.allowed(key)
-        owner = owner_of(key)
-        out = []
-        for pid, p in PROVIDERS.items():
-            sealed, meta = self._paths(pid, owner)
-            m = {}
-            if ok and meta.exists():
-                try:
-                    m = json.loads(meta.read_text())
-                except (OSError, ValueError):
-                    m = {}
-            out.append({"id": pid, "name": p["name"], "connected": ok and sealed.exists(),
-                        "connected_at": m.get("connected_at"),
-                        "paste": self.redirect_for(pid) != self.callback})
-        return {"allowed": ok, "providers": out if ok else []}
+    # -- storage -------------------------------------------------------------------------
+
+    def _file(self, owner: str, cid: str) -> Path:
+        return STORE / f"{owner}.{cid}.sealed"
+
+    @staticmethod
+    def _aad(owner: str, cid: str) -> bytes:
+        return f"mcp-connection:{owner}:{cid}".encode()
 
     def _write(self, path: Path, data: bytes) -> None:
         STORE.mkdir(parents=True, exist_ok=True)
@@ -204,239 +326,330 @@ class ConnectService:
             f.write(data)
         os.replace(tmp, path)
 
-    def redirect_for(self, provider: str) -> str:
-        return PROVIDERS.get(provider, {}).get("redirect") or self.callback
+    def _save(self, pub: str, owner: str, rec: dict) -> None:
+        rec["updated"] = int(time.time())
+        self._write(self._file(owner, rec["id"]),
+                    vault.seal(pub, json.dumps(rec).encode(), self._aad(owner, rec["id"])))
 
-    # -- discovery and registration ----------------------------------------------------
+    def _load(self, key: str, cid: str) -> dict:
+        owner = owner_of(key)
+        if not re.match(r"^[a-z0-9][a-z0-9-]{0,39}$", cid or ""):
+            raise ConnectError(404, "unknown connection")
+        try:
+            blob = self._file(owner, cid).read_bytes()
+        except OSError:
+            raise ConnectError(404, "unknown connection")
+        try:
+            return json.loads(vault.open_blob(key, blob, self._aad(owner, cid)))
+        except Exception:
+            raise ConnectError(403, "this connection belongs to another key")
 
-    def discover(self, provider: str) -> dict:
-        if provider in self.meta:
-            return self.meta[provider]
-        p = PROVIDERS.get(provider)
-        if not p:
-            raise ConnectError(404, "unknown account type")
-        url = p["url"]
-        st, h, _ = _http("POST", url, body={"jsonrpc": "2.0", "id": 1, "method": "initialize",
-                                            "params": {"protocolVersion": "2025-06-18",
-                                                       "capabilities": {},
-                                                       "clientInfo": {"name": "mtplx-host",
-                                                                      "version": "1"}}},
-                         headers={"Accept": "application/json, text/event-stream"})
-        prm_url = ""
-        www = h.get("WWW-Authenticate") or h.get("Www-Authenticate") or ""
-        m = re.search(r'resource_metadata="([^"]+)"', www)
-        if m:
-            prm_url = m.group(1)
+    def _ids(self, owner: str) -> list:
+        return sorted(p.name[len(owner) + 1:-len(".sealed")] for p in STORE.glob(f"{owner}.*.sealed"))
+
+    def _migrate(self, key: str) -> None:
+        """Connections made before arbitrary servers existed (robinhood.<owner>.sealed)."""
+        owner = owner_of(key)
+        for pid, info in LEGACY.items():
+            old = STORE / f"{pid}.{owner}.sealed"
+            if not old.exists() or self._file(owner, pid).exists():
+                continue
+            try:
+                tok = json.loads(vault.open_blob(key, old.read_bytes(), f"connection:{pid}:{owner}".encode()))
+                client = json.loads((STORE / f"{pid}.client.json").read_text())
+            except Exception:
+                continue
+            rec = {"id": pid, "name": info["name"], "url": info["url"], "auth": "oauth",
+                   "access": "read", "headers": {}, "created": int(time.time()), "tools": None,
+                   "oauth": {"client_id": client.get("client_id"), "client_secret": client.get("client_secret"),
+                             "redirect": client.get("redirect_uri") or LOOPBACK_REDIRECT,
+                             "authorization_endpoint": "https://robinhood.com/oauth",
+                             "token_endpoint": "https://api.robinhood.com/oauth2/token/",
+                             "resource": info["url"], "scopes": "internal"},
+                   "tokens": tok}
+            self._save(vault.pub_for(key), owner, rec)
+            for f in (old, STORE / f"{pid}.{owner}.json"):
+                try:
+                    f.unlink()
+                except OSError:
+                    pass
+            log.info("migrated the %s connection of key %s", pid, self.key_name(key))
+
+    @staticmethod
+    def view(rec: dict) -> dict:
+        u = urllib.parse.urlsplit(rec.get("url", ""))
+        needs = rec.get("auth") == "oauth" and not (rec.get("tokens") or {}).get("access_token")
+        return {"id": rec["id"], "name": rec.get("name") or rec["id"], "url": rec.get("url"),
+                "host": u.hostname, "auth": rec.get("auth"), "access": rec.get("access", "read"),
+                "connected": not needs, "needs_signin": needs, "tools": rec.get("tools"),
+                "paste": (rec.get("oauth") or {}).get("redirect") == LOOPBACK_REDIRECT,
+                "created": rec.get("created"), "updated": rec.get("updated")}
+
+    def list(self, key: str) -> dict:
+        if not self.allowed(key):
+            return {"allowed": False, "connections": [], "presets": []}
+        self._migrate(key)
+        out = []
+        for cid in self._ids(owner_of(key)):
+            try:
+                out.append(self.view(self._load(key, cid)))
+            except ConnectError:
+                continue
+        return {"allowed": True, "connections": out, "presets": PRESETS}
+
+    def connected(self, key: str) -> list:
+        """[{id, name, access}] the key's agent tasks may use."""
+        return [{"id": c["id"], "name": c["name"], "access": c["access"]}
+                for c in self.list(key)["connections"] if c["connected"]]
+
+    # -- adding ----------------------------------------------------------------------------
+
+    def add(self, key: str, args: dict) -> dict:
+        owner = self._need(key)
+        self._migrate(key)
+        ids = self._ids(owner)
+        if len(ids) >= MAX_CONNECTIONS:
+            raise ConnectError(429, f"at most {MAX_CONNECTIONS} connections per key")
+        url = str(args.get("url") or "").strip()
+        u = check_url(url)
+        public_ip(u.hostname)
+        host_word = u.hostname.split(".")[-2] if u.hostname.count(".") else u.hostname
+        base = _slug(args.get("name") or host_word)
+        cid, n = base, 2
+        while cid in ids or cid in RESERVED:
+            cid, n = f"{base[:27]}-{n}", n + 1
+        auth = args.get("auth") if args.get("auth") in ("auto", "header", "none") else "auto"
+        headers = {}
+        if auth == "header":
+            hname = str(args.get("header_name") or "Authorization").strip()
+            hval = str(args.get("header_value") or "").strip()
+            if not re.match(r"^[A-Za-z0-9-]{1,64}$", hname) or not hval or "\n" in hval or "\r" in hval:
+                raise ConnectError(400, "give a header name and a value (for example Authorization: Bearer …)")
+            headers[hname] = hval
+        rec = {"id": cid, "name": str(args.get("name") or "").strip()[:60] or u.hostname,
+               "url": url, "auth": "none", "headers": headers,
+               "access": "full" if args.get("access") == "full" else "read",
+               "created": int(time.time()), "tools": None}
+        probe = mcp_probe(url, headers)
+        if 200 <= probe["status"] < 300:
+            rec["auth"] = "header" if headers else "none"
+            rec["tools"] = len(probe["tools"] or [])
+            self._save(vault.pub_for(key), owner, rec)
+            log.info("connection %s added for key %s (%s)", cid, self.key_name(key), rec["auth"])
+            return {"id": cid, "connected": True, "tools": rec["tools"],
+                    "warning": probe["error"], "connection": self.view(rec)}
+        if probe["status"] in (401, 403):
+            if auth == "header":
+                raise ConnectError(400, f"the server refused that header (HTTP {probe['status']})")
+            if auth == "none":
+                raise ConnectError(400, "the server needs a sign-in: choose Automatic or a header")
+            rec["auth"] = "oauth"
+            loop = bool(args.get("loopback")) or u.hostname in LOOPBACK_HOSTS
+            rec["oauth"] = self._oauth_setup(url, probe["www"], loop,
+                                             str(args.get("client_id") or "").strip(),
+                                             str(args.get("client_secret") or "").strip())
+            return dict(self._begin(key, rec), id=cid)
+        raise ConnectError(400, probe["error"] or f"the server answered HTTP {probe['status']}")
+
+    def _oauth_setup(self, url: str, www: str, loop: bool, client_id: str, client_secret: str) -> dict:
         u = urllib.parse.urlsplit(url)
         origin = f"{u.scheme}://{u.netloc}"
-        candidates = [prm_url] if prm_url else []
-        candidates += [origin + "/.well-known/oauth-protected-resource" + u.path,
-                       origin + "/.well-known/oauth-protected-resource"]
+        m = re.search(r'resource_metadata="([^"]+)"', www or "")
+        cands = ([m.group(1)] if m else []) + [origin + "/.well-known/oauth-protected-resource" + u.path,
+                                               origin + "/.well-known/oauth-protected-resource"]
         prm = None
-        for c in candidates:
-            st, _, d = _http("GET", c)
+        for c in cands:
+            try:
+                st, _, d = request("GET", c)
+            except ConnectError:
+                continue
             if st == 200 and isinstance(d, dict) and d.get("authorization_servers"):
                 prm = d
                 break
-        if not prm:
-            raise ConnectError(502, f"{p['name']} did not publish its sign-in details")
-        issuer = prm["authorization_servers"][0].rstrip("/")
+        issuer = (prm or {}).get("authorization_servers", [origin])[0].rstrip("/")
         iu = urllib.parse.urlsplit(issuer)
-        iorigin, ipath = f"{iu.scheme}://{iu.netloc}", iu.path.rstrip("/")
+        io, ip = f"{iu.scheme}://{iu.netloc}", iu.path.rstrip("/")
         asm = None
-        for c in ([iorigin + "/.well-known/oauth-authorization-server" + ipath,
-                   iorigin + "/.well-known/openid-configuration" + ipath,
-                   issuer + "/.well-known/openid-configuration"] if ipath else
-                  [iorigin + "/.well-known/oauth-authorization-server",
-                   iorigin + "/.well-known/openid-configuration"]):
-            st, _, d = _http("GET", c)
+        for c in ([io + "/.well-known/oauth-authorization-server" + ip,
+                   io + "/.well-known/openid-configuration" + ip, issuer + "/.well-known/openid-configuration"]
+                  if ip else [io + "/.well-known/oauth-authorization-server",
+                              io + "/.well-known/openid-configuration"]):
+            try:
+                st, _, d = request("GET", c)
+            except ConnectError:
+                continue
             if st == 200 and isinstance(d, dict) and d.get("authorization_endpoint"):
                 asm = d
                 break
         if not asm:
-            raise ConnectError(502, f"{p['name']} did not publish its authorization server")
-        meta = {"resource": prm.get("resource") or url, "scopes": prm.get("scopes_supported") or [],
+            raise ConnectError(400, "the server asks for a sign-in but does not say how (no OAuth "
+                                    "metadata); try the API key option instead")
+        sm = re.search(r'scope="([^"]+)"', www or "")
+        scopes = sm.group(1) if sm else " ".join((prm or {}).get("scopes_supported") or [])
+        redirect = LOOPBACK_REDIRECT if loop else self.callback
+        if not client_id:
+            if not asm.get("registration_endpoint"):
+                raise ConnectError(400, "this service does not let apps register themselves: add a "
+                                        "client ID (and secret) under Advanced")
+            st, _, d = request("POST", asm["registration_endpoint"], body={
+                "client_name": "mtplx host (connected MCP servers)", "redirect_uris": [redirect],
+                "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
+                "token_endpoint_auth_method": "none"})
+            if st not in (200, 201) or not isinstance(d, dict) or not d.get("client_id"):
+                why = (d.get("error_description") or d.get("error")) if isinstance(d, dict) else ""
+                raise ConnectError(400, f"the service refused to register this host (HTTP {st}"
+                                        f"{': ' + str(why) if why else ''})")
+            client_id, client_secret = d["client_id"], d.get("client_secret") or ""
+        return {"client_id": client_id, "client_secret": client_secret or None, "redirect": redirect,
                 "authorization_endpoint": asm["authorization_endpoint"],
                 "token_endpoint": asm["token_endpoint"],
-                "registration_endpoint": asm.get("registration_endpoint"),
-                "revocation_endpoint": asm.get("revocation_endpoint")}
-        self.meta[provider] = meta
-        return meta
+                "revocation_endpoint": asm.get("revocation_endpoint"),
+                "resource": (prm or {}).get("resource") or url, "scopes": scopes}
 
-    def client(self, provider: str) -> dict:
-        path = STORE / f"{provider}.client.json"
-        try:
-            c = json.loads(path.read_text())
-            if c.get("redirect_uri") == self.redirect_for(provider) and c.get("client_id"):
-                return c
-        except (OSError, ValueError):
-            pass
-        meta = self.discover(provider)
-        if not meta.get("registration_endpoint"):
-            raise ConnectError(502, f"{PROVIDERS[provider]['name']} does not let new apps "
-                                    "register themselves")
-        st, _, d = _http("POST", meta["registration_endpoint"], body={
-            "client_name": "mtplx host (connected accounts)",
-            "redirect_uris": [self.redirect_for(provider)],
-            "grant_types": ["authorization_code", "refresh_token"],
-            "response_types": ["code"], "token_endpoint_auth_method": "none"})
-        if st not in (200, 201) or not isinstance(d, dict) or not d.get("client_id"):
-            why = d.get("error_description") or d.get("error") if isinstance(d, dict) else str(d)[:200]
-            raise ConnectError(502, f"{PROVIDERS[provider]['name']} refused to register this host"
-                                    f" (HTTP {st}{': ' + str(why) if why else ''})")
-        c = {"client_id": d["client_id"], "client_secret": d.get("client_secret"),
-             "redirect_uri": self.redirect_for(provider), "registered": int(time.time())}
-        self._write(path, json.dumps(c).encode())
-        log.info("registered with %s as %s", provider, c["client_id"][:12])
-        return c
-
-    # -- sign-in ---------------------------------------------------------------------
-
-    def start(self, key: str, provider: str) -> str:
-        if not self.allowed(key):
-            raise ConnectError(403, "connected accounts are not available to this key")
-        if provider not in PROVIDERS:
-            raise ConnectError(404, "unknown account type")
-        meta, c = self.discover(provider), self.client(provider)
-        verifier = secrets.token_urlsafe(48)
-        state = secrets.token_urlsafe(24)
+    def _begin(self, key: str, rec: dict) -> dict:
+        o = rec["oauth"]
+        verifier, state = secrets.token_urlsafe(48), secrets.token_urlsafe(24)
         now = time.time()
         with self.lock:
             for s in [s for s, v in self.pending.items() if v["exp"] < now]:
                 del self.pending[s]
-            self.pending[state] = {"owner": owner_of(key), "pub": vault.pub_for(key),
-                                   "provider": provider, "verifier": verifier,
-                                   "name": self.key_name(key), "exp": now + PENDING_TTL_S}
-        q = {"response_type": "code", "client_id": c["client_id"],
-             "redirect_uri": self.redirect_for(provider),
+            self.pending[state] = {"owner": owner_of(key), "pub": vault.pub_for(key), "rec": rec,
+                                   "verifier": verifier, "name": self.key_name(key),
+                                   "exp": now + PENDING_TTL_S}
+        q = {"response_type": "code", "client_id": o["client_id"], "redirect_uri": o["redirect"],
              "code_challenge": b64u(hashlib.sha256(verifier.encode()).digest()),
-             "code_challenge_method": "S256", "state": state, "resource": meta["resource"]}
-        if meta["scopes"]:
-            q["scope"] = " ".join(meta["scopes"])
-        sep = "&" if "?" in meta["authorization_endpoint"] else "?"
-        return meta["authorization_endpoint"] + sep + urllib.parse.urlencode(q)
+             "code_challenge_method": "S256", "state": state, "resource": o["resource"]}
+        if o.get("scopes"):
+            q["scope"] = o["scopes"]
+        sep = "&" if "?" in o["authorization_endpoint"] else "?"
+        return {"url": o["authorization_endpoint"] + sep + urllib.parse.urlencode(q),
+                "paste": o["redirect"] == LOOPBACK_REDIRECT, "connected": False}
 
-    def finish_pasted(self, key: str, provider: str, pasted: str) -> tuple:
-        """Loopback sign-in: the address the browser landed on, pasted by the person."""
-        if not self.allowed(key):
-            raise ConnectError(403, "connected accounts are not available to this key")
+    def signin(self, key: str, cid: str) -> dict:
+        self._need(key)
+        rec = self._load(key, cid)
+        if rec.get("auth") != "oauth":
+            raise ConnectError(400, "this connection does not use a sign-in")
+        return dict(self._begin(key, rec), id=cid)
+
+    def finish_pasted(self, key: str, cid: str, pasted: str) -> tuple:
+        owner = self._need(key)
         text = (pasted or "").strip()
         query = urllib.parse.urlsplit(text).query if "://" in text else text.lstrip("?")
-        return self.finish(query, owner=owner_of(key), provider=provider)
+        return self.finish(query, owner=owner, cid=cid)
 
-    def finish(self, query: str, owner: str = "", provider: str = "") -> tuple:
-        """The provider's redirect back (or a pasted one). Returns (ok, message)."""
+    def finish(self, query: str, owner: str = "", cid: str = "") -> tuple:
+        """The service's redirect back, or a pasted one. Returns (ok, message)."""
         q = {k: v[0] for k, v in urllib.parse.parse_qs(query).items()}
         with self.lock:
             p = self.pending.get(q.get("state", ""))
-            if p and ((owner and p["owner"] != owner) or (provider and p["provider"] != provider)):
+            if p and ((owner and p["owner"] != owner) or (cid and p["rec"]["id"] != cid)):
                 p = None                         # someone else's sign-in: leave it alone
             if p:
                 del self.pending[q["state"]]
         if not p or p["exp"] < time.time():
-            return False, ("That address does not match a sign-in in progress (it may have "
-                           "expired, been used, or be from another try). Press Connect again.")
-        name = PROVIDERS[p["provider"]]["name"]
+            return False, ("That does not match a sign-in in progress (it may have expired, been "
+                           "used, or be from another try). Press Connect again.")
+        rec, o = p["rec"], p["rec"]["oauth"]
         if q.get("error"):
-            return False, f"{name} did not connect: {q.get('error_description') or q['error']}."
-        meta, c = self.discover(p["provider"]), self.client(p["provider"])
-        st, _, tok = _http("POST", meta["token_endpoint"], form={
-            "grant_type": "authorization_code", "code": q.get("code", ""),
-            "redirect_uri": self.redirect_for(p["provider"]), "client_id": c["client_id"],
-            "client_secret": c.get("client_secret"), "code_verifier": p["verifier"],
-            "resource": meta["resource"]})
+            return False, f"{rec['name']} did not connect: {q.get('error_description') or q['error']}."
+        try:
+            st, _, tok = request("POST", o["token_endpoint"], form={
+                "grant_type": "authorization_code", "code": q.get("code", ""),
+                "redirect_uri": o["redirect"], "client_id": o["client_id"],
+                "client_secret": o.get("client_secret"), "code_verifier": p["verifier"],
+                "resource": o["resource"]})
+        except ConnectError as e:
+            return False, e.message
         if st != 200 or not isinstance(tok, dict) or not tok.get("access_token"):
             why = (tok.get("error_description") or tok.get("error")) if isinstance(tok, dict) else ""
-            return False, f"{name} did not hand over access (HTTP {st}{': ' + why if why else ''})."
+            return False, f"{rec['name']} did not hand over access (HTTP {st}{': ' + why if why else ''})."
         tok["obtained_at"] = time.time()
-        sealed, metapath = self._paths(p["provider"], p["owner"])
-        aad = f"connection:{p['provider']}:{p['owner']}".encode()
-        self._write(sealed, vault.seal(p["pub"], json.dumps(tok).encode(), aad))
-        self._write(metapath, json.dumps({"provider": p["provider"], "key_name": p["name"],
-                                          "connected_at": int(time.time())}).encode())
-        log.info("%s connected for key %s", p["provider"], p["name"])
-        return True, f"{name} is connected."
-
-    def disconnect(self, key: str, provider: str) -> None:
-        if not self.allowed(key):
-            raise ConnectError(403, "connected accounts are not available to this key")
-        sealed, metapath = self._paths(provider, owner_of(key))
-        tok = None
+        rec["tokens"] = tok
         try:
-            tok = self._open(key, provider)
+            probe = mcp_probe(rec["url"], {"Authorization": "Bearer " + tok["access_token"]})
+            if probe["tools"] is not None:
+                rec["tools"] = len(probe["tools"])
         except ConnectError:
             pass
-        for f in (sealed, metapath):
-            try:
-                f.unlink()
-            except OSError:
-                pass
-        meta = self.meta.get(provider) or {}
-        if tok and meta.get("revocation_endpoint"):
-            try:
-                c = self.client(provider)
-                for kind in ("refresh_token", "access_token"):
-                    if tok.get(kind):
-                        _http("POST", meta["revocation_endpoint"], timeout=8, form={
-                            "token": tok[kind], "token_type_hint": kind, "client_id": c["client_id"]})
-            except ConnectError:
-                pass
-        log.info("%s disconnected for key %s", provider, self.key_name(key))
+        self._save(p["pub"], p["owner"], rec)
+        log.info("connection %s signed in for key %s", rec["id"], p["name"])
+        return True, f"{rec['name']} is connected."
 
-    # -- tokens for the gateway ----------------------------------------------------------
+    # -- changing and removing -----------------------------------------------------------
 
-    def _open(self, key: str, provider: str) -> dict:
-        owner = owner_of(key)
-        sealed, _ = self._paths(provider, owner)
+    def update(self, key: str, cid: str, args: dict) -> dict:
+        owner = self._need(key)
+        rec = self._load(key, cid)
+        if args.get("access") in ("read", "full"):
+            rec["access"] = args["access"]
+        if args.get("name"):
+            rec["name"] = str(args["name"]).strip()[:60]
+        self._save(vault.pub_for(key), owner, rec)
+        return self.view(rec)
+
+    def remove(self, key: str, cid: str) -> None:
+        owner = self._need(key)
         try:
-            blob = sealed.read_bytes()
+            rec = self._load(key, cid)
+        except ConnectError:
+            rec = None
+        try:
+            self._file(owner, cid).unlink()
         except OSError:
-            raise ConnectError(404, f"{PROVIDERS.get(provider, {}).get('name', provider)} is not connected")
-        try:
-            return json.loads(vault.open_blob(key, blob, f"connection:{provider}:{owner}".encode()))
-        except Exception:
-            raise ConnectError(403, "this connection belongs to another key")
+            pass
+        o, tok = (rec or {}).get("oauth") or {}, (rec or {}).get("tokens") or {}
+        if o.get("revocation_endpoint"):
+            for kind in ("refresh_token", "access_token"):
+                if tok.get(kind):
+                    try:
+                        request("POST", o["revocation_endpoint"], timeout=8, form={
+                            "token": tok[kind], "token_type_hint": kind, "client_id": o.get("client_id")})
+                    except ConnectError:
+                        pass
+        log.info("connection %s removed for key %s", cid, self.key_name(key))
 
-    def access_token(self, key: str, provider: str, force_refresh: bool = False) -> str:
-        """A usable access token for this key's connection, refreshed when needed."""
-        if not self.allowed(key):
-            raise ConnectError(403, "connected accounts are not available to this key")
-        owner = owner_of(key)
+    # -- for the gateway -------------------------------------------------------------------
+
+    def forward_info(self, key: str, cid: str, force_refresh: bool = False) -> tuple:
+        """(url, headers to add, access) for one of the key's connections."""
+        owner = self._need(key)
         with self.lock:
-            lk = self.key_locks.setdefault((provider, owner), threading.Lock())
+            lk = self.key_locks.setdefault((owner, cid), threading.Lock())
         with lk:
-            tok = self._open(key, provider)
+            rec = self._load(key, cid)
+            if rec.get("auth") != "oauth":
+                return rec["url"], dict(rec.get("headers") or {}), rec.get("access", "read")
+            tok, o = rec.get("tokens") or {}, rec["oauth"]
+            if not tok.get("access_token"):
+                raise ConnectError(401, f"{rec['name']} needs a sign-in: open the chat's Settings")
             expires = tok.get("obtained_at", 0) + float(tok.get("expires_in") or 3600)
-            if not force_refresh and time.time() < expires - 60:
-                return tok["access_token"]
-            if not tok.get("refresh_token"):
-                if force_refresh or time.time() >= expires:
-                    raise ConnectError(401, "the connection expired: connect again from the chat's Settings")
-                return tok["access_token"]
-            meta, c = self.discover(provider), self.client(provider)
-            st, _, new = _http("POST", meta["token_endpoint"], form={
-                "grant_type": "refresh_token", "refresh_token": tok["refresh_token"],
-                "client_id": c["client_id"], "client_secret": c.get("client_secret"),
-                "resource": meta["resource"]})
-            if st != 200 or not isinstance(new, dict) or not new.get("access_token"):
-                raise ConnectError(401, "the connection could not be renewed: connect again from "
-                                        "the chat's Settings")
-            new.setdefault("refresh_token", tok["refresh_token"])   # some servers do not rotate
-            new["obtained_at"] = time.time()
-            sealed, _ = self._paths(provider, owner)
-            self._write(sealed, vault.seal(vault.pub_for(key), json.dumps(new).encode(),
-                                           f"connection:{provider}:{owner}".encode()))
-            return new["access_token"]
+            if force_refresh or time.time() >= expires - 60:
+                if not tok.get("refresh_token"):
+                    raise ConnectError(401, f"{rec['name']} signed out: sign in again in the chat's Settings")
+                st, _, new = request("POST", o["token_endpoint"], form={
+                    "grant_type": "refresh_token", "refresh_token": tok["refresh_token"],
+                    "client_id": o["client_id"], "client_secret": o.get("client_secret"),
+                    "resource": o.get("resource")})
+                if st != 200 or not isinstance(new, dict) or not new.get("access_token"):
+                    raise ConnectError(401, f"{rec['name']} could not be renewed: sign in again in "
+                                            "the chat's Settings")
+                new.setdefault("refresh_token", tok["refresh_token"])
+                new["obtained_at"] = time.time()
+                rec["tokens"] = tok = new
+                self._save(vault.pub_for(key), owner, rec)
+            return rec["url"], {"Authorization": "Bearer " + tok["access_token"]}, rec.get("access", "read")
 
 
 def callback_page(ok: bool, message: str) -> bytes:
     color = "#34d399" if ok else "#f87171"
     return (f"<!doctype html><html lang=en><head><meta charset=utf-8>"
             f"<meta name=viewport content='width=device-width,initial-scale=1'>"
-            f"<meta name=robots content=noindex><title>Connected accounts</title>"
+            f"<meta name=robots content=noindex><title>Connected MCP servers</title>"
             f"<style>body{{margin:0;font:16px/1.5 -apple-system,system-ui,sans-serif;background:#0b1020;"
             f"color:#e6ebf5;display:grid;place-items:center;min-height:100vh}}"
             f"main{{max-width:28rem;padding:1.5rem;background:#141a2e;border-radius:12px}}"
             f"h1{{font-size:1.2rem;color:{color}}}</style></head><body><main>"
-            f"<h1>{'Connected' if ok else 'Not connected'}</h1><p>{html.escape(message)}</p>"
+            f"<h1>{'Connected' if ok else 'Not connected'}</h1><p>{html.escape(message)}"
+            f"{' You can close this tab and go back to the chat.' if ok else ''}</p>"
             f"</main></body></html>").encode()
