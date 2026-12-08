@@ -266,6 +266,7 @@ class ConnectService:
         """public_base: the task server's public URL, e.g. https://<host>/tasks."""
         self.callback = public_base.rstrip("/") + "/connect/callback"
         self.lock = threading.Lock()
+        self.migrate_lock = threading.Lock()
         self.pending: dict = {}
         self.key_locks: dict = {}
         self._names = (0.0, {})
@@ -320,7 +321,10 @@ class ConnectService:
     def _write(self, path: Path, data: bytes) -> None:
         STORE.mkdir(parents=True, exist_ok=True)
         os.chmod(STORE, 0o700)
-        tmp = path.with_suffix(path.suffix + ".tmp")
+        # A temp name per writer: two requests saving the same connection at once
+        # (a token refresh and a settings change, or two first-use migrations)
+        # must not rename each other's file away.
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "wb") as f:
             f.write(data)
@@ -348,7 +352,12 @@ class ConnectService:
         return sorted(p.name[len(owner) + 1:-len(".sealed")] for p in STORE.glob(f"{owner}.*.sealed"))
 
     def _migrate(self, key: str) -> None:
-        """Connections made before arbitrary servers existed (robinhood.<owner>.sealed)."""
+        """Connections made before arbitrary servers existed (robinhood.<owner>.sealed).
+        One at a time: two first requests arriving together migrated twice."""
+        with self.migrate_lock:
+            self._migrate_locked(key)
+
+    def _migrate_locked(self, key: str) -> None:
         owner = owner_of(key)
         for pid, info in LEGACY.items():
             old = STORE / f"{pid}.{owner}.sealed"

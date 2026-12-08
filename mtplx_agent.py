@@ -194,7 +194,20 @@ your earlier replies already in your folder.
 - If the request is unclear, ask one short question in your reply instead of guessing: the
   person can answer in their next message. Otherwise just do it.
 - Reply in a chat tone, directly to the person. Mention files you made by name.
+- The earlier conversation, when included, is a transcript for context only. Answer just
+  the new message: do not continue the transcript, repeat earlier replies, or write labels
+  such as "Person:", "You:" or "[assistant]".
+- Never say you did something (placed an order, sent a message, changed a file) unless a
+  tool call in this run did it and succeeded; if nothing was done, say so.
 """
+
+# The router's queue notice, as older routers wrote it into the stream.
+QUEUE_NOTICE_RE = re.compile(r"\[mtplx\] Queued for [^\n]*?once it is admitted\.\s*")
+
+
+def strip_queue_notice(text: str) -> str:
+    return QUEUE_NOTICE_RE.sub("", text or "")
+
 
 CONNECT_RULES = """
 ## The person's connected MCP servers
@@ -341,9 +354,9 @@ class Task:
 
     def answer(self) -> str:
         if self.last_msg and self.texts.get(self.last_msg):
-            return "\n".join(self.texts[self.last_msg]).strip()
+            return strip_queue_notice("\n".join(self.texts[self.last_msg])).strip()
         allt = [t for v in self.texts.values() for t in v]
-        return allt[-1].strip() if allt else ""
+        return strip_queue_notice(allt[-1]).strip() if allt else ""
 
     def view(self) -> dict:
         v = {"id": self.id, "status": self.status, "phase": self.phase, "model": self.model,
@@ -1161,7 +1174,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
                    "Content-Type": self.headers.get("Content-Type") or "application/json",
                    "Accept": self.headers.get("Accept") or "*/*",
                    "x-mtplx-session-id": t.session or t.id,
-                   "x-mtplx-client": "tasks-web" if t.audience == "person" else "tasks-agent"}
+                   "x-mtplx-client": "tasks-web" if t.audience == "person" else "tasks-agent",
+                   # no "[mtplx] Queued for ..." text in the stream: it would become
+                   # part of the model's answer and of the next task's context
+                   "x-mtplx-quiet": "1"}
         conn = http.client.HTTPConnection(*self.runner.router, timeout=1800)
         try:
             conn.request(self.command, path, body=body, headers=headers)

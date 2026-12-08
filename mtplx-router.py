@@ -529,6 +529,12 @@ class Pending:
     meta: dict = field(default_factory=dict)
 
 
+def queue_notice_wanted(headers) -> bool:
+    """False when the client asked for no "[mtplx] Queued for ..." text in the
+    stream (header x-mtplx-quiet: 1; the agent gateway sends it)."""
+    return (headers.get("x-mtplx-quiet") or "").strip() not in ("1", "true", "yes")
+
+
 def usage_extra(req: "Pending", *names: str) -> dict:
     """Subset of req.meta that UsageEntry knows, for **-expansion."""
     return {n: req.meta[n] for n in names if n in req.meta}
@@ -2675,7 +2681,9 @@ class Handler(BaseHTTPRequestHandler):
                             position = 1
                 # Position 1 means nobody is ahead (usually just a short
                 # model load), so stay quiet; announce only once someone is.
-                if not announced and position >= 2:
+                # Agent tasks ask for no notice (x-mtplx-quiet): the text
+                # would land in the model's own output and later context.
+                if not announced and position >= 2 and queue_notice_wanted(self.headers):
                     self._sse({
                         "id": f"chatcmpl-mtplx-queued-{req.seq}",
                         "object": "chat.completion.chunk",
@@ -3625,6 +3633,8 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
         {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}}]}]}
     assert count_images(img) == 1 and count_images({"messages": []}) == 0
     assert BY_KEY["sushi"].vision
+    assert queue_notice_wanted({}) and queue_notice_wanted({"x-mtplx-quiet": "0"})
+    assert not queue_notice_wanted({"x-mtplx-quiet": "1"})
     if mtplx_chatjobs is not None:
         mtplx_chatjobs.selftest()
     # CORS: the website's origin passes the preflight and gets its header back; others don't

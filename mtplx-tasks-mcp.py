@@ -2358,6 +2358,26 @@ def selftest() -> None:  # noqa: C901 - one linear script
         st, _, _ = req("DELETE", CU + "/open-tools", headers=H)
         st, _, ca = req("GET", CU, headers=H)
         ok(st == 200 and [c["id"] for c in ca["connections"]] == ["broker", "keyed"], "connect: remove deletes it")
+        # two writers saving the same connection at once (a token refresh and a settings
+        # change, or two first-use migrations) must not rename each other's temp file away
+        _cs, _race_errs = srv.RequestHandlerClass.app.connect, []
+
+        def _writer(i):
+            try:
+                for _ in range(25):
+                    _cs._write(mtplx_connect.STORE / "race.sealed", bytes([i]) * 64)
+            except Exception as exc:  # noqa: BLE001
+                _race_errs.append(exc)
+        _ths = [threading.Thread(target=_writer, args=(i,)) for i in range(8)]
+        [x.start() for x in _ths]
+        [x.join() for x in _ths]
+        (mtplx_connect.STORE / "race.sealed").unlink()
+        ok(not _race_errs and not list(mtplx_connect.STORE.glob("*.tmp")),
+           "connect: parallel saves of one connection neither fail nor leave temp files")
+        ok(mtplx_agent.strip_queue_notice(
+            "[mtplx] Queued for m (position 7 in queue). The model may still be loading while another "
+            "model holds memory; this reply will continue once it is admitted.\n\nHello") == "Hello",
+           "agent answers: the router's queue notice is removed")
         owner_a = hashlib.sha256(good.encode()).hexdigest()
         (ctmp / "connections" / "robinhood.client.json").write_text(json.dumps({
             "client_id": "rh-client", "redirect_uri": "http://localhost:53682/callback"}))
