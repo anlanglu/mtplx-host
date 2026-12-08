@@ -57,6 +57,9 @@ CHECK_DOWNLOAD=0
 ENGINE=mtplx
 #   OMLX_MEMORY_GUARD_GB  omlx only: hard ceiling for the memory guard (GB)
 OMLX_MEMORY_GUARD_GB=
+#   MTP             omlx only: yes|no, multi-token prediction (needs MTP heads
+#                   in the pack); unset leaves oMLX's own setting unchanged
+MTP=
 
 MODEL="${1:-}"
 shift || true
@@ -380,8 +383,13 @@ PY
       #    their own tokenizer / chat-template code (Qwen4) fail to load
       #    otherwise ("contains custom code which must be executed"). Opt in
       #    per conf, after reading the code in the pack.
-      OMLX_MODEL_ID="$PACK" OMLX_ALIAS="$MODEL_ID" OMLX_TRUST="${TRUST_REMOTE_CODE:-no}" python3 - <<'PY' || true
-import json, os, pathlib
+      #  - mtp_enabled (conf MTP=yes|no): multi-token prediction. oMLX leaves
+      #    it off unless asked, even for packs that ship MTP heads (the
+      #    "-mtp" Qwen4 builds). Written both ways so the conf, not a toggle
+      #    once flipped in oMLX's admin page, decides; unset leaves it alone.
+      OMLX_MODEL_ID="$PACK" OMLX_ALIAS="$MODEL_ID" OMLX_TRUST="${TRUST_REMOTE_CODE:-no}" \
+      OMLX_MTP="${MTP:-}" python3 - <<'PY' || true
+import json, os, pathlib, sys
 p = pathlib.Path(os.environ["HOME"]) / ".omlx" / "model_settings.json"
 try:
     d = json.loads(p.read_text())
@@ -395,6 +403,12 @@ if m.get("model_alias") != os.environ["OMLX_ALIAS"]:
     changed = True
 if os.environ["OMLX_TRUST"] == "yes" and not m.get("trust_remote_code"):
     m["trust_remote_code"] = True
+    changed = True
+mtp = {"yes": True, "no": False}.get(os.environ["OMLX_MTP"])
+if mtp is None and os.environ["OMLX_MTP"]:
+    print(f"MTP={os.environ['OMLX_MTP']!r} ignored: use yes or no", file=sys.stderr)
+if mtp is not None and m.get("mtp_enabled") is not mtp:
+    m["mtp_enabled"] = mtp
     changed = True
 if changed:
     d.setdefault("version", 3)

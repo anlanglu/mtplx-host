@@ -58,13 +58,18 @@ def read_conf(path):
     return out
 
 
-def scratch_launcher(key, max_ctx):
-    """Copy of the launcher whose conf has CONTEXT_WINDOW raised for the test."""
+def scratch_launcher(key, max_ctx, overrides=()):
+    """Copy of the launcher whose conf has CONTEXT_WINDOW raised for the test,
+    plus any --set KEY=VALUE overrides (e.g. MTP=no for an A/B run)."""
     sh(f"rm -rf '{BENCH}/run' && mkdir -p '{BENCH}/run' && cp '{REPO}/mtplx-serve.sh' '{BENCH}/run/' "
        f"&& cp -R '{REPO}/model-config' '{BENCH}/run/'")
     path = f"{BENCH}/run/model-config/{key}.conf"
     text = open(path).read()
-    text = re.sub(r"(?m)^CONTEXT_WINDOW=.*$", f"CONTEXT_WINDOW={max_ctx}", text)
+    for k, v in [("CONTEXT_WINDOW", str(max_ctx))] + list(overrides):
+        line = f'{k}="{v}"'
+        text, n = re.subn(rf"(?m)^{k}=.*$", lambda _m: line, text)
+        if not n:
+            text += "\n" + line + "\n"
     open(path, "w").write(text)
     return path
 
@@ -118,11 +123,15 @@ def make_text(chars, rng):
     return "".join(parts)
 
 
-def chat(port, model, messages, max_tokens, timeout=3600):
+def chat(port, model, messages, max_tokens, timeout=3600, temperature=0.0):
+    """temperature=None leaves sampling to the server's per-model defaults,
+    which is what real traffic gets."""
     body = {"model": model, "messages": messages, "max_tokens": max_tokens,
-            "temperature": 0.0, "stream": True,
+            "stream": True,
             "stream_options": {"include_usage": True},
             "chat_template_kwargs": {"enable_thinking": False}}
+    if temperature is not None:
+        body["temperature"] = temperature
     req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions",
                                  json.dumps(body).encode(),
                                  {"Content-Type": "application/json"})
@@ -171,16 +180,25 @@ def main():
     ap.add_argument("--needle-tokens", type=int, default=48)
     ap.add_argument("--tag", default="")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                    help="override a conf setting for this run, e.g. --set MTP=no")
     a = ap.parse_args()
     key = a.key
+    overrides = []
+    for item in a.set:
+        k, sep, v = item.partition("=")
+        if not sep or not re.fullmatch(r"[A-Z_0-9]+", k) or re.search(r"[\"'$`\\\n]", v):
+            sys.exit(f"--set wants KEY=VALUE with a plain value, got {item!r}")
+        overrides.append((k, v))
     os.makedirs(OUT, exist_ok=True)
     # scratch launcher with a raised context window
-    conf_path = scratch_launcher(key, a.max_ctx)
+    conf_path = scratch_launcher(key, a.max_ctx, overrides)
     conf = read_conf(conf_path)
     port, model = int(conf["PORT"]), conf["MODEL_ID"]
     parallel = int(conf.get("PARALLEL", 4))
     res = {"key": key, "model_id": model, "port": port, "parallel": parallel,
-           "config": {k: conf.get(k) for k in ("CONTEXT_WINDOW", "KV_QUANT", "BASE_GB", "KV_KIB", "PARALLEL")},
+           "config": {k: conf.get(k) for k in ("CONTEXT_WINDOW", "KV_QUANT", "BASE_GB", "KV_KIB", "PARALLEL", "MTP")},
+           "overrides": dict(overrides),
            "hardware": HW, "tested_ctx_window": a.max_ctx, "started": time.strftime("%F %T"), "rungs": []}
 
     def save():
@@ -231,6 +249,19 @@ def main():
     d = chat(port, model, [{"role": "user", "content": ask}], 320)
     res["decode_short"] = {k: d[k] for k in ("completion_tokens", "decode_tok_s", "ttft_s")}
     print(f"[{key}] decode short {res['decode_short']}", flush=True)
+
+    # Counting is unusually easy to guess, which flatters speculative decoding
+    # (MTP). Prose and code at the server's own sampling settings are closer
+    # to real traffic; the median of the three is the number to compare.
+    prose = []
+    for ask_p in ("Explain in about 250 words how a refrigerator keeps food cold.",
+                  "Write a Python function that parses an ISO 8601 date without libraries, with comments.",
+                  "Write a short story of about 250 words about a lighthouse keeper."):
+        p = chat(port, model, [{"role": "user", "content": ask_p}], 400, temperature=None)
+        prose.append(p["decode_tok_s"])
+    ok = sorted(x for x in prose if x)
+    res["decode_prose"] = {"runs_tok_s": prose, "median_tok_s": ok[len(ok) // 2] if ok else None}
+    print(f"[{key}] decode prose {res['decode_prose']}", flush=True)
 
     # context ladder, each with a needle at the start
     for target in [int(x) for x in a.rungs.split(",")]:

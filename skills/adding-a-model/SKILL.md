@@ -139,7 +139,12 @@ KV_KIB MAX_OUTPUT`. Optional: `MODEL_ORG` (HF org, default Youssofal),
 see the router docstring), `ENGINE` (`mtplx` default |
 `sushi` | `omlx`), `CHECK_FILES` (must-exist files, completion marker LAST),
 `CHECK_DOWNLOAD`, `NOTE`, `OMLX_MEMORY_GUARD_GB`, `TRUST_REMOTE_CODE`
-(`yes` = oMLX may run the pack's own Python; see the oMLX section), plus launcher-required
+(`yes` = oMLX may run the pack's own Python; see the oMLX section), `MTP` (oMLX only:
+`yes`/`no` = multi-token prediction; oMLX leaves it off unless told, even for "-mtp"
+packs. Check the pack really has MTP tensors (`mtp.` keys in
+`model.safetensors.index.json`; some conversions drop them but keep the config entry),
+and measure memory with it on: on Qwen4 it adds about 6 GB at 250k tokens. Benchmark both
+ways with `bench.py <key> --set MTP=no --tag _mtpoff`), plus launcher-required
 `SCHED_MODE PROFILE DEPTH`. Copy `flashnext.conf` (mtplx) / `sushi.conf` /
 `qwen4.conf` (omlx) as the template.
 
