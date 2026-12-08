@@ -270,26 +270,37 @@ cancelled and discarded (nothing partial is stored); "stop" cancels at once.
   `files_from`, API `inherit`). Their sealed files are opened with the caller's key and
   copied into the new task's folder, which is plain while it runs, like any input. Only
   the caller's own tasks qualify; an expired or foreign one is skipped.
-* **Connected accounts** (`mtplx_connect.py`).
-  - **Owner-only.** Only key names in `~/.mtplx/connections.json` may connect an
-    outside account such as Robinhood. Other keys get 403 and are never told the
-    feature exists.
-  - **Sign-in.** The host is an OAuth 2.1 client: discovery, dynamic registration, then
-    PKCE on the service's own sign-in page. The page returns to
-    `/tasks/connect/callback`, which accepts only a pending, single-use state from the
-    last 15 minutes.
-  - **Storage.** Tokens are sealed to the connecting key with `mtplx_vault`, in
-    `~/.mtplx/connections/`. That is outside the agent sandbox, which cannot read
-    `/Users`. Only that key opens them; the admin key cannot.
-  - **Use.** The agent's OpenCode reaches the account through the task gateway's
-    `/connect/<provider>/mcp` route. The gateway opens the token with the task owner's
-    key, refreshes it, and adds it on the way out. The sandbox never holds a token.
-  - **Read-only, enforced by the gateway.** `tools/list` answers keep only read tools
-    (`get_…`, `list_…`, `search…`), and any other `tools/call` is refused before it
-    leaves the host.
-  - **Not protected.** Whoever holds the connecting key can read the account through
-    tasks. The host sees tokens in memory while a task uses them. Account data the
-    agent reads can end up in its answer and files, which are sealed to the same key.
+* **Connected MCP servers** (`mtplx_connect.py`).
+  - **Who.** Any key except the admin key may connect its own outside MCP servers from the
+    web chat (`~/.mtplx/connections.json` can narrow this).
+  - **Sealed.** A connection's whole record is sealed to the connecting key with
+    `mtplx_vault`, in `~/.mtplx/connections/<sha256(key)>.<id>.sealed`. The record holds the
+    address, header values or OAuth tokens and client, and the chosen access. That folder is
+    outside the agent sandbox. Only that key opens it; no other key does, nor the admin key.
+  - **Sign-in.** OAuth sign-ins use PKCE on the service's own page. They return to
+    `/tasks/connect/callback`, which accepts only a pending, single-use state from the last
+    15 minutes, or the person pastes the localhost address they landed on. Another key cannot
+    finish someone's sign-in, and the callback needs only the key's public half.
+  - **The agent never holds a secret.** The task gateway's `/connect/<id>/mcp` route opens
+    the record with the task owner's key, refreshes tokens and adds the credentials.
+  - **Access.**
+    - *read*: `tools/list` keeps only read-only tools (the server's `readOnlyHint`, else
+      the tool name), and other `tools/call` is refused before it leaves the host.
+    - *full*: everything passes, and the agent is told to act only when the person's own
+      message clearly asks.
+  - **Public internet only.** Every request the host makes for a connection (probe,
+    discovery, registration, tokens, the gateway's forwarding) must be `https` to a global
+    address. The host resolves the name itself and pins the connection to the checked
+    address, so a later lookup cannot point it elsewhere, and it re-checks redirects. The
+    host's own services, the LAN, link-local addresses and the tailnet are refused, even by
+    name.
+  - **Not protected.**
+    - Whoever holds the connecting key can use its connections through tasks.
+    - With full access, a prompt-injected agent could act on the account. The agent rules
+      say not to, and that is the only defence.
+    - The host sees credentials in memory while a task uses them.
+    - What the agent reads from a server can end up in its answer and files, which are
+      sealed to the same key.
 * **The server itself keeps nothing else.** No task text, keys, tokens or
   client list on disk. Its log (`~/.mtplx/logs/tasks-mcp.log`) holds the path,
   status, timing, task id, model, counts, and an 8-hex-digit tag derived from a

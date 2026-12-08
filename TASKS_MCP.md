@@ -67,26 +67,30 @@ services, your network, or the tailnet.
 The website's chat page (luckysourdough.com/chat.html) uses the same agent when its
 **Tools** switch is on. It calls the task server's JSON API at `/tasks/v1/agent`.
 
-## Connected accounts (owner only)
+## Connected MCP servers
 
-The host owner can let their own agent tasks **read** an outside account that needs a login.
-Robinhood is the first one. The web chat's Settings has a **Connect** button. It appears only
-for keys named in `~/.mtplx/connections.json` on the host:
+Anyone with a key can give their agent extra tools, from **any MCP server**. Open the web chat's
+**Settings**, then **Add an MCP server**. Each server is locked to your key: nobody else can use it
+or see it.
 
-```json
-{"allowed_keys": ["Anlang", "Anlang (Mac Mini)"]}
-```
-
-- **Sign-in:** Robinhood's own page; the host never sees the password. Robinhood only sends
-  people back to partner sites or `localhost`, so after you approve, your browser lands on a
-  `http://localhost:53682/callback?...` page that cannot load. Copy that address and paste it
-  into Settings. The host then finishes the sign-in. The code in it works once, only together
-  with a secret the host kept, and only for your key.
-- **The token:** locked to the key that connected. No other key can use it, not even the admin
-  key.
-- **Read-only:** the agent can read quotes, positions and history. Order, transfer, watchlist and
-  alert tools are blocked by the host before they reach Robinhood.
-- **Disconnect** in Settings, or `rm ~/.mtplx/connections/robinhood.*` on the host.
+- **Address:** any `https` address on the public internet. The host refuses its own services, your
+  home network and the tailnet.
+- **Sign-in options:**
+  - **Automatic:** the service's own sign-in page, OAuth.
+  - **API key or header:** for servers that use a key.
+  - **None:** for open servers.
+  - **Advanced:** for services that only send you back to `localhost`, like Robinhood, where you
+    paste the address you land on; and for a client ID, if a service can't register apps itself.
+  - **Robinhood** is a one-tap preset.
+- **Access**, per server, changeable any time:
+  - **Read-only:** only tools that look things up. Uses the server's own read-only labels, or
+    else tool names. Anything else is refused by the host.
+  - **Full access:** every tool, including ones that change things. The agent is told to act
+    only when your message clearly asks.
+- **Storage:** the address, keys and sign-in are sealed to your key in `~/.mtplx/connections/`.
+  **Remove** deletes them.
+- **Who may connect:** the host owner can narrow it in `~/.mtplx/connections.json`
+  (`{"allowed_keys": ["*"]}` means everyone). The admin key never can.
 
 ## For the host owner
 
@@ -96,7 +100,7 @@ curl -s http://127.0.0.1:8202/health
 tail -f ~/.mtplx/logs/tasks-mcp.log
 launchctl kickstart -k gui/$(id -u)/com.anlanglu.mtplx-tasks-mcp
 
-# tests: fake router and fake OpenCode (92 checks); sandbox escapes on this Mac (33 checks)
+# tests: fake router and fake OpenCode (99 checks); sandbox escapes on this Mac (33 checks)
 cd ~/repos/mtplx-host && /usr/bin/python3 mtplx-tasks-mcp.py selftest
 /usr/bin/python3 mtplx_agent.py sandbox-check
 
