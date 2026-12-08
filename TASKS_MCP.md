@@ -3,8 +3,11 @@
 Claude, Codex and other AI agents can hand a task to an agent that runs on the host's own models.
 By default it is a full **OpenCode agent**. It can run shell commands (python, git, curl, pip),
 read and write files in its own scratch folder, and fetch and search the web. Then it sends back
-its answer and any files it made. It works inside a macOS sandbox on the host, so it cannot see
-your files or anyone else's. Give it what it needs in the task.
+its answer and any files it made. If your key has the restricted class, it can also use the host's
+**ComfyUI** workflows (image generation and editing, upscaling, video, audio) and send the results
+back as files. It works inside a macOS sandbox on the host, so it cannot see your files or anyone
+else's. Give it what it needs in the task. The `delegate_task` description tells your AI exactly
+which tools the host agent has for your key.
 
 - URL: `https://mtplx-host.taild96075.ts.net/tasks/mcp`
 - You need an mtplx key (`mtr_...`). Any key works, and you get the models your key allows.
@@ -69,7 +72,7 @@ curl -s http://127.0.0.1:8202/health
 tail -f ~/.mtplx/logs/tasks-mcp.log
 launchctl kickstart -k gui/$(id -u)/com.anlanglu.mtplx-tasks-mcp
 
-# tests: fake router and fake OpenCode (62 checks); sandbox escapes on this Mac (29 checks)
+# tests: fake router and fake OpenCode (66 checks); sandbox escapes on this Mac (31 checks)
 cd ~/repos/mtplx-host && /usr/bin/python3 mtplx-tasks-mcp.py selftest
 /usr/bin/python3 mtplx_agent.py sandbox-check
 

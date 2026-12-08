@@ -221,7 +221,7 @@ cancelled and discarded (nothing partial is stored); "stop" cancels at once.
     SecurityServer is not on that allowlist. Those are the usual ways out of a
     Seatbelt sandbox.
   - **Tested.** `python3 mtplx_agent.py sandbox-check` tries all of the above
-    on the host: 29 checks, each verified to work outside the sandbox and fail
+    on the host: 31 checks, each verified to work outside the sandbox and fail
     inside it. Re-run it after macOS or OpenCode updates.
   - **Limits per task.** 2 running per key and 6 on the host; 20 minutes by
     default (120 at most); 2 GB of files; 8 GB of memory; 2 GB of internet
@@ -242,6 +242,15 @@ cancelled and discarded (nothing partial is stored); "stop" cancels at once.
       folders.
   - **Usage.** Model calls are logged under the caller's key name, like
     their own OpenCode, so agent tasks appear in their usage stats.
+  - **ComfyUI.** For a key with the `comfy` capability, the agent's
+    OpenCode also gets the ComfyUI kit's MCP tools through the gateway's
+    `/comfy` route. That route swaps the token for the caller's key and
+    forwards only `/mcp`, `/v1/jobs…` and `/v1/uploads` to
+    `mtplx-comfy-mcp.py`, so the kit's own rules apply ("ComfyUI kit"
+    above): jobs are owned by the caller, sealed, and deleted after
+    download. A result the agent saves into its folder is sealed with the
+    task's files. Keys without the capability get no ComfyUI tools, and the
+    route refuses them.
   - **Web search** uses OpenCode's providers that need no API key (Exa,
     Parallel; `websearch.provider = random`, switching when one is rate
     limited). The search queries go to that company, through the gateway.

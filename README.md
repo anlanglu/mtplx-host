@@ -483,7 +483,8 @@ MCP clients hand tasks to an agent on the host's models at
 - **Agent mode (default).** `mtplx_agent.py` runs a real OpenCode agent
   (`~/.opencode/bin/opencode`: shell, files, web fetch and search) per task,
   in a throwaway folder under `/private/tmp/mtplx-agent/` inside a macOS
-  sandbox. Its model calls and its internet access both go through a gateway
+  sandbox. For keys with the comfy capability it also gets the ComfyUI kit's
+  MCP tools. Its model calls, ComfyUI calls and internet access all go through a gateway
   on 127.0.0.1:8203. The gateway swaps a task token for the caller's key and
   lets through only ports 80/443 of public addresses. The final answer and
   the folder's files are sealed to the caller's key in `~/.mtplx/agent-tasks/`
@@ -498,9 +499,9 @@ behind three Funnel routes: `/tasks` and the two OAuth `/.well-known/` paths at
 the root, because `/` is the router's.
 
 Tests:
-- `/usr/bin/python3 mtplx-tasks-mcp.py selftest` (62 checks, fake router and
-  fake OpenCode in the real sandbox).
-- `/usr/bin/python3 mtplx_agent.py sandbox-check` (29 escape and refusal checks
+- `/usr/bin/python3 mtplx-tasks-mcp.py selftest` (66 checks, fake router, fake
+  ComfyUI and fake OpenCode in the real sandbox).
+- `/usr/bin/python3 mtplx_agent.py sandbox-check` (31 escape and refusal checks
   on the live machine; re-run after macOS or OpenCode updates).
 
 How to connect each client, and the owner's commands: `TASKS_MCP.md`.
