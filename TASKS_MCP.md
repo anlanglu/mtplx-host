@@ -56,7 +56,9 @@ Agent tasks run on the same queue as everyone's chats. They keep running if your
 disconnects, and the result and files are locked to your key and deleted after 48 hours.
 
 Limits per task: 2 running at once per key, 2 GB of files, 8 GB of memory and 2 GB of internet
-traffic. The agent can reach websites on ports 80 and 443 only. It cannot reach the host's own
+traffic. The agent can reach websites on ports 80 and 443 only. Web search goes through
+OpenCode's free providers (Exa or Parallel; it switches when one is rate limited), so search
+queries leave the host. It cannot reach the host's own
 services, your network, or the tailnet.
 
 ## For the host owner
@@ -67,7 +69,7 @@ curl -s http://127.0.0.1:8202/health
 tail -f ~/.mtplx/logs/tasks-mcp.log
 launchctl kickstart -k gui/$(id -u)/com.anlanglu.mtplx-tasks-mcp
 
-# tests: fake router and fake OpenCode (61 checks); sandbox escapes on this Mac (29 checks)
+# tests: fake router and fake OpenCode (62 checks); sandbox escapes on this Mac (29 checks)
 cd ~/repos/mtplx-host && /usr/bin/python3 mtplx-tasks-mcp.py selftest
 /usr/bin/python3 mtplx_agent.py sandbox-check
 

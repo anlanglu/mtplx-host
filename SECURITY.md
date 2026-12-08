@@ -242,6 +242,9 @@ cancelled and discarded (nothing partial is stored); "stop" cancels at once.
       folders.
   - **Usage.** Model calls are logged under the caller's key name, like
     their own OpenCode, so agent tasks appear in their usage stats.
+  - **Web search** uses OpenCode's providers that need no API key (Exa,
+    Parallel; `websearch.provider = random`, switching when one is rate
+    limited). The search queries go to that company, through the gateway.
   - **Not protected.** Prompt injection can make the agent do anything it is
     able to: fetch any public website, burn the time limit, write junk into
     its folder. It cannot reach the key, other people's data, or the host.

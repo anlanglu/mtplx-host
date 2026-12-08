@@ -1517,7 +1517,8 @@ ev("tool_use", messageID="m1", tool="write", state={"status": "completed", "inpu
 ev("step_finish", messageID="m1", reason="tool-calls", tokens={"input": 10, "output": 5, "cache": {"read": 0}})
 if "SLEEP" in msg:
     time.sleep(120)
-ev("text", messageID="m2", text="AGENT DONE: " + reply)
+ev("text", messageID="m2", text="AGENT DONE: " + reply + " websearch="
+   + str((cfg.get("websearch") or {}).get("provider")))
 ev("step_finish", messageID="m2", reason="stop", tokens={"input": 3, "output": 4, "cache": {"read": 0}})
 '''
 
@@ -1792,6 +1793,7 @@ def selftest() -> None:  # noqa: C901 - one linear script
                                                  "files": [{"path": "in/a.txt", "content": "hi"}]})
         ok(not err and "AGENT DONE: ROUTER SAW alice" in text and "out.txt" in text
            and "in/a.txt" in text and "write ×1" in text, "agent task: answer, files, tool counts")
+        ok("websearch=random" in text, "web search provider preset (headless runs cannot pick one)")
         ok(seen and seen[-1][0] == "alice" and seen[-1][1] == "/mtplx-qwen4/v1/chat/completions"
            and seen[-1][2].startswith("agent_") and seen[-1][3] == "tasks-agent",
            "gateway swapped the task token for the caller's key")

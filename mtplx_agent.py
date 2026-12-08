@@ -98,6 +98,11 @@ MAX_NET_BYTES = 2 << 30
 MAX_INPUT_BYTES = 20 << 20          # caller's files + context
 MAX_SEALED_FILES_BYTES = 200 << 20  # what is kept of the work folder
 RETENTION_S = 48 * 3600
+# OpenCode asks the user to pick a web search provider the first time websearch runs; with
+# nobody to answer, a headless run cancels the question ("Web search cancelled"). So the
+# provider is set in the config. "random" uses one of the providers that need no API key
+# until it is rate limited, then switches.
+WEBSEARCH_PROVIDER = os.environ.get("MTPLX_AGENT_WEBSEARCH", "random")
 EGRESS_PORTS = (80, 443)
 PATH = ("/Applications/Xcode.app/Contents/Developer/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:"
         "/opt/homebrew/bin")
@@ -492,7 +497,9 @@ class AgentRunner:
             "compaction": {"auto": True, "buffer": "25%"},
             "agents": {"general": {"mode": "subagent", "model": full},
                        "explore": {"mode": "subagent", "model": full}},
-            "permission": {"external_directory": "deny"},
+            "websearch": {"provider": WEBSEARCH_PROVIDER},
+            "permission": {"external_directory": "deny", "webfetch": "allow",
+                           "websearch": "allow"},
         }
 
     def _env(self, t: Task) -> dict:
