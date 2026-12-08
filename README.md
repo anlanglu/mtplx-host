@@ -2,7 +2,7 @@
 
 ## Overview
 
-Ten local MTPLX models run on a 128 GB MacBook via a FIFO RAM queue/router
+Eleven local MTPLX models run on a 128 GB MacBook via a FIFO RAM queue/router
 (port 8100), exposed over Tailscale. Each remote user runs their own OpenCode
 so only prompts and token streams cross the wire (~1.2 MB/s upload).
 
@@ -20,6 +20,26 @@ so only prompts and token streams cross the wire (~1.2 MB/s upload).
 | `mtplx-qwen4u` | Qwen4 35B-A3B Uncensored *(retired)* | 6 GB |
 | `mtplx-qwen4ou` | Qwen4 35B-A3B OpenUncensored *(restricted; the installer's default)* | 6 GB |
 | `mtplx-qwen4ou8` | Qwen4 35B-A3B OpenUncensored 8-bit *(restricted)* | 6 GB |
+| `mtplx-qwen35u` | Qwen3.5 9B Uncensored, the fast lane *(restricted; text only)* | none |
+
+**Fast lane (`qwen35u`):** `lukey03/Qwen3.5-9B-abliterated-MLX-4bit` (5.0 GB,
+4-bit, text only, port 8013, conf `qwen35u.conf`, class `restricted`, engine
+oMLX, no `.py` files). Its conf sets `FAST_LANE=yes`, which changes how the
+router treats it:
+- It is loaded whenever nothing big is waiting and it fits with 8 GB to spare,
+  and it is never stopped for being idle.
+- Its requests may go ahead of the FIFO queue, but only into memory that the
+  head of the queue (a chat request or a media lease) does not need.
+- When the head is short of memory, the fast model takes no new requests and
+  is unloaded first, if that alone makes room. If it is busy, the router waits
+  for it rather than unloading a bigger model. If unloading it would not be
+  enough, it stays loaded and the others go first.
+- Model loads and unloads now run on a worker thread, one at a time, so the
+  fast lane (and any request to a loaded model) keeps being admitted while
+  another model loads.
+The rules are in the router's docstring and `_victim`/`_fast_jump`/
+`_fast_reload_ok`, with tests in `_fast_lane_selftest`. The download script on
+the host is `~/.mtplx/q35a-fetch.sh`.
 
 **Sushi:** `yomie4343`'s uncensored checkpoint is a Sushi-native affine pack
 (`qwen4_exp`) that mtplx 2.13.3 cannot load, so `sushi.conf` sets
@@ -649,8 +669,8 @@ deprecated` is refused, and a hand-edited grant containing it is ignored).
 New models should be added to `testing` or `restricted` with `model set`. Key grants live
 in `~/.mtplx/router-keys.json` (`classes` per key entry; keys without a
 grant default to `unrestricted` + `testing`). The admin key and `--no-auth`
-bypass class gating. As of 2026-12-06: `qwen4`, `inkling` unrestricted; `qwen4ou`,
-`qwen4ou8`, image, video, 3D, comfy restricted; `9b`, `27b`, `35b`, `flashnext`, `sushi`,
+bypass class gating. As of 2026-12-07: `qwen4`, `inkling` unrestricted; `qwen4ou`,
+`qwen4ou8`, `qwen35u`, image, video, 3D, comfy restricted; `9b`, `27b`, `35b`, `flashnext`, `sushi`,
 `qwen4u` deprecated (retired: admin key only). Run `./mtplx-router.sh model list` for the current
 assignment (the live `~/.mtplx/model-classes.json` is not in git).
 

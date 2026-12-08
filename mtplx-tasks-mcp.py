@@ -343,7 +343,9 @@ class Keys:
                     if isinstance(p, dict) and p.get("id"):
                         cat[p["id"]] = {"prefix": p.get("prefix") or "",
                                         "display": p.get("display") or p["id"],
-                                        "context": p.get("context_length") or 0}
+                                        "context": p.get("context_length") or 0,
+                                        "vision": p.get("vision", True) is not False,
+                                        "fast_lane": bool(p.get("fast_lane"))}
         except RouterDown:
             pass
         if cat:
@@ -398,6 +400,20 @@ def agent_tools_text(comfy: bool, connections: tuple = ()) -> str:
     return base
 
 
+def fast_lane_text(ids: list, cat: dict) -> str:
+    """The sentence that tells a caller when to pick the fast-lane model."""
+    fast = [i for i in ids if (cat.get(i) or {}).get("fast_lane")]
+    if not fast:
+        return ""
+    text_only = all((cat.get(i) or {}).get("vision") is False for i in fast)
+    return (f" {' and '.join(fast)} is the fast lane: a small model the host keeps loaded and "
+            "lets skip the queue, so it starts within seconds even when the host is busy. Pick "
+            "it for quick, simple jobs (short answers, summaries, rewording, simple lookups and "
+            "scripts) or when a reply is needed now; it is weaker than the default at hard "
+            "reasoning, coding and long agent work"
+            + (", and it reads text only (no images)." if text_only else "."))
+
+
 def tool_defs(app: "App", models: list, key: str = "") -> list:
     ids = [m["id"] for m in models]
     names = app.keys.display_names()
@@ -412,7 +428,8 @@ def tool_defs(app: "App", models: list, key: str = "") -> list:
                                         "one already loaded, and another model may need "
                                         "minutes to load when the host is busy. Default: "
                                         f"{default_model(ids) or 'none available'}. "
-                                        "Available to your key: " + "; ".join(lines) + ".")}
+                                        "Available to your key: " + "; ".join(lines) + "."
+                                        + fast_lane_text(ids, app.keys.catalog()))}
     if ids:
         model_prop["enum"] = ids
     agent_why = app.agents.available()
@@ -697,7 +714,8 @@ class Tools:
                                       minutes, comfy=self.app.keys.comfy_ok(key),
                                       inherit=inherit, session=str(args.get("session") or ""),
                                       audience=audience,
-                                      connections=self.app.connect.connected(key))
+                                      connections=self.app.connect.connected(key),
+                                      vision=cat.get("vision", True))
         except mtplx_agent.AgentError as exc:
             raise ToolError("The host did not start the agent task: " + exc.message, exc.status)
         log.info("agent task %s submitted by %s (%s, %s, %d files, %d inherited)", t.id, who(key),
@@ -2114,6 +2132,10 @@ def selftest() -> None:  # noqa: C901 - one linear script
        == ["mtplx-qwen4-35b-a3b"], "model enum follows the key")
     ok("Leave it unset unless" in tools["delegate_task"]["inputSchema"]["properties"]["model"]
        ["description"], "model description says to keep the default")
+    _cat = {"q": {"fast_lane": False}, "f": {"fast_lane": True, "vision": False}}
+    ok(fast_lane_text(["q"], _cat) == "" and "f is the fast lane" in fast_lane_text(["q", "f"], _cat)
+       and "text only" in fast_lane_text(["f"], _cat),
+       "the fast-lane model gets its when-to-use sentence (text only noted), others none")
     st, _, obj = rpc(good, "nope/nope")
     ok(obj["error"]["code"] == -32601, "unknown method")
     st, _, obj = rpc(good, "tools/call", {"name": "nope", "arguments": {}})

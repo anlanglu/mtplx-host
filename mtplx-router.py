@@ -18,6 +18,15 @@ Strict FIFO is deliberate: a 78 GiB Flash-Next request cannot be starved by a
 steady stream of 9B requests, because later requests are not admitted while an
 earlier one is waiting.
 
+The one exception is the fast lane: a small model whose conf sets FAST_LANE=yes.
+It is kept loaded, and its requests may go ahead of the queue, but only into
+memory the head of the queue does not need. Whenever the head (a chat request
+or a media lease) is short of memory, the fast model takes no new requests, is
+the first model unloaded, and a busy fast model is waited for rather than
+unloading a bigger model. It is reloaded once nothing big is waiting.
+Model loads and unloads run on a worker thread, one at a time, so requests to
+models that are already loaded keep being admitted while another one loads.
+
 Memory model
 ------------
     cost(request) = base(model) + kv_bytes_per_token * tokens
@@ -158,6 +167,9 @@ class Spec:
     # carrying images are refused up front instead of failing in the engine
     # with an error clients keep retrying.
     vision: bool = True
+    # conf FAST_LANE=yes: kept loaded and allowed ahead of the queue (see the
+    # module docstring). At most one model should set it.
+    fast_lane: bool = False
 
     @property
     def base_bytes(self) -> int:
@@ -233,6 +245,8 @@ def load_specs(
             model_org=c.get("MODEL_ORG", "Youssofal"),
             vision=c.get("VISION", "yes").strip().lower()
             not in ("no", "false", "0", "off"),
+            fast_lane=c.get("FAST_LANE", "no").strip().lower()
+            in ("yes", "true", "1", "on"),
         ))
     # Port order keeps the same catalogue order as the old hardcoded tuple.
     return tuple(sorted(specs, key=lambda s: s.port))
@@ -569,6 +583,13 @@ def write_engine_log(port: int, tap: dict) -> None:
 # A queued request that has waited this long while the router is idle skips
 # the macOS pressure / free-memory gates (see Router._starved).
 STARVE_OVERRIDE_S = 120.0
+# Fast lane: the model is reloaded only when this much memory would still be
+# free beyond it (so the next ordinary request does not unload it again at
+# once), not sooner than this after it was unloaded, and the check runs at
+# most this often.
+FAST_RELOAD_HEADROOM_GB = 8.0
+FAST_RELOAD_COOLDOWN_S = 30.0
+FAST_RELOAD_CHECK_S = 5.0
 LEASE_TTL_S = 120.0
 MAX_LEASE_GB = 120.0
 
@@ -740,6 +761,7 @@ class Router:
         adopt: bool = True,
         dry_run: bool = False,
         stop_models_on_exit: bool = False,
+        fast_lane: bool = True,
     ) -> None:
         self.budget = int(budget_gb * 1_000_000_000)
         self.margin = int(margin_gb * 1_000_000_000)
@@ -766,6 +788,13 @@ class Router:
         self.lease_queue: deque[Lease] = deque()
         self.running = True
         self._thread: threading.Thread | None = None
+        # One model load or unload at a time, on a worker thread (_launch).
+        self.launch_busy = False
+        self.fast_key = (next((s.key for s in SPECS if s.fast_lane), None)
+                         if fast_lane else None)
+        self.fast_evicted_at = 0.0
+        self._fast_check_at = 0.0
+        self._preflight = preflight     # replaced in the selftest
         self.usage = UsageLogger()
         if adopt and not dry_run:
             self._adopt()
@@ -813,16 +842,105 @@ class Router:
             return False
         return system_available_bytes() >= need + self.margin
 
-    def _victim(self, exclude: str) -> ModelState | None:
+    def _victim(self, exclude: str, need: int = 0) -> ModelState | None:
+        """Idle model to unload so ``need`` more bytes fit (least recently used).
+        The fast-lane model goes first when unloading it alone makes room; when
+        it is busy and would be enough, None (wait for it) rather than unloading
+        a bigger model; when it would not be enough, it stays loaded and the
+        others go first."""
         candidates = [
             st for key, st in self.models.items()
             if key != exclude
             and st.status == "ready"
             and st.active == 0
         ]
-        if not candidates:
+        fast = next((st for st in candidates if self._is_fast(st)), None)
+        others = [st for st in candidates if not self._is_fast(st)]
+        if fast is not None:
+            if self.used - self._footprint(fast) + need <= self.budget:
+                return fast         # unloading the fast model alone makes room
+            if not others:
+                return None         # it would not be enough: wait for busy models
+        elif need and self._fast_draining(exclude, need):
+            return None             # the busy fast model alone would make room
+        if not others:
             return None
-        return min(candidates, key=lambda st: st.last_used or 0.0)
+        return min(others, key=lambda st: st.last_used or 0.0)
+
+    # -- fast lane --------------------------------------------------------
+
+    def _fast_model(self) -> ModelState | None:
+        return self.models.get(self.fast_key) if self.fast_key else None
+
+    def _is_fast(self, st: ModelState) -> bool:
+        return self.fast_key is not None and st.spec.key == self.fast_key
+
+    def _footprint(self, st: ModelState) -> int:
+        """Caller holds self.lock. A model's weights plus its in-flight KV."""
+        return st.base_bytes + sum(e.get("cost", 0) for e in self.inflight.values()
+                                   if e["model"] == st.spec.key)
+
+    def _fast_draining(self, exclude: str, need: int) -> bool:
+        """Caller holds self.lock. True when the fast model is loading or busy
+        and its memory alone would make room for ``need``: wait for it."""
+        st = self._fast_model()
+        if st is None or st.spec.key == exclude:
+            return False
+        if not (st.status == "starting" or (st.status == "ready" and st.active)):
+            return False
+        return self.used - self._footprint(st) + need <= self.budget
+
+    def _head_need(self) -> int:
+        """Caller holds self.lock. Memory the job at the head of the queue (a
+        due lease, else the first chat request) still needs before it runs."""
+        lease = self._lease_due()
+        if lease is not None:
+            return lease.need
+        if not self.pending:
+            return 0
+        head = self.pending[0]
+        st = self.models[head.key]
+        kv = kv_bytes(head.tokens, st.spec)
+        if st.status in ("ready", "starting"):
+            return kv
+        return st.spec.base_bytes + kv
+
+    def _fast_jump(self) -> tuple[Pending, int] | None:
+        """Caller holds self.lock. The first queued fast-lane request, if it can
+        run now in memory the head of the queue does not need."""
+        st = self._fast_model()
+        if st is None or st.status != "ready" or st.active >= st.spec.parallel:
+            return None
+        req = next((r for i, r in enumerate(self.pending)
+                    if i and r.key == st.spec.key), None)
+        if req is None:
+            return None
+        need = kv_bytes(req.tokens, st.spec)
+        if not self._fits(self._head_need() + need):
+            return None
+        return req, need
+
+    def _fast_reload_ok(self, now: float) -> bool:
+        """Caller holds self.lock. True when the stopped fast model should be
+        loaded again: nothing big is waiting and it fits with headroom."""
+        st = self._fast_model()
+        if (st is None or st.status != "stopped" or self.launch_busy
+                or self.lease_queue or now < st.retry_after
+                or now - self.fast_evicted_at < FAST_RELOAD_COOLDOWN_S
+                or now - self._fast_check_at < FAST_RELOAD_CHECK_S):
+            return False
+        self._fast_check_at = now
+        if self.pending and self.pending[0].key == st.spec.key:
+            return False            # the normal path starts it for that request
+        if not self._fits(self._head_need() + st.spec.base_bytes
+                          + int(FAST_RELOAD_HEADROOM_GB * 1e9)):
+            return False
+        problem = self._preflight(st.spec)
+        if problem:
+            st.retry_after = now + 600
+            st.error = problem
+            return False
+        return True
 
     # -- launcher control -------------------------------------------------
 
@@ -839,15 +957,50 @@ class Router:
         except Exception as exc:  # noqa: BLE001
             return False, str(exc)
 
-    def _start_model(self, key: str, req: Pending | None = None) -> None:
+    def _launch(self, stop_model: ModelState | None, start_key: str | None,
+                start_req: Pending | None) -> None:
+        """Run one unload or load on a worker thread. The status change and the
+        memory reservation happen here, under the lock, so the scheduler never
+        sees a half-started model; it starts no other load or unload until this
+        one is done (launch_busy), but keeps admitting requests meanwhile."""
+        with self.lock:
+            self.launch_busy = True
+            if stop_model is not None:
+                stop_model.status = "stopping"
+            else:
+                st = self.models[start_key]
+                st.status = "starting"
+                self.used += st.spec.base_bytes
+                st.base_bytes = st.spec.base_bytes
+            self.lock.notify_all()
+
+        def work() -> None:
+            try:
+                if stop_model is not None:
+                    self._stop_model(stop_model)
+                else:
+                    self._start_model(start_key, start_req, reserved=True)
+            except Exception:  # noqa: BLE001
+                log.exception("launcher worker error")
+            finally:
+                with self.lock:
+                    self.launch_busy = False
+                    self.lock.notify_all()
+
+        threading.Thread(target=work, name="mtplx-router-launcher",
+                         daemon=True).start()
+
+    def _start_model(self, key: str, req: Pending | None = None,
+                     reserved: bool = False) -> None:
         st = self.models[key]
         spec = st.spec
 
-        with self.lock:
-            st.status = "starting"
-            self.used += spec.base_bytes
-            st.base_bytes = spec.base_bytes
-            self.lock.notify_all()
+        if not reserved:
+            with self.lock:
+                st.status = "starting"
+                self.used += spec.base_bytes
+                st.base_bytes = spec.base_bytes
+                self.lock.notify_all()
 
         log.info("starting %s (%s)", key, spec.pack)
         if self.dry_run:
@@ -874,7 +1027,9 @@ class Router:
             else:
                 st.status = "stopped"
                 st.base_bytes = 0
-                st.retry_after = time.time() + 30
+                # A failed fast-lane reload (no request waiting) backs off longer.
+                st.retry_after = time.time() + (
+                    300 if self._is_fast(st) and req is None else 30)
                 st.error = msg
                 self.used -= spec.base_bytes
                 log.error("start failed for %s: %s", key, msg)
@@ -936,6 +1091,8 @@ class Router:
                 st.base_bytes = 0
                 st.active = 0
                 st.error = ""
+                if self._is_fast(st):
+                    self.fast_evicted_at = time.time()
             else:
                 # Leave the ledger intact and back off before retrying.
                 st.status = "ready"
@@ -1177,8 +1334,9 @@ class Router:
                 with self.lock:
                     now = time.time()
 
-                    # Occasionally verify that "ready" daemons are still alive.
-                    if now - last_health > 15:
+                    # Occasionally verify that "ready" daemons are still alive
+                    # (a dry run starts none, so there is nothing to probe).
+                    if not self.dry_run and now - last_health > 15:
                         last_health = now
                         for st in self.models.values():
                             if st.status == "ready" and not port_is_up(st.spec.port):
@@ -1190,11 +1348,13 @@ class Router:
 
                     # Reclaim idle daemons only when nothing is waiting. While a
                     # request is queued, keep models up until memory is needed.
-                    if not self.pending:
+                    # The fast-lane model stays loaded.
+                    if not self.pending and not self.launch_busy:
                         for st in self.models.values():
                             if (
                                 st.status == "ready"
                                 and st.active == 0
+                                and not self._is_fast(st)
                                 and now - (st.last_used or now) > self.idle_s
                             ):
                                 stop_model = st
@@ -1211,13 +1371,30 @@ class Router:
                                 log.info("lease %s %s granted (used %.1f GB)",
                                          due.id, due.name, self.used / 1e9)
                                 continue
-                            stop_model = self._victim(exclude="")
+                            if self.launch_busy:
+                                self.lock.wait(0.5)
+                                continue
+                            stop_model = self._victim(exclude="", need=due.need)
                             if stop_model is None:
-                                self._request_idle_lease_release()
+                                if not self._fast_draining("", due.need):
+                                    self._request_idle_lease_release()
                                 self.lock.wait(0.5)
                                 continue
 
-                    if stop_model is None:
+                    # Keep the fast-lane model loaded when nothing big waits.
+                    if stop_model is None and self._fast_reload_ok(now):
+                        start_key = self.fast_key
+                        log.info("reloading fast-lane model %s", start_key)
+
+                    # A fast-lane request may go ahead of the queue.
+                    if stop_model is None and start_key is None:
+                        jump = self._fast_jump()
+                        if jump is not None:
+                            jump[0].meta["fast_lane"] = True
+                            self._admit(jump[0], jump[1], now)
+                            continue
+
+                    if stop_model is None and start_key is None:
                         if not self.pending:
                             self.lock.wait(0.5)
                             continue
@@ -1236,48 +1413,22 @@ class Router:
                                 continue
                             need = kv_bytes(head.tokens, spec)
                             if self._fits(need):
-                                self.pending.popleft()
-                                head.admitted = True
-                                head.cost = need
-                                st.active += 1
-                                st.last_used = now
-                                self.used += need
-                                self.inflight[head.seq] = {
-                                    "seq": head.seq, "model": head.key,
-                                    "model_id": head.model_id,
-                                    "client": head.client,
-                                    "path": head.backend_path,
-                                    "started": now,
-                                    "created": head.created,
-                                    "job": head.meta.get("job"),
-                                }
-                                head.event.set()
-                                self.lock.notify_all()
-                                log.info(
-                                    "admit #%d %s (active %d, used %.1f GB)",
-                                    head.seq, head.key, st.active, self.used / 1e9,
-                                )
-                                self.usage.record(UsageEntry(
-                                    seq=head.seq, key=head.client, provider=head.provider,
-                                    model_id=head.model_id, status="admitted",
-                                    client=head.client, request_start=head.created,
-                                    admission_time=now, prompt_tokens=head.tokens,
-                                    reserve_gb=round(need / 1e9, 2),
-                                    used_gb=round(self.used / 1e9, 2),
-                                    **usage_extra(head, "cold_start", "evicted",
-                                                  "purpose"),
-                                ))
+                                self._admit(head, need, now)
                                 continue
-                            stop_model = self._victim(exclude=head.key)
+                            if self.launch_busy:
+                                self.lock.wait(0.5)
+                                continue
+                            stop_model = self._victim(exclude=head.key, need=need)
                             if stop_model is None:
-                                self._request_idle_lease_release()
+                                if not self._fast_draining(head.key, need):
+                                    self._request_idle_lease_release()
                                 self.lock.wait(0.5)
                                 continue
                             head.meta["evicted"] = ",".join(filter(None, [
                                 head.meta.get("evicted", ""), stop_model.spec.key]))
                         else:
                             # stopped: verify the pack, then reserve base
-                            problem = preflight(spec)
+                            problem = self._preflight(spec)
                             if problem:
                                 st.retry_after = now + 60
                                 st.error = problem
@@ -1293,7 +1444,7 @@ class Router:
                                     error=problem, prompt_tokens=head.tokens,
                                 ))
                                 continue
-                            if now < st.retry_after:
+                            if now < st.retry_after or self.launch_busy:
                                 self.lock.wait(0.5)
                                 continue
                             need = spec.base_bytes + kv_bytes(head.tokens, spec)
@@ -1302,24 +1453,61 @@ class Router:
                                 start_key = head.key
                                 start_req = head
                             else:
-                                stop_model = self._victim(exclude=head.key)
+                                stop_model = self._victim(exclude=head.key, need=need)
                                 if stop_model is None:
-                                    self._request_idle_lease_release()
+                                    if not self._fast_draining(head.key, need):
+                                        self._request_idle_lease_release()
                                     self.lock.wait(0.5)
                                     continue
                                 head.meta["evicted"] = ",".join(filter(None, [
                                     head.meta.get("evicted", ""), stop_model.spec.key]))
 
-                # Blocking work happens outside the state lock so handlers
-                # can keep enqueuing while a 20 GB model loads.
-                if stop_model is not None:
-                    self._stop_model(stop_model)
-                elif start_key is not None:
-                    self._start_model(start_key, start_req)
+                # Loads and unloads run on a worker thread, outside the state
+                # lock, so handlers keep enqueuing and the scheduler keeps
+                # admitting requests to loaded models while a 20 GB model loads.
+                if stop_model is not None or start_key is not None:
+                    self._launch(stop_model, start_key, start_req)
 
             except Exception:  # noqa: BLE001
                 log.exception("scheduler error")
                 time.sleep(1.0)
+
+    def _admit(self, req: Pending, need: int, now: float) -> None:
+        """Caller holds self.lock and has checked that ``need`` fits."""
+        st = self.models[req.key]
+        self.pending.remove(req)
+        req.admitted = True
+        req.cost = need
+        st.active += 1
+        st.last_used = now
+        self.used += need
+        self.inflight[req.seq] = {
+            "seq": req.seq, "model": req.key,
+            "model_id": req.model_id,
+            "client": req.client,
+            "path": req.backend_path,
+            "started": now,
+            "created": req.created,
+            "job": req.meta.get("job"),
+            "cost": need,
+            "fast_lane": bool(req.meta.get("fast_lane")),
+        }
+        req.event.set()
+        self.lock.notify_all()
+        log.info(
+            "admit #%d %s%s (active %d, used %.1f GB)",
+            req.seq, req.key, " ahead of the queue" if req.meta.get("fast_lane") else "",
+            st.active, self.used / 1e9,
+        )
+        self.usage.record(UsageEntry(
+            seq=req.seq, key=req.client, provider=req.provider,
+            model_id=req.model_id, status="admitted",
+            client=req.client, request_start=req.created,
+            admission_time=now, prompt_tokens=req.tokens,
+            reserve_gb=round(need / 1e9, 2),
+            used_gb=round(self.used / 1e9, 2),
+            **usage_extra(req, "cold_start", "evicted", "purpose"),
+        ))
 
     def head_blockers(self) -> dict | None:
         """Why the request at the head of the queue cannot start yet.
@@ -1352,7 +1540,7 @@ class Router:
                 need = spec.base_bytes + kv_bytes(head.tokens, spec)
             if self._fits(need):
                 return out
-            if self._victim(exclude=head.key) is not None:
+            if self._victim(exclude=head.key, need=need) is not None:
                 out["kind"] = "ok"          # the scheduler will evict an idle model
                 return out
             out.update(kind="memory", models=[
@@ -1375,6 +1563,7 @@ class Router:
                     "active": st.active,
                     "base_gb": round(st.base_bytes / 1e9, 2),
                     "parallel": st.spec.parallel,
+                    "fast_lane": st.spec.fast_lane,
                     "last_used_s_ago": (
                         round(now - st.last_used) if st.last_used else None
                     ),
@@ -1399,6 +1588,7 @@ class Router:
                     "path": e["path"],
                     "client": e["client"],
                     "running_s": round(now - e["started"], 1),
+                    "fast_lane": e.get("fast_lane", False),
                     # time spent in the queue before it was admitted (not part of running_s)
                     "waited_s": round(e["started"] - e["created"], 1) if e.get("created") else None,
                 }
@@ -1548,6 +1738,7 @@ DISPLAY_NAMES: dict[str, str] = {
     "mtplx-qwen4u":    "Qwen4 35B-A3B Uncensored",
     "mtplx-qwen4ou":   "Qwen4 35B-A3B OpenUncensored",
     "mtplx-qwen4ou8":  "Qwen4 35B-A3B OpenUncensored 8-bit",
+    "mtplx-qwen35u":   "Qwen3.5 9B Uncensored (fast lane)",
 }
 
 
@@ -1560,6 +1751,8 @@ def all_models_payload() -> dict:
                 "display": DISPLAY_NAMES.get(s.provider, s.model_id),
                 "context_length": s.context,
                 "max_output_tokens": s.output,
+                "vision": s.vision,
+                "fast_lane": s.fast_lane,
             }
             for s in SPECS
         ],
@@ -2961,6 +3154,141 @@ def cmd_estimate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _fast_lane_selftest() -> int:
+    """The fast lane's rules, on dry-run routers with a real scheduler thread.
+    The caller pins the OS memory probes. Returns the number of checks."""
+    fast = next((sp for sp in SPECS if sp.fast_lane), None)
+    if fast is None or "qwen4ou" not in BY_KEY or "inkling" not in BY_KEY:
+        return 0
+    big, mid = BY_KEY["qwen4ou"], BY_KEY["inkling"]
+    assert fast.base_bytes + 1e9 < mid.base_bytes <= big.base_bytes
+    checks = 0
+
+    def until(cond, t=6.0):
+        end = time.time() + t
+        while time.time() < end:
+            if cond():
+                return True
+            time.sleep(0.05)
+        return cond()
+
+    def router(budget_gb=DEFAULT_BUDGET_GB, **kw):
+        r = Router(budget_gb=budget_gb, dry_run=True, adopt=False, **kw)
+        r._preflight = lambda spec: None
+        r.usage = type("NoUsageLog", (), {"record": lambda self, e: None})()
+        return r
+
+    def ready(r, *keys):
+        for k in keys:
+            st = r.models[k]
+            st.status, st.base_bytes, st.last_used = "ready", st.spec.base_bytes, time.time()
+            r.used += st.base_bytes
+
+    def ask(r, spec, tokens=1000):
+        return r.enqueue(spec.key, tokens, b"{}", "/v1/chat/completions", {},
+                         provider=spec.provider, model_id=spec.model_id)
+
+    # 1) Every slot of the big model is busy: a fast-lane request goes ahead of
+    #    the waiting big-model request.
+    r = router()
+    ready(r, fast.key, big.key)
+    r.models[big.key].active = big.parallel
+    a, f = ask(r, big), ask(r, fast)
+    r.start()
+    assert until(lambda: f.admitted), "fast request did not go ahead"
+    assert not a.admitted and list(r.pending) == [a]
+    assert r.status()["active"][0]["fast_lane"]
+    r.release(f)
+    r.shutdown()
+    checks += 1
+
+    # 2) A job short of memory: the fast model is unloaded first and the big
+    #    model stays (unloading the fast model alone makes room).
+    gb = (big.base_bytes + fast.base_bytes) / 1e9 + 1.0
+    lease_gb = gb - big.base_gb - 0.5
+    r = router(gb)
+    ready(r, fast.key, big.key)
+    r.start()
+    lease = r.lease_request("comfy", lease_gb, "admin")
+    assert until(lambda: r.lease_poll(lease.id)["status"] == "granted")
+    assert r.models[fast.key].status == "stopped" and r.models[big.key].status == "ready"
+    r.shutdown()
+    checks += 1
+
+    # 3) The fast model is busy: wait for it rather than unload the big model,
+    #    and a new fast request does not go ahead while the job waits.
+    r = router(gb)
+    ready(r, fast.key, big.key)
+    f = ask(r, fast)
+    with r.lock:
+        r._admit(f, kv_bytes(1000, fast), time.time())
+    lease = r.lease_request("comfy", lease_gb, "admin")
+    r.start()
+    time.sleep(1.0)
+    assert r.lease_poll(lease.id)["status"] == "queued"
+    assert r.models[big.key].status == "ready" and r.models[fast.key].status == "ready"
+    r.release(f)
+    assert until(lambda: r.lease_poll(lease.id)["status"] == "granted")
+    assert r.models[big.key].status == "ready" and r.models[fast.key].status == "stopped"
+    r.shutdown()
+    checks += 1
+
+    # 4) The head waits on memory a busy big model holds, and unloading the
+    #    fast model would not be enough: it stays loaded, nothing goes ahead
+    #    meanwhile, and once the big model is idle it is the one unloaded.
+    r = router(gb)
+    ready(r, fast.key, big.key)
+    r.models[big.key].active = 1
+    h, f = ask(r, mid), ask(r, fast)
+    r.start()
+    time.sleep(1.0)
+    assert not f.admitted and not h.admitted
+    assert r.models[fast.key].status == "ready" and r.fast_evicted_at == 0
+    with r.lock:
+        r.models[big.key].active = 0
+        r.lock.notify_all()
+    assert until(lambda: h.admitted and f.admitted)
+    assert r.models[big.key].status == "stopped" and r.fast_evicted_at == 0
+    r.shutdown()
+    checks += 1
+
+    # 5) Idle: the fast model is loaded by itself and never unloaded for idling.
+    r = router(idle_s=0.0)
+    ready(r, big.key)
+    r.models[big.key].last_used = 1.0
+    r.start()
+    assert until(lambda: r.models[fast.key].status == "ready"
+                 and r.models[big.key].status == "stopped")
+    time.sleep(0.5)
+    assert r.models[fast.key].status == "ready"
+    r.shutdown()
+    checks += 1
+
+    # 6) Loads run on a worker thread: while another model loads, a fast-lane
+    #    request is still admitted.
+    r = router()
+    ready(r, fast.key)
+    slow = r._start_model
+    r._start_model = lambda *a, **k: (time.sleep(2.0), slow(*a, **k))[1]
+    h = ask(r, mid)
+    r.start()
+    assert until(lambda: r.models[mid.key].status == "starting")
+    f = ask(r, fast)
+    assert until(lambda: f.admitted, 1.0), "fast request waited for a load"
+    assert r.models[mid.key].status == "starting" and not h.admitted
+    assert until(lambda: h.admitted)
+    r.shutdown()
+    checks += 1
+
+    # 7) Without the fast lane, nothing is preloaded.
+    r = router(fast_lane=False)
+    r.start()
+    time.sleep(0.5)
+    assert r.models[fast.key].status == "stopped"
+    r.shutdown()
+    return checks + 1
+
+
 def cmd_selftest(_args: argparse.Namespace) -> int:
     # estimation is monotonic and caps at context
     body = {"messages": [{"role": "user", "content": "x" * 320_000}], "max_tokens": 16384}
@@ -3198,7 +3526,7 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     system_available_bytes = lambda: 120_000_000_000  # noqa: E731
     pressure_level = lambda: 1  # noqa: E731
     try:
-        r5 = Router(dry_run=True, adopt=False)
+        r5 = Router(dry_run=True, adopt=False, fast_lane=False)
         m = r5.models["flashnext"]
         m.status = "ready"
         m.base_bytes = BY_KEY["flashnext"].base_bytes
@@ -3226,6 +3554,8 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
         except ValueError:
             pass
         r5.shutdown()
+        n_fast = _fast_lane_selftest()
+        print(f"fast lane: {n_fast} checks")
     finally:
         system_available_bytes, pressure_level = real_avail, real_press
 

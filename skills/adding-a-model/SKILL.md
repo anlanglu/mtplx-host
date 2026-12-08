@@ -40,7 +40,9 @@ every 10 minutes. Host shell: `mtplx` and `brew` are not on the SSH PATH —
 Allocate the next free port above the media services. In use:
 8000 9B, 8001 27B, 8002 35B, 8003 inkling, 8004 flashnext, 8005 video
 service, 8006 image service, 8007 sushi, 8008 qwen4, 8009 3D service,
-8010 qwen4u, 8011 qwen4ou, 8100 router, 8199 static site. Next free: **8012+**.
+8010 qwen4u, 8011 qwen4ou, 8012 qwen4ou8, 8013 qwen35u (fast lane), 8100 router,
+8199 static site. Next free: **8014+**. (`setup/newhost.py` starter confs also
+count up from 8013, skipping ports in use.)
 Verify on the host: `lsof -iTCP:<port> -sTCP:LISTEN`.
 
 ## 3. Download the weights
@@ -132,7 +134,9 @@ A shell snippet sourced by `mtplx-serve.sh` AND read by the router's
 `load_specs()`. Required keys (missing one fails router load loudly):
 `NAME PACK PORT MODEL_ID PROVIDER CONTEXT_WINDOW KV_QUANT PARALLEL BASE_GB
 KV_KIB MAX_OUTPUT`. Optional: `MODEL_ORG` (HF org, default Youssofal),
-`VISION` (no = router refuses image input), `ENGINE` (`mtplx` default |
+`VISION` (no = router refuses image input; also mark the provider in the installers'
+`TEXT_ONLY` set), `FAST_LANE` (yes = the always-loaded fast lane, at most one model;
+see the router docstring), `ENGINE` (`mtplx` default |
 `sushi` | `omlx`), `CHECK_FILES` (must-exist files, completion marker LAST),
 `CHECK_DOWNLOAD`, `NOTE`, `OMLX_MEMORY_GUARD_GB`, `TRUST_REMOTE_CODE`
 (`yes` = oMLX may run the pack's own Python; see the oMLX section), plus launcher-required

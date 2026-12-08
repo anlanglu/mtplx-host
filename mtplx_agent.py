@@ -334,6 +334,7 @@ class Task:
         self.session = ""               # caller's conversation id: prefix-cache affinity
         self.audience = "agent"         # "agent" (MCP caller) or "person" (web chat)
         self.inherited = 0
+        self.vision = True              # False: the model reads text only
         self.connections: list = []     # ids of the caller's connected MCP servers
         self.conn_info: dict = {}       # id -> {"name", "access"}
         self.ro_tools: dict = {}        # id -> read-only tool names seen in tools/list
@@ -464,7 +465,8 @@ class AgentRunner:
     def start(self, key: str, task: str, context: str, files: list, model: str,
               provider: str, context_len: int, minutes: int, comfy: bool = False,
               inherit: Optional[list] = None, session: str = "",
-              audience: str = "agent", connections: Optional[list] = None) -> Task:
+              audience: str = "agent", connections: Optional[list] = None,
+              vision: bool = True) -> Task:
         why = self.available()
         if why:
             raise AgentError(503, "agent tasks are unavailable: " + why)
@@ -480,6 +482,7 @@ class AgentRunner:
             tid = ID_PREFIX + secrets.token_hex(10)
             t = Task(tid, key, model, provider, max(1, min(MAX_MINUTES, minutes)))
             t.comfy = bool(comfy)
+            t.vision = bool(vision)
             t.session = session if SESSION_RE.match(session or "") else ""
             t.audience = "person" if audience == "person" else "agent"
             for c in connections or []:
@@ -597,7 +600,9 @@ class AgentRunner:
 
     def _opencode_config(self, t: Task, context_len: int) -> dict:
         model = {"name": t.model, "compatibility": {"reasoningField": "reasoning_content"},
-                 "capabilities": {"tools": True, "input": ["text", "image"], "output": ["text"],
+                 "capabilities": {"tools": True,
+                                  "input": ["text", "image"] if t.vision else ["text"],
+                                  "output": ["text"],
                                   "reasoning": {"supported": True}},
                  "limit": {"context": int(context_len or 131072), "output": 16384}}
         full = f"{t.provider}/{t.model}"
