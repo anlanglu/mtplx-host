@@ -333,6 +333,9 @@ chat client in the browser:
 - The router answers CORS only for the site's origins (`CORS_ORIGINS`, env
   `MTPLX_CORS_ORIGINS`). Keys are bearer tokens, not cookies, so another site cannot
   make a visitor's browser use theirs.
+- Long conversations are summarised by a background chat job the page starts (same
+  sealing; the page deletes the job once it has the summary). The summary is then kept
+  with the chat in the browser.
 - Model output is rendered by a Markdown renderer that escapes everything first. Links
   must be http(s) or mailto. The page's CSP allows scripts from the site only and
   connections to the site and the host only.
