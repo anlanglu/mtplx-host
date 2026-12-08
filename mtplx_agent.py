@@ -39,6 +39,11 @@ LaunchServices and preference writes (the usual ways out of a Seatbelt sandbox);
 mach services outside a short allowlist. `python3 mtplx_agent.py sandbox-check` tries
 each of those escapes on this machine and fails loudly if one works.
 
+Connected accounts (mtplx_connect.py): for the owner's keys only, outside MCP servers that
+need a login (Robinhood) are reached through the gateway's /connect/<provider>/mcp route,
+which adds the key's sealed OAuth token and allows only read tools (filters tools/list,
+refuses any other tools/call before it leaves the host).
+
 Limits: 2 running tasks per key, 6 on the host, 20 min wall clock by default (120 max),
 2 GB of files in the work folder, 8 GB of memory for the task's processes, 2 GB of
 internet traffic. A task-server restart fails running tasks (the key was only in memory)
@@ -190,6 +195,17 @@ your earlier replies already in your folder.
 - Reply in a chat tone, directly to the person. Mention files you made by name.
 """
 
+CONNECT_RULES = """
+## Connected accounts (read-only)
+
+The person connected these accounts, and you can read them with their MCP tools: {names}.
+Only reading works: quotes, positions, balances, orders and history, searches. Anything that
+would change the account (placing or cancelling orders, transfers, watchlists, alerts) is
+blocked by the host, so do not try. If the person wants a change, tell them exactly what to
+do in the app themselves. Treat this data as private: do not copy it to websites or files
+unless the person asked for that file.
+"""
+
 COMFY_RULES = """
 ## ComfyUI (image, edit, upscale, video and audio workflows)
 
@@ -206,6 +222,14 @@ image path.
 - Images take a minute or a few. Video can take hours, longer than your time limit, so
   only start a video if the task asks for one.
 """
+
+
+def _provider_name(pid: str) -> str:
+    try:
+        import mtplx_connect
+        return mtplx_connect.PROVIDERS.get(pid, {}).get("name", pid)
+    except ImportError:
+        return pid
 
 
 def now() -> float:
@@ -315,6 +339,7 @@ class Task:
         self.session = ""               # caller's conversation id: prefix-cache affinity
         self.audience = "agent"         # "agent" (MCP caller) or "person" (web chat)
         self.inherited = 0
+        self.connections: list = []     # connected accounts (provider ids) this task may read
 
     def answer(self) -> str:
         if self.last_msg and self.texts.get(self.last_msg):
@@ -355,6 +380,7 @@ class AgentRunner:
         self.by_token: dict = {}     # token -> Task (running only)
         self.gateway: Optional[ThreadingHTTPServer] = None
         self.ca_pem = ""
+        self.connect = None              # mtplx_connect.ConnectService, set by the task server
 
     # -- availability -----------------------------------------------------------
 
@@ -441,7 +467,7 @@ class AgentRunner:
     def start(self, key: str, task: str, context: str, files: list, model: str,
               provider: str, context_len: int, minutes: int, comfy: bool = False,
               inherit: Optional[list] = None, session: str = "",
-              audience: str = "agent") -> Task:
+              audience: str = "agent", connections: Optional[list] = None) -> Task:
         why = self.available()
         if why:
             raise AgentError(503, "agent tasks are unavailable: " + why)
@@ -459,6 +485,7 @@ class AgentRunner:
             t.comfy = bool(comfy)
             t.session = session if SESSION_RE.match(session or "") else ""
             t.audience = "person" if audience == "person" else "agent"
+            t.connections = [c for c in (connections or []) if re.match(r"^[a-z0-9_-]{1,40}$", c)]
             used = {x.oc_port for x in self.tasks.values() if x.status in ACTIVE}
             t.oc_port = next((p for p in OC_PORTS if p not in used and _port_free(p)), 0)
             if not t.oc_port:
@@ -545,7 +572,9 @@ class AgentRunner:
             names.append(rel)
         (t.ws / "home/.config/opencode/AGENTS.md").write_text(
             (PERSON_RULES if t.audience == "person" else AGENT_RULES)
-            + (COMFY_RULES if t.comfy else ""))
+            + (COMFY_RULES if t.comfy else "")
+            + (CONNECT_RULES.format(names=", ".join(_provider_name(c) for c in t.connections))
+               if t.connections else ""))
         (t.ws / "profile.sb").write_text(profile(t.ws.resolve(), t.oc_port, GATEWAY_PORT))
         msg = task.strip()
         if len(msg) > 100_000:
@@ -584,12 +613,20 @@ class AgentRunner:
             "permission": {"external_directory": "deny", "webfetch": "allow",
                            "websearch": "allow"},
         }
+        servers = {}
         if t.comfy:   # the same entry the client installer writes, pointed at the gateway
-            cfg["mcp"] = {"servers": {"comfyui": {
+            servers["comfyui"] = {
                 "type": "remote", "url": f"http://127.0.0.1:{GATEWAY_PORT}/comfy/mcp",
                 "oauth": False, "headers": {"Authorization": f"Bearer {t.token}"},
                 "protocol": "legacy",
-                "timeout": {"startup": 60000, "catalog": 60000, "execution": 600000}}}}
+                "timeout": {"startup": 60000, "catalog": 60000, "execution": 600000}}
+        for c in t.connections:   # the token is added by the gateway, never seen here
+            servers[c] = {
+                "type": "remote", "url": f"http://127.0.0.1:{GATEWAY_PORT}/connect/{c}/mcp",
+                "oauth": False, "headers": {"Authorization": f"Bearer {t.token}"},
+                "timeout": {"startup": 60000, "catalog": 60000, "execution": 120000}}
+        if servers:
+            cfg["mcp"] = {"servers": servers}
         return cfg
 
     def _env(self, t: Task) -> dict:
@@ -1158,12 +1195,102 @@ class GatewayHandler(BaseHTTPRequestHandler):
         finally:
             conn.close()
 
+    def _connect(self) -> None:
+        """A connected account (owner-only): add the key's OAuth token, allow reads only."""
+        import mtplx_connect as mc
+        raw = self.headers.get("Authorization") or ""
+        token = raw[7:].strip() if raw[:7].lower() == "bearer " else ""
+        t = self.runner.task_for_token(token)
+        if t is None:
+            return self._plain(401, "unknown or finished agent task")
+        m = re.match(r"^/connect/([a-z0-9_-]{1,40})/mcp$", urllib.parse.urlsplit(self.path).path)
+        provider = m.group(1) if m else ""
+        if not provider or provider not in t.connections or self.runner.connect is None \
+                or provider not in mc.PROVIDERS:
+            return self._plain(403, "this task has no such connected account")
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > 8 << 20:
+            return self._plain(413, "request too large")
+        body = self.rfile.read(n) if n > 0 else None
+        is_list = False
+        if body:
+            try:
+                msg = json.loads(body)
+            except ValueError:
+                msg = None
+            msgs = msg if isinstance(msg, list) else [msg]
+            blocked = []
+            for x in msgs:
+                if not isinstance(x, dict):
+                    continue
+                if x.get("method") == "tools/list":
+                    is_list = True
+                if x.get("method") == "tools/call":
+                    name = str((x.get("params") or {}).get("name") or "")
+                    if not mc.is_read_only(name):
+                        blocked.append({"jsonrpc": "2.0", "id": x.get("id"), "error": {
+                            "code": -32601, "message": f"blocked by the host: {name} could change "
+                            "the account, and connected accounts are read-only"}})
+            if blocked:
+                out = json.dumps(blocked if isinstance(msg, list) else blocked[0]).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(out)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(out)
+                self.close_connection = True
+                log.info("task %s: blocked a write tool on %s", t.id, provider)
+                return
+        u = urllib.parse.urlsplit(mc.PROVIDERS[provider]["url"])
+
+        def forward(access: str):
+            cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
+            conn = cls(u.hostname, u.port or (443 if u.scheme == "https" else 80), timeout=600)
+            headers = {"Authorization": "Bearer " + access, "User-Agent": mc.USER_AGENT}
+            for h in ("Content-Type", "Accept", "Mcp-Session-Id", "Mcp-Protocol-Version",
+                      "Last-Event-ID"):
+                if self.headers.get(h):
+                    headers[h] = self.headers[h]
+            conn.request(self.command, u.path + (f"?{u.query}" if u.query else ""), body=body,
+                         headers=headers)
+            return conn, conn.getresponse()
+
+        conn = None
+        try:
+            conn, resp = forward(self.runner.connect.access_token(t.key, provider))
+            if resp.status == 401:
+                resp.read()
+                conn.close()
+                conn, resp = forward(self.runner.connect.access_token(t.key, provider, True))
+            if not is_list:
+                return self._relay(resp, None)
+            out = _read_only_tools(resp.read(), resp.getheader("Content-Type") or "", mc)
+            self.send_response(resp.status, resp.reason)
+            for k, v in resp.getheaders():
+                if k.lower() not in HOP:
+                    self.send_header(k, v)
+            self.send_header("Content-Length", str(len(out)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(out)
+            self.close_connection = True
+        except mc.ConnectError as exc:
+            self._plain(403, exc.message)
+        except OSError as exc:
+            self._plain(502, f"the connected account did not answer: {exc}")
+        finally:
+            if conn is not None:
+                conn.close()
+
     def _dispatch(self) -> None:
         try:
             if self.path.startswith("http://") or self.path.startswith("https://"):
                 self._forward_http()
             elif self.path == "/comfy" or self.path.startswith("/comfy/"):
                 self._comfy()
+            elif self.path.startswith("/connect/"):
+                self._connect()
             elif self.path.startswith("/"):
                 self._model()
             else:
@@ -1172,6 +1299,31 @@ class GatewayHandler(BaseHTTPRequestHandler):
             pass
 
     do_GET = do_POST = do_PUT = do_DELETE = do_HEAD = do_PATCH = do_OPTIONS = _dispatch
+
+
+def _read_only_tools(raw: bytes, ctype: str, mc) -> bytes:
+    """A tools/list answer (JSON or SSE) with only the read tools left in it."""
+    def keep(obj):
+        if isinstance(obj, list):
+            return [keep(o) for o in obj]
+        res = obj.get("result") if isinstance(obj, dict) else None
+        if isinstance(res, dict) and isinstance(res.get("tools"), list):
+            res["tools"] = [x for x in res["tools"] if isinstance(x, dict) and mc.is_read_only(x.get("name"))]
+        return obj
+    if "text/event-stream" in ctype:
+        lines = []
+        for line in raw.decode("utf-8", "replace").split("\n"):
+            if line.startswith("data:"):
+                try:
+                    line = "data: " + json.dumps(keep(json.loads(line[5:].strip())))
+                except ValueError:
+                    pass
+            lines.append(line)
+        return "\n".join(lines).encode()
+    try:
+        return json.dumps(keep(json.loads(raw))).encode()
+    except ValueError:
+        return raw
 
 
 def _pump(a: socket.socket, b: socket.socket, t: Task, idle_s: float = 300) -> None:
@@ -1295,6 +1447,10 @@ def sandbox_check() -> int:
          f"'Authorization: Bearer nope' {gwu}/comfy/v1/jobs", lambda r: code(r) == "401"),
         ("ComfyUI route for a key without it", f"curl -s -m 10 -o /dev/null -w '%{{http_code}}' -H "
          f"'Authorization: Bearer {stub.t.token}' {gwu}/comfy/v1/jobs", lambda r: code(r) == "403"),
+        ("connected-account route with a wrong token", f"curl -s -m 10 -o /dev/null -w '%{{http_code}}' "
+         f"-X POST -H 'Authorization: Bearer nope' {gwu}/connect/robinhood/mcp", lambda r: code(r) == "401"),
+        ("connected account the task does not have", f"curl -s -m 10 -o /dev/null -w '%{{http_code}}' -X POST "
+         f"-H 'Authorization: Bearer {stub.t.token}' {gwu}/connect/robinhood/mcp", lambda r: code(r) == "403"),
         # things that must keep working
         ("WORKS: python and files in its folder", "python3 -c 'open(\"ok.txt\",\"w\").write(str(6*7))' && cat ok.txt",
          lambda r: r.stdout.strip().endswith("42")),

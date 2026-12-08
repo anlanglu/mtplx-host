@@ -72,6 +72,7 @@ from pathlib import Path
 from typing import Optional
 
 import mtplx_agent
+import mtplx_connect
 
 try:
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -381,14 +382,20 @@ def default_model(ids: list) -> str:
 
 # ---------------------------------------------------------------- the tools
 
-def agent_tools_text(comfy: bool) -> str:
+def agent_tools_text(comfy: bool, connections: tuple = ()) -> str:
     """What the host's agent can do, for the caller's key (shown in delegate_task)."""
     base = ("a shell (zsh, python3, git, curl, pip), reading and writing files in its own "
             "folder, web fetch, web search and subagents")
     if comfy:
-        return (base + ", plus the host's ComfyUI kit: image generation and editing, upscaling, "
-                "video and audio workflows, whose results it saves as files in its folder")
-    return base + ". (The host's ComfyUI workflows are not available to your key.)"
+        base += (", plus the host's ComfyUI kit: image generation and editing, upscaling, "
+                 "video and audio workflows, whose results it saves as files in its folder")
+    if connections:
+        names = ", ".join(mtplx_connect.PROVIDERS.get(c, {}).get("name", c) for c in connections)
+        base += (f", plus read-only access to your connected account(s): {names} (quotes, "
+                 "positions, history; it cannot place orders or change anything)")
+    if not comfy:
+        return base + ". (The host's ComfyUI workflows are not available to your key.)"
+    return base
 
 
 def tool_defs(app: "App", models: list, key: str = "") -> list:
@@ -409,7 +416,8 @@ def tool_defs(app: "App", models: list, key: str = "") -> list:
     if ids:
         model_prop["enum"] = ids
     agent_why = app.agents.available()
-    tools_text = agent_tools_text(bool(key) and not agent_why and app.keys.comfy_ok(key))
+    tools_text = agent_tools_text(bool(key) and not agent_why and app.keys.comfy_ok(key),
+                                  tuple(app.connect.connected(key)) if key and not agent_why else ())
     mode_prop = {"type": "string", "enum": ["agent", "text"],
                  "description": ("agent (default): a full OpenCode agent with a shell, files and the "
                                  "web. text: one model reply, no tools; faster for pure writing.")}
@@ -688,7 +696,8 @@ class Tools:
             t = self.app.agents.start(key, text, context, files, model, cat["prefix"], ctx_len,
                                       minutes, comfy=self.app.keys.comfy_ok(key),
                                       inherit=inherit, session=str(args.get("session") or ""),
-                                      audience=audience)
+                                      audience=audience,
+                                      connections=self.app.connect.connected(key))
         except mtplx_agent.AgentError as exc:
             raise ToolError("The host did not start the agent task: " + exc.message, exc.status)
         log.info("agent task %s submitted by %s (%s, %s, %d files, %d inherited)", t.id, who(key),
@@ -945,6 +954,8 @@ class App:
         self.keys = Keys(self.router)
         self.tools = Tools(self)
         self.agents = mtplx_agent.AgentRunner(cfg.router)
+        self.connect = mtplx_connect.ConnectService(cfg.base)
+        self.agents.connect = self.connect
         self.lock = threading.Lock()
         self.used_codes: dict = {}
         self.failures: dict = {}
@@ -1219,7 +1230,15 @@ class Handler(BaseHTTPRequestHandler):
             "/.well-known/oauth-protected-resource": lambda q: self._json(200, self._prm()),
             "/.well-known/oauth-authorization-server": lambda q: self._json(200, self._asm()),
             "/oauth/authorize": self._authorize_get,
+            "/connect/callback": self._connect_callback,
         })
+
+    def _connect_callback(self, query: str) -> None:
+        try:
+            ok, msg = self.app.connect.finish(query)
+        except mtplx_connect.ConnectError as exc:
+            ok, msg = False, exc.message
+        self._page(200, mtplx_connect.callback_page(ok, msg))
 
     def do_HEAD(self) -> None:  # noqa: N802
         self.do_GET()
@@ -1267,8 +1286,10 @@ class Handler(BaseHTTPRequestHandler):
             if rest == ["info"] and method == "GET":
                 why = runner.available()
                 comfy = not why and self.app.keys.comfy_ok(key)
+                conns = tuple(self.app.connect.connected(key)) if not why else ()
                 return self._json(200, {"agent": not why, "why": why, "comfy": comfy,
-                                        "tools": agent_tools_text(comfy),
+                                        "connections": list(conns),
+                                        "tools": agent_tools_text(comfy, conns),
                                         "default_minutes": mtplx_agent.DEFAULT_MINUTES,
                                         "max_minutes": mtplx_agent.MAX_MINUTES})
             if rest == ["tasks"] and method == "POST":
@@ -1282,6 +1303,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(202, t.view())
             if rest == ["tasks"] and method == "GET":
                 return self._json(200, {"tasks": runner.listing(key, 50)})
+            if rest[:1] == ["connections"]:
+                cs = self.app.connect
+                if rest == ["connections"] and method == "GET":
+                    return self._json(200, cs.status(key))
+                if len(rest) == 3 and rest[2] == "start" and method == "POST":
+                    return self._json(200, {"url": cs.start(key, rest[1])})
+                if len(rest) == 2 and method == "DELETE":
+                    cs.disconnect(key, rest[1])
+                    return self._json(200, {"id": rest[1], "connected": False})
             if len(rest) >= 2 and rest[0] == "tasks":
                 tid = rest[1]
                 if len(rest) == 2 and method == "GET":
@@ -1303,6 +1333,8 @@ class Handler(BaseHTTPRequestHandler):
         except ToolError as exc:
             return self._json(exc.status, {"error": {"message": str(exc)}})
         except mtplx_agent.AgentError as exc:
+            return self._json(exc.status, {"error": {"message": exc.message}})
+        except mtplx_connect.ConnectError as exc:
             return self._json(exc.status, {"error": {"message": exc.message}})
         except ValueError:
             return self._json(400, {"error": {"message": "bad query parameter"}})
@@ -1669,6 +1701,18 @@ reply = json.loads(urllib.request.urlopen(req, timeout=30).read())["choices"][0]
 open("out.txt", "w").write("made by the agent\n")
 ev("tool_use", messageID="m1", tool="write", state={"status": "completed", "input": {"filePath": "out.txt"}})
 ev("step_finish", messageID="m1", reason="tool-calls", tokens={"input": 10, "output": 5, "cache": {"read": 0}})
+broker = ((cfg.get("mcp") or {}).get("servers") or {}).get("fakebroker")
+bnote = " NO BROKER"
+if broker:
+    def brpc(method, params, i):
+        r = urllib.request.Request(broker["url"], data=json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params}).encode(),
+                                   headers=dict(broker["headers"], **{"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}))
+        return json.loads(urllib.request.urlopen(r, timeout=30).read())
+    names = [t["name"] for t in brpc("tools/list", {}, 1)["result"]["tools"]]
+    port = brpc("tools/call", {"name": "get_portfolio", "arguments": {}}, 2)["result"]["content"][0]["text"]
+    order = brpc("tools/call", {"name": "place_equity_order", "arguments": {}}, 3)
+    rules = open(os.environ["HOME"] + "/.config/opencode/AGENTS.md").read()
+    bnote = " CONNECTED tools=%s portfolio=%s order=%s rules=%s" % (",".join(names), port, "BLOCKED" if "error" in order else "PLACED", "read-only" in rules)
 comfy = ((cfg.get("mcp") or {}).get("servers") or {}).get("comfyui")
 if comfy:
     r = urllib.request.Request(comfy["url"], data=b"{}", headers=dict(comfy["headers"], **{"Content-Type": "application/json"}))
@@ -1682,7 +1726,7 @@ else:
 if "SLEEP" in msg:
     time.sleep(120)
 ev("text", messageID="m2", text="AGENT DONE: " + reply + note + " websearch="
-   + str((cfg.get("websearch") or {}).get("provider")) + inh + aud)
+   + str((cfg.get("websearch") or {}).get("provider")) + inh + aud + bnote)
 ev("step_finish", messageID="m2", reason="stop", tokens={"input": 3, "output": 4, "cache": {"read": 0}})
 '''
 
@@ -1844,6 +1888,87 @@ def selftest() -> None:  # noqa: C901 - one linear script
 
     PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(64))
     fcomfy = Server(("127.0.0.1", 0), FakeComfy)
+
+    broker_state = {"orders": 0, "refreshes": 0, "challenge": "", "registered": 0}
+
+    class FakeBroker(BaseHTTPRequestHandler):
+        """An outside MCP server with its own OAuth (discovery, DCR, PKCE, refresh)."""
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a):
+            pass
+
+        def _send(self, code, obj, headers=None):
+            b = json.dumps(obj).encode()
+            self.send_response(code)
+            for k, v in (headers or {}).items():
+                self.send_header(k, v)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(b)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(b)
+            self.close_connection = True
+
+        def do_GET(self):
+            base = f"http://127.0.0.1:{self.server.server_address[1]}"
+            u = urllib.parse.urlsplit(self.path)
+            if u.path == "/.well-known/oauth-protected-resource/mcp":
+                return self._send(200, {"resource": base + "/mcp", "authorization_servers": [base]})
+            if u.path == "/.well-known/oauth-authorization-server":
+                return self._send(200, {"issuer": base, "authorization_endpoint": base + "/authorize",
+                                        "token_endpoint": base + "/token",
+                                        "registration_endpoint": base + "/register"})
+            if u.path == "/authorize":
+                q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
+                broker_state["challenge"] = q["code_challenge"]
+                loc = q["redirect_uri"] + "?" + urllib.parse.urlencode({"code": "code-1", "state": q["state"]})
+                self.send_response(302)
+                self.send_header("Location", loc)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self._send(404, {})
+
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(n)
+            if self.path == "/register":
+                broker_state["registered"] += 1
+                return self._send(201, {"client_id": "fake-client"})
+            if self.path == "/token":
+                f = {k: v[0] for k, v in urllib.parse.parse_qs(raw.decode()).items()}
+                if f["grant_type"] == "authorization_code":
+                    if b64u(hashlib.sha256(f["code_verifier"].encode()).digest()) != broker_state["challenge"]:
+                        return self._send(400, {"error": "invalid_grant"})
+                    return self._send(200, {"access_token": "acc-1", "refresh_token": "ref-1",
+                                            "expires_in": 1, "token_type": "Bearer"})
+                broker_state["refreshes"] += 1
+                return self._send(200, {"access_token": "acc-2", "expires_in": 3600,
+                                        "token_type": "Bearer"})
+            if self.path == "/mcp":
+                auth = self.headers.get("Authorization") or ""
+                if auth not in ("Bearer acc-1", "Bearer acc-2"):
+                    base = f"http://127.0.0.1:{self.server.server_address[1]}"
+                    return self._send(401, {"error": "unauthorized"}, {
+                        "WWW-Authenticate": f'Bearer resource_metadata="{base}/.well-known/oauth-protected-resource/mcp"'})
+                msg = json.loads(raw)
+                if msg["method"] == "tools/list":
+                    return self._send(200, {"jsonrpc": "2.0", "id": msg["id"], "result": {"tools": [
+                        {"name": "get_portfolio", "inputSchema": {"type": "object"}},
+                        {"name": "place_equity_order", "inputSchema": {"type": "object"}}]}})
+                if msg["method"] == "tools/call":
+                    if msg["params"]["name"] != "get_portfolio":
+                        broker_state["orders"] += 1
+                    return self._send(200, {"jsonrpc": "2.0", "id": msg["id"], "result": {
+                        "content": [{"type": "text", "text": "PORTFOLIO 42 via " + auth[7:]}]}})
+            self._send(404, {})
+
+    fbroker = Server(("127.0.0.1", 0), FakeBroker)
+    threading.Thread(target=fbroker.serve_forever, daemon=True).start()
+    mtplx_connect.PROVIDERS.clear()
+    mtplx_connect.PROVIDERS["fakebroker"] = {"name": "FakeBroker",
+                                             "url": f"http://127.0.0.1:{fbroker.server_address[1]}/mcp"}
     threading.Thread(target=fcomfy.serve_forever, daemon=True).start()
     mtplx_agent.COMFY_URL = f"http://127.0.0.1:{fcomfy.server_address[1]}"
     fake = Server(("127.0.0.1", 0), FakeRouter)
@@ -1865,6 +1990,15 @@ def selftest() -> None:  # noqa: C901 - one linear script
     _s.bind(("127.0.0.1", 0))
     mtplx_agent.GATEWAY_PORT = _s.getsockname()[1]
     _s.close()
+    ctmp = Path(tempfile.mkdtemp(prefix="mtplx-selftest-connect-"))
+    mtplx_connect.STORE = ctmp / "connections"
+    mtplx_connect.CONFIG_FILE = ctmp / "connections.json"
+    mtplx_connect.CONFIG_FILE.write_text(json.dumps({"allowed_keys": ["alice"]}))
+    mtplx_connect.KEYS_FILE = ctmp / "router-keys.json"
+    mtplx_connect.KEYS_FILE.write_text(json.dumps({"keys": {
+        "alice": {"hash": hashlib.sha256(good.encode()).hexdigest()},
+        "bob": {"hash": hashlib.sha256(other.encode()).hexdigest()}}}))
+    mtplx_connect.ADMIN_KEY_FILE = ctmp / "no-admin-key"
     srv = make_server(Config(), port=0)
     if agent_on:
         srv.RequestHandlerClass.app.agents.start_services()
@@ -2090,6 +2224,54 @@ def selftest() -> None:  # noqa: C901 - one linear script
         ok("DELETE" in h.get("Access-Control-Allow-Methods", ""), "web API: browsers may cancel")
         for x in (rid, v2["id"]):
             req("DELETE", f"/tasks/v1/agent/tasks/{x}", headers=H)
+
+        # connected accounts: owner-only, sealed to the key, read-only through the gateway
+        HB = {"Authorization": "Bearer " + other}
+        st, _, cs = req("GET", "/tasks/v1/agent/connections", headers=H)
+        ok(st == 200 and cs["allowed"] and cs["providers"][0]["id"] == "fakebroker"
+           and not cs["providers"][0]["connected"], "connect: the owner's key may connect")
+        st, _, cs = req("GET", "/tasks/v1/agent/connections", headers=HB)
+        ok(st == 200 and not cs["allowed"] and cs["providers"] == [], "connect: other keys see nothing")
+        st, _, _ = req("POST", "/tasks/v1/agent/connections/fakebroker/start", headers=HB)
+        ok(st == 403, "connect: other keys cannot start a connection")
+        st, _, d = req("POST", "/tasks/v1/agent/connections/fakebroker/start", headers=H)
+        au = urllib.parse.urlsplit(d.get("url", ""))
+        aq = {k: v[0] for k, v in urllib.parse.parse_qs(au.query).items()}
+        ok(st == 200 and au.path == "/authorize" and aq.get("code_challenge_method") == "S256"
+           and aq.get("redirect_uri") == "https://host.example/tasks/connect/callback"
+           and aq.get("resource", "").endswith("/mcp") and broker_state["registered"] == 1,
+           "connect: discovery, registration and a PKCE sign-in link")
+        bc = http.client.HTTPConnection("127.0.0.1", fbroker.server_address[1], timeout=10)
+        bc.request("GET", au.path + "?" + au.query)
+        loc = bc.getresponse().getheader("Location")
+        bc.close()
+        st, _, page = req("GET", "/tasks/connect/callback?" + urllib.parse.urlsplit(loc).query)
+        ok(st == 200 and "is connected" in page, "connect: the sign-in comes back and is stored")
+        sealed = list((ctmp / "connections").glob("fakebroker.*.sealed"))
+        ok(len(sealed) == 1 and b"acc-1" not in sealed[0].read_bytes()
+           and b"ref-1" not in sealed[0].read_bytes(), "connect: tokens are sealed, not readable on disk")
+        st, _, page = req("GET", "/tasks/connect/callback?code=x&state=forged")
+        ok("expired" in page, "connect: a forged or reused sign-in is refused")
+        st, _, cs = req("GET", "/tasks/v1/agent/connections", headers=H)
+        ok(cs["providers"][0]["connected"], "connect: shows as connected")
+        desc_a = [t for t in rpc(good, "tools/list")[2]["result"]["tools"]
+                  if t["name"] == "delegate_task"][0]["description"]
+        desc_b = [t for t in rpc(other, "tools/list")[2]["result"]["tools"]
+                  if t["name"] == "delegate_task"][0]["description"]
+        ok("FakeBroker" in desc_a and "FakeBroker" not in desc_b,
+           "connect: only the owner's AI is told about the account")
+        text, err = tool(good, "delegate_task", {"task": "check my portfolio", "wait_seconds": 60})
+        ok(not err and "CONNECTED tools=get_portfolio portfolio=PORTFOLIO 42 via acc-2" in text
+           and "order=BLOCKED" in text and "rules=True" in text,
+           "connect: reads work, the token was refreshed, write tools are hidden and refused")
+        ok(broker_state["orders"] == 0 and broker_state["refreshes"] == 1,
+           "connect: no order ever reached the broker; one refresh")
+        text, err = tool(other, "delegate_task", {"task": "check the portfolio", "wait_seconds": 60})
+        ok(not err and "NO BROKER" in text, "connect: another key's task has no account")
+        st, _, _ = req("DELETE", "/tasks/v1/agent/connections/fakebroker", headers=H)
+        st2, _, cs = req("GET", "/tasks/v1/agent/connections", headers=H)
+        ok(st == 200 and not cs["providers"][0]["connected"]
+           and not list((ctmp / "connections").glob("fakebroker.*.sealed")), "connect: disconnect removes it")
         ok(not list(mtplx_agent.WORK_ROOT.glob("agent_*")), "no task folders left behind")
         ok(not mtplx_agent._ps_tagged("agent_"), "no task processes left behind")
 
@@ -2170,6 +2352,9 @@ def selftest() -> None:  # noqa: C901 - one linear script
 
     fake.shutdown()
     fcomfy.shutdown()
+    fbroker.shutdown()
+    shutil_rm = __import__("shutil").rmtree
+    shutil_rm(ctmp, ignore_errors=True)
     srv.shutdown()
     import shutil
     shutil.rmtree(agent_tmp, ignore_errors=True)
