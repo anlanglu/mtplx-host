@@ -242,7 +242,12 @@ class RouterDown(Exception):
 
 
 class ToolError(Exception):
-    """A tool-level failure, returned to the caller as an isError result."""
+    """A tool-level failure, returned to the caller as an isError result (the web API
+    answers with `status`)."""
+
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.status = status
 
 
 class RpcError(Exception):
@@ -458,6 +463,11 @@ def tool_defs(app: "App", models: list, key: str = "") -> list:
                                "description": ("Optional extra instructions: role, tone, output "
                                                "format.")},
                     "model": model_prop,
+                    "files_from": {"type": "string",
+                                   "description": ("Agent mode: an earlier agent task id "
+                                                   "(agent_...) whose result files the new "
+                                                   "task starts with, for follow-ups such as "
+                                                   "'now make the picture bluer'.")},
                     "max_minutes": {"type": "integer", "minimum": 1,
                                     "maximum": mtplx_agent.MAX_MINUTES,
                                     "description": ("Agent mode: time limit in minutes (default "
@@ -615,7 +625,8 @@ class Tools:
         spec = next(m for m in models if m["id"] == model)
         wait = _int_arg(args, "wait_seconds", DEFAULT_WAIT_S, 0, MAX_WAIT_S)
         if mode == "agent":
-            return self._delegate_agent(key, args, task, context, system, model, spec, wait)
+            t = self.start_agent(key, models, args)
+            return self._collect_agent(key, t.id, wait, 0)
         cap = int(spec.get("max_output_tokens") or 16384)
         max_out = _int_arg(args, "max_output_tokens", cap, 256, cap)
         user = task.strip()
@@ -636,18 +647,37 @@ class Tools:
         log.info("text task %s submitted by %s (%s, %d chars)", jid, who(key), model, len(user))
         return self._collect(key, jid, wait, bool(args.get("include_reasoning")), 0)
 
-    def _delegate_agent(self, key: str, args: dict, task: str, context: str, system: str,
-                        model: str, spec: dict, wait: int):
+    def start_agent(self, key: str, models: list, args: dict, audience: str = "agent"):
+        """Validate an agent request and start it (delegate_task and the web chat's API)."""
         why = self.app.agents.available()
         if why:
             raise ToolError(f"Agent mode is unavailable on this host right now ({why}). "
-                            'Use mode="text" for a plain model reply.')
+                            'Use mode="text" for a plain model reply.', 503)
+        task = args.get("task")
+        if not isinstance(task, str) or not task.strip():
+            raise ToolError("`task` is required: the instructions for the host's agent")
+        context, system = args.get("context") or "", args.get("system") or ""
+        if not isinstance(context, str) or not isinstance(system, str):
+            raise ToolError("`context` and `system` must be text")
+        ids = [m["id"] for m in models]
+        if not ids:
+            raise ToolError("Your key may not use any chat model on this host.", 403)
+        model = args.get("model") or default_model(ids)
+        if model not in ids:
+            raise ToolError(f"Model {model!r} is not available to your key. "
+                            f"Choose one of: {', '.join(ids)}", 403)
+        spec = next(m for m in models if m["id"] == model)
         files = args.get("files") or []
         if not isinstance(files, list) or not all(isinstance(f, dict) for f in files):
             raise ToolError("`files` must be a list of {path, content} objects")
+        inherit = list(args.get("inherit") or [])
+        if args.get("files_from"):
+            inherit.insert(0, args["files_from"])
+        if not all(isinstance(i, str) and mtplx_agent.ID_RE.match(i) for i in inherit):
+            raise ToolError("`files_from` must be an agent task id (agent_...)")
         cat = self.app.keys.catalog().get(model) or {}
         if not cat.get("prefix"):
-            raise ToolError(f"The host's model list has no provider for {model}; try again.")
+            raise ToolError(f"The host's model list has no provider for {model}; try again.", 503)
         minutes = _int_arg(args, "max_minutes", mtplx_agent.DEFAULT_MINUTES, 1,
                            mtplx_agent.MAX_MINUTES)
         text = task.strip()
@@ -656,11 +686,14 @@ class Tools:
         ctx_len = int(spec.get("context_length") or cat.get("context") or 131072)
         try:
             t = self.app.agents.start(key, text, context, files, model, cat["prefix"], ctx_len,
-                                      minutes, comfy=self.app.keys.comfy_ok(key))
+                                      minutes, comfy=self.app.keys.comfy_ok(key),
+                                      inherit=inherit, session=str(args.get("session") or ""),
+                                      audience=audience)
         except mtplx_agent.AgentError as exc:
-            raise ToolError("The host did not start the agent task: " + exc.message)
-        log.info("agent task %s submitted by %s (%s, %d files)", t.id, who(key), model, len(files))
-        return self._collect_agent(key, t.id, wait, 0)
+            raise ToolError("The host did not start the agent task: " + exc.message, exc.status)
+        log.info("agent task %s submitted by %s (%s, %s, %d files, %d inherited)", t.id, who(key),
+                 model, audience, len(files), len(inherit))
+        return t
 
     # -- agent results ------------------------------------------------------------
 
@@ -1153,7 +1186,7 @@ class Handler(BaseHTTPRequestHandler):
         t0 = time.monotonic()
         self._code, self._who = 0, "-"
         path, query = self._route()
-        fn = table.get(path)
+        fn = self._agent_api if path.startswith("/v1/agent/") else table.get(path)
         if fn is None and path.startswith("/.well-known/oauth-protected-resource"):
             fn = table.get("/.well-known/oauth-protected-resource")
         if fn is None and path.startswith("/.well-known/oauth-authorization-server"):
@@ -1201,11 +1234,78 @@ class Handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self) -> None:  # noqa: N802
         self._code, self._who = 204, "-"
         self._send(204, b"", "text/plain", {
-            "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+            "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
             "Access-Control-Allow-Headers": ("Authorization, Content-Type, Accept, "
                                              "Mcp-Protocol-Version, Mcp-Session-Id, "
                                              "Last-Event-ID"),
             "Access-Control-Max-Age": "86400"})
+
+    # -- the web chat's API: agent tasks for a person ------------------------------------
+
+    def _agent_api(self, query: str) -> None:
+        """JSON API for timeshare-website chat.html (tools on). Same sign-in as /mcp:
+        GET  /v1/agent/info                    can this key use agent mode / ComfyUI
+        POST /v1/agent/tasks                   start: task, model, files, inherit, session
+        GET  /v1/agent/tasks/<id>?wait=<s>     progress (status, steps, recent tool calls)
+        GET  /v1/agent/tasks/<id>/result       answer, files, tool calls
+        GET  /v1/agent/tasks/<id>/files/<path> one file
+        DELETE /v1/agent/tasks/<id>            cancel, or delete a finished one"""
+        key, sent = self._bearer_key()
+        if key is None:
+            return self._unauthorized(sent)
+        self._who = who(key)
+        try:
+            models = self.app.keys.models(key)
+        except RouterDown:
+            return self._json(503, {"error": {"message": "The host's router is not answering; "
+                                              "try again shortly."}}, {"Retry-After": "30"})
+        if models is None:
+            return self._unauthorized(True)
+        rest = self._route()[0].split("/")[3:]
+        method, runner = self.command, self.app.agents
+        try:
+            if rest == ["info"] and method == "GET":
+                why = runner.available()
+                comfy = not why and self.app.keys.comfy_ok(key)
+                return self._json(200, {"agent": not why, "why": why, "comfy": comfy,
+                                        "tools": agent_tools_text(comfy),
+                                        "default_minutes": mtplx_agent.DEFAULT_MINUTES,
+                                        "max_minutes": mtplx_agent.MAX_MINUTES})
+            if rest == ["tasks"] and method == "POST":
+                try:
+                    args = json.loads(self._body() or b"{}")
+                except ValueError:
+                    args = None
+                if not isinstance(args, dict):
+                    return self._json(400, {"error": {"message": "body must be a JSON object"}})
+                t = self.app.tools.start_agent(key, models, args, audience="person")
+                return self._json(202, t.view())
+            if rest == ["tasks"] and method == "GET":
+                return self._json(200, {"tasks": runner.listing(key, 50)})
+            if len(rest) >= 2 and rest[0] == "tasks":
+                tid = rest[1]
+                if len(rest) == 2 and method == "GET":
+                    qs = urllib.parse.parse_qs(query)
+                    wait = min(30.0, max(0.0, float(qs.get("wait", ["0"])[0] or 0)))
+                    return self._json(200, runner.wait(tid, key, wait))
+                if len(rest) == 2 and method == "DELETE":
+                    return self._json(200, {"id": tid, "result": runner.cancel(tid, key)})
+                if rest[2:] == ["result"] and method == "GET":
+                    return self._json(200, runner.result(tid, key))
+                if len(rest) >= 4 and rest[2] == "files" and method in ("GET", "HEAD"):
+                    rel = urllib.parse.unquote("/".join(rest[3:]))
+                    data = runner.read_file(tid, key, rel)
+                    name = re.sub(r'[\x00-\x1f"\\]', "", rel.rsplit("/", 1)[-1]) or "file"
+                    return self._send(200, data, mimetypes.guess_type(rel)[0] or
+                                      "application/octet-stream",
+                                      {"Content-Disposition": f'attachment; filename="{name}"'})
+            return self._json(404, {"error": {"message": "unknown path"}})
+        except ToolError as exc:
+            return self._json(exc.status, {"error": {"message": str(exc)}})
+        except mtplx_agent.AgentError as exc:
+            return self._json(exc.status, {"error": {"message": exc.message}})
+        except ValueError:
+            return self._json(400, {"error": {"message": "bad query parameter"}})
 
     # -- metadata -------------------------------------------------------------
 
@@ -1555,6 +1655,8 @@ if args[:1] == ["serve"]:
         s.accept()[0].close()
 cfg = json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])
 prov = next(iter(cfg["providers"].values()))["settings"]
+inh = " INHERITED" if os.path.exists("out.txt") else ""
+aud = " PERSON" if open(os.environ["HOME"] + "/.config/opencode/AGENTS.md").read().startswith("# You are chatting") else ""
 msg = args[-1]
 def ev(kind, **part):
     print(json.dumps({"type": kind, "part": part}), flush=True)
@@ -1580,7 +1682,7 @@ else:
 if "SLEEP" in msg:
     time.sleep(120)
 ev("text", messageID="m2", text="AGENT DONE: " + reply + note + " websearch="
-   + str((cfg.get("websearch") or {}).get("provider")))
+   + str((cfg.get("websearch") or {}).get("provider")) + inh + aud)
 ev("step_finish", messageID="m2", reason="stop", tokens={"input": 3, "output": 4, "cache": {"read": 0}})
 '''
 
@@ -1921,6 +2023,9 @@ def selftest() -> None:  # noqa: C901 - one linear script
            "a key without the ComfyUI capability gets no ComfyUI tools")
         text, err = tool(good, "get_task_file", {"task_id": aid, "path": "out.txt"})
         ok(not err and text.startswith("made by the agent"), "get_task_file")
+        ok("PERSON" not in text, "an MCP caller gets the agent rules, not the chat rules")
+        text, err = tool(good, "delegate_task", {"task": "again", "files_from": aid, "wait_seconds": 60})
+        ok(not err and "INHERITED" in text, "files_from: a follow-up starts with the earlier files")
         text, err = tool(good, "check_task", {"task_id": aid, "wait_seconds": 0})
         ok(not err and "AGENT DONE" in text and "Attached below: pic.png" in text,
            "check_task on a finished agent task")
@@ -1940,6 +2045,51 @@ def selftest() -> None:  # noqa: C901 - one linear script
         ok(aid in text and "· agent ·" in text, "list_tasks shows agent tasks")
         text, err = tool(good, "cancel_task", {"task_id": aid})
         ok(not err and "deleted" in text, "delete a finished agent task")
+        # the web chat's API
+        H = {"Authorization": "Bearer " + good}
+        st, _, info = req("GET", "/tasks/v1/agent/info", headers=H)
+        ok(st == 200 and info["agent"] and info["comfy"] and "ComfyUI" in info["tools"],
+           "web API: what agent mode offers this key")
+        st, _, v = req("POST", "/tasks/v1/agent/tasks", {
+            "task": "web hello", "session": "conv-123",
+            "files": [{"path": "attachments/a.txt", "content": "aGk=", "encoding": "base64"}]},
+            headers=H)
+        ok(st == 202 and v["id"].startswith("agent_") and "recent" in v, "web API: start a task")
+        rid = v["id"]
+        for _ in range(30):
+            st, _, v = req("GET", f"/tasks/v1/agent/tasks/{rid}?wait=5", headers=H)
+            if v.get("status") not in ("starting", "running"):
+                break
+        st, _, res = req("GET", f"/tasks/v1/agent/tasks/{rid}/result", headers=H)
+        ok(st == 200 and "AGENT DONE" in res["answer"] and "PERSON" in res["answer"]
+           and {"pic.png", "attachments/a.txt"} <= {f["path"] for f in res["files"]},
+           "web API: result with files, chat rules for a person")
+        ok(seen[-1][2] == "conv-123" and seen[-1][3] == "tasks-web",
+           "web API: model calls carry the conversation id (prefix cache)")
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+        conn.request("GET", f"/tasks/v1/agent/tasks/{rid}/files/pic.png", headers=H)
+        r = conn.getresponse()
+        body_bytes = r.read()
+        conn.close()
+        ok(r.status == 200 and body_bytes == PNG and r.getheader("Content-Type") == "image/png"
+           and r.getheader("Access-Control-Allow-Origin") == "*", "web API: download a file")
+        st, _, v2 = req("POST", "/tasks/v1/agent/tasks", {"task": "follow up", "inherit": [rid]},
+                        headers=H)
+        for _ in range(30):
+            st, _, v2 = req("GET", f"/tasks/v1/agent/tasks/{v2['id']}?wait=5", headers=H)
+            if v2.get("status") not in ("starting", "running"):
+                break
+        st, _, res2 = req("GET", f"/tasks/v1/agent/tasks/{v2['id']}/result", headers=H)
+        ok("INHERITED" in res2["answer"], "web API: a follow-up inherits the earlier files")
+        st, _, _ = req("GET", f"/tasks/v1/agent/tasks/{rid}/result",
+                       headers={"Authorization": "Bearer " + other})
+        ok(st == 404, "web API: another key cannot read it")
+        st, _, _ = req("GET", "/tasks/v1/agent/info")
+        ok(st == 401, "web API: needs a key")
+        st, h, _ = req("OPTIONS", "/tasks/v1/agent/tasks")
+        ok("DELETE" in h.get("Access-Control-Allow-Methods", ""), "web API: browsers may cancel")
+        for x in (rid, v2["id"]):
+            req("DELETE", f"/tasks/v1/agent/tasks/{x}", headers=H)
         ok(not list(mtplx_agent.WORK_ROOT.glob("agent_*")), "no task folders left behind")
         ok(not mtplx_agent._ps_tagged("agent_"), "no task processes left behind")
 

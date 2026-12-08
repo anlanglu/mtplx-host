@@ -100,6 +100,8 @@ MAX_RSS_KB = 8 << 20
 MAX_NET_BYTES = 2 << 30
 MAX_INPUT_BYTES = 20 << 20          # caller's files + context
 MAX_SEALED_FILES_BYTES = 200 << 20  # what is kept of the work folder
+MAX_INHERIT_TASKS = 4
+SESSION_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 RETENTION_S = 48 * 3600
 # OpenCode asks the user to pick a web search provider the first time websearch runs; with
 # nobody to answer, a headless run cancels the question ("Web search cancelled"). So the
@@ -169,6 +171,23 @@ which ones you made, and finish the task.
 - This folder is deleted when you finish. Only its files are kept for the caller.
 - When you are done, reply with the complete result: the answer itself, then a short list
   of the files you made, if any. The caller sees only your final message and the files.
+"""
+
+PERSON_RULES = """# You are chatting with a person
+
+A person is talking to you through the mtplx web chat. Each of their messages starts a
+fresh run of you, with the conversation so far included in the message and the files from
+your earlier replies already in your folder.
+
+- You work in the current folder, a scratch folder on a shared Mac. Files you leave here
+  are shown to the person under your reply (pictures appear inline), so save anything they
+  should get as a file here.
+- You have a shell (zsh, python3, git, curl), file tools, and the internet through a proxy:
+  webfetch and websearch work, and so do curl, pip and git over http(s). You cannot reach
+  the local network or this machine's own services, and you cannot see anyone's files.
+- If the request is unclear, ask one short question in your reply instead of guessing: the
+  person can answer in their next message. Otherwise just do it.
+- Reply in a chat tone, directly to the person. Mention files you made by name.
 """
 
 COMFY_RULES = """
@@ -293,6 +312,9 @@ class Task:
         self.files: list = []
         self.config = ""
         self.comfy = False              # the key may use the ComfyUI kit
+        self.session = ""               # caller's conversation id: prefix-cache affinity
+        self.audience = "agent"         # "agent" (MCP caller) or "person" (web chat)
+        self.inherited = 0
 
     def answer(self) -> str:
         if self.last_msg and self.texts.get(self.last_msg):
@@ -303,7 +325,8 @@ class Task:
     def view(self) -> dict:
         v = {"id": self.id, "status": self.status, "phase": self.phase, "model": self.model,
              "created": int(self.created), "steps": self.steps, "tool_calls": len(self.tools),
-             "tokens": dict(self.tokens)}
+             "tokens": dict(self.tokens),
+             "recent": [{"tool": a, "input": b, "status": c} for a, b, c in self.tools[-12:]]}
         if self.tools:
             v["last_tool"] = f"{self.tools[-1][0]} {self.tools[-1][1]}".strip()
         if self.finished:
@@ -416,7 +439,9 @@ class AgentRunner:
     # -- start ----------------------------------------------------------------------
 
     def start(self, key: str, task: str, context: str, files: list, model: str,
-              provider: str, context_len: int, minutes: int, comfy: bool = False) -> Task:
+              provider: str, context_len: int, minutes: int, comfy: bool = False,
+              inherit: Optional[list] = None, session: str = "",
+              audience: str = "agent") -> Task:
         why = self.available()
         if why:
             raise AgentError(503, "agent tasks are unavailable: " + why)
@@ -432,14 +457,19 @@ class AgentRunner:
             tid = ID_PREFIX + secrets.token_hex(10)
             t = Task(tid, key, model, provider, max(1, min(MAX_MINUTES, minutes)))
             t.comfy = bool(comfy)
+            t.session = session if SESSION_RE.match(session or "") else ""
+            t.audience = "person" if audience == "person" else "agent"
             used = {x.oc_port for x in self.tasks.values() if x.status in ACTIVE}
             t.oc_port = next((p for p in OC_PORTS if p not in used and _port_free(p)), 0)
             if not t.oc_port:
                 raise AgentError(503, "no free port for another agent task")
             self.tasks[tid] = t
             self.by_token[t.token] = t
+        inherit = [i for i in (inherit or []) if isinstance(i, str)][:MAX_INHERIT_TASKS]
         try:
-            message = self._prepare(t, task, context, files, context_len)
+            # earlier results are copied first, so the caller's new files win; one that is
+            # expired or not the caller's is skipped (_inherit checks ownership)
+            message = self._prepare(t, task, context, files, context_len, inherit)
         except AgentError:
             self._forget(t)
             raise
@@ -457,12 +487,38 @@ class AgentRunner:
             self.by_token.pop(t.token, None)
         shutil.rmtree(t.ws, ignore_errors=True)
 
-    def _prepare(self, t: Task, task: str, context: str, files: list, context_len: int) -> str:
+    def _inherit(self, t: Task, src: str) -> int:
+        """Copy an earlier task's sealed files (same owner) into this task's folder."""
+        try:
+            self.result(src, t.key)
+            blob = (self._dir(src) / "files.tar.sealed").read_bytes()
+            raw = vault.open_blob(t.key, blob, f"agent-files:{src}".encode())
+        except (AgentError, OSError, getattr(vault, "Denied", Exception)):
+            return 0
+        n = total = 0
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r") as tar:
+            for m in tar.getmembers():
+                parts = Path(m.name).parts
+                if not m.isfile() or m.name.startswith("/") or ".." in parts:
+                    continue
+                total += m.size
+                if total > MAX_SEALED_FILES_BYTES:
+                    break
+                dest = t.ws / "work" / m.name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(tar.extractfile(m).read())
+                n += 1
+        return n
+
+    def _prepare(self, t: Task, task: str, context: str, files: list, context_len: int,
+                 inherit: Optional[list] = None) -> str:
         for sub in ("home", "work", "tmp", "home/.config/opencode", "pylib"):
             (t.ws / sub).mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(t.ws, 0o700)
         (t.ws / "ca.pem").write_text(self.ca_pem)
         (t.ws / "pylib" / "sitecustomize.py").write_text(SITECUSTOMIZE)
+        for src in inherit or []:
+            t.inherited += self._inherit(t, src)
         total = len(task.encode()) + len(context.encode())
         names = []
         for f in files or []:
@@ -488,7 +544,8 @@ class AgentRunner:
             dest.write_bytes(data)
             names.append(rel)
         (t.ws / "home/.config/opencode/AGENTS.md").write_text(
-            AGENT_RULES + (COMFY_RULES if t.comfy else ""))
+            (PERSON_RULES if t.audience == "person" else AGENT_RULES)
+            + (COMFY_RULES if t.comfy else ""))
         (t.ws / "profile.sb").write_text(profile(t.ws.resolve(), t.oc_port, GATEWAY_PORT))
         msg = task.strip()
         if len(msg) > 100_000:
@@ -500,6 +557,9 @@ class AgentRunner:
         if names:
             shown = ", ".join(names[:20]) + (f" and {len(names) - 20} more" if len(names) > 20 else "")
             msg += f"\n\nFiles provided in the current folder: {shown}."
+        if t.inherited:
+            msg += (f"\n\nThe {t.inherited} files from the earlier task(s) are already in the "
+                    "current folder.")
         t.config = json.dumps(self._opencode_config(t, context_len))
         return msg
 
@@ -1055,7 +1115,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
         headers = {"Authorization": "Bearer " + t.key,
                    "Content-Type": self.headers.get("Content-Type") or "application/json",
                    "Accept": self.headers.get("Accept") or "*/*",
-                   "x-mtplx-session-id": t.id, "x-mtplx-client": "tasks-agent"}
+                   "x-mtplx-session-id": t.session or t.id,
+                   "x-mtplx-client": "tasks-web" if t.audience == "person" else "tasks-agent"}
         conn = http.client.HTTPConnection(*self.runner.router, timeout=1800)
         try:
             conn.request(self.command, path, body=body, headers=headers)
