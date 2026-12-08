@@ -284,6 +284,10 @@ cancelled and discarded (nothing partial is stored); "stop" cancels at once.
   - **The agent never holds a secret.** The task gateway's `/connect/<id>/mcp` route opens
     the record with the task owner's key, refreshes tokens and adds the credentials.
   - **Access.**
+    - *per model*: a connection can set its own level for each model (`model_access`:
+      full, read or none). A task gets only the connections its model may use, at that model's
+      level, and the gateway re-checks the level on every call (`forward_info(..., model=)`),
+      refusing a connection switched off for the task's model.
     - *read*: `tools/list` keeps only read-only tools (the server's `readOnlyHint`, else
       the tool name), and other `tools/call` is refused before it leaves the host.
     - *full*: everything passes, and the agent is told to act only when the person's own

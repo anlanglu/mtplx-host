@@ -1237,7 +1237,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
             return self._plain(413, "request too large")
         body = self.rfile.read(n) if n > 0 else None
         try:
-            url, auth_headers, access = self.runner.connect.forward_info(t.key, cid)
+            url, auth_headers, access = self.runner.connect.forward_info(t.key, cid, model=t.model)
         except mc.ConnectError as exc:
             return self._plain(403, exc.message)
         read_only = access != "full"
@@ -1292,7 +1292,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 resp.read()
                 conn.close()
                 conn = None
-                url, auth_headers, access = self.runner.connect.forward_info(t.key, cid, True)
+                url, auth_headers, access = self.runner.connect.forward_info(t.key, cid, True,
+                                                                             model=t.model)
                 conn, resp = forward(auth_headers)
             if not (is_list and read_only):
                 return self._relay(resp, None)

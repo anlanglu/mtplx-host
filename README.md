@@ -537,7 +537,7 @@ behind three Funnel routes: `/tasks` and the two OAuth `/.well-known/` paths at
 the root, because `/` is the router's.
 
 Tests:
-- `/usr/bin/python3 mtplx-tasks-mcp.py selftest` (99 checks, fake router, fake
+- `/usr/bin/python3 mtplx-tasks-mcp.py selftest` (107 checks, fake router, fake
   ComfyUI and fake OpenCode in the real sandbox).
 - `/usr/bin/python3 mtplx_agent.py sandbox-check` (33 escape and refusal checks
   on the live machine; re-run after macOS or OpenCode updates).

@@ -392,9 +392,15 @@ def agent_tools_text(comfy: bool, connections: tuple = ()) -> str:
         base += (", plus the host's ComfyUI kit: image generation and editing, upscaling, "
                  "video and audio workflows, whose results it saves as files in its folder")
     if connections:
-        names = "; ".join(f"{c['name']} ({'full access' if c['access'] == 'full' else 'read-only'})"
-                          for c in connections)
-        base += f", plus the MCP servers you connected in the web chat: {names}"
+        word = {"full": "full access", "read": "read-only", "none": "off"}
+        parts = []
+        for c in connections:
+            ma = c.get("model_access") or {}
+            extra = "; ".join(f"{word.get(v, v)} with {m}" for m, v in sorted(ma.items())
+                              if v != c["access"])
+            parts.append(f"{c['name']} ({word.get(c['access'], c['access'])}"
+                         + (f"; {extra}" if extra else "") + ")")
+        base += f", plus the MCP servers you connected in the web chat: {'; '.join(parts)}"
     if not comfy:
         return base + ". (The host's ComfyUI workflows are not available to your key.)"
     return base
@@ -714,7 +720,7 @@ class Tools:
                                       minutes, comfy=self.app.keys.comfy_ok(key),
                                       inherit=inherit, session=str(args.get("session") or ""),
                                       audience=audience,
-                                      connections=self.app.connect.connected(key),
+                                      connections=self.app.connect.connected(key, model),
                                       vision=cat.get("vision", True))
         except mtplx_agent.AgentError as exc:
             raise ToolError("The host did not start the agent task: " + exc.message, exc.status)
@@ -2355,6 +2361,31 @@ def selftest() -> None:  # noqa: C901 - one linear script
         text, err = tool(good, "delegate_task", {"task": "again", "wait_seconds": 60})
         ok(v["access"] == "read" and "CONN broker: tools=get_portfolio portfolio" in text
            and broker_state["orders"] == 1, "connect: switching to read-only takes effect at once")
+        # per-model levels (the broker's default is read-only by now)
+        M4 = "mtplx-qwen4-35b-a3b"
+        st, _, v = req("POST", CU + "/broker/settings", {"model_access": {M4: "full"}}, headers=H)
+        text, err = tool(good, "delegate_task", {"task": "per model full", "wait_seconds": 60})
+        ok(not err and v["model_access"] == {M4: "full"}
+           and "CONN broker: tools=get_portfolio,place_equity_order" in text
+           and "order=PLACED" in text.split("CONN broker:")[1].split(";")[0] and broker_state["orders"] == 2,
+           "per model: a model set to full access gets every tool though the default is read-only")
+        desc_m = [t for t in rpc(good, "tools/list")[2]["result"]["tools"]
+                  if t["name"] == "delegate_task"][0]["description"]
+        ok("Broker (read-only; full access with mtplx-qwen4-35b-a3b)" in desc_m,
+           "per model: the caller's AI is told which model gets which level")
+        st, _, v = req("POST", CU + "/broker/settings", {"model_access": {M4: "none"}}, headers=H)
+        text, err = tool(good, "delegate_task", {"task": "per model none", "wait_seconds": 60})
+        ok(not err and "CONN broker" not in text and "CONN keyed" in text,
+           "per model: a model with no access does not get the server at all")
+        try:
+            srv.RequestHandlerClass.app.connect.forward_info(good, "broker", model=M4)
+            refused = False
+        except mtplx_connect.ConnectError as exc:
+            refused = exc.status == 403
+        ok(refused, "per model: the gateway refuses a server switched off for the task's model")
+        st, _, v = req("POST", CU + "/broker/settings", {"model_access": {M4: "default"}}, headers=H)
+        st2, _, _ = req("POST", CU + "/broker/settings", {"model_access": {M4: "admin"}}, headers=H)
+        ok(v["model_access"] == {} and st2 == 400, "per model: back to the default; a bad level is refused")
         st, _, _ = req("DELETE", CU + "/open-tools", headers=H)
         st, _, ca = req("GET", CU, headers=H)
         ok(st == 200 and [c["id"] for c in ca["connections"]] == ["broker", "keyed"], "connect: remove deletes it")

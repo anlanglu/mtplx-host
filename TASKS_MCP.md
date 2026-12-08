@@ -87,6 +87,11 @@ or see it.
     else tool names. Anything else is refused by the host.
   - **Full access:** every tool, including ones that change things. The agent is told to act
     only when your message clearly asks.
+  - **Per model** (the "Per model" box under each server): every model your key may use can
+    follow the server's default or have its own level: full access, view-only, or **no access**
+    (that model's tasks don't get the server at all). The host enforces it when a task starts
+    and again on every call, so a change applies to tasks already running. The AI that calls
+    `delegate_task` is told which model gets which level.
 - **Storage:** the address, keys and sign-in are sealed to your key in `~/.mtplx/connections/`.
   **Remove** deletes them.
 - **Who may connect:** the host owner can narrow it in `~/.mtplx/connections.json`
@@ -100,7 +105,7 @@ curl -s http://127.0.0.1:8202/health
 tail -f ~/.mtplx/logs/tasks-mcp.log
 launchctl kickstart -k gui/$(id -u)/com.anlanglu.mtplx-tasks-mcp
 
-# tests: fake router and fake OpenCode (99 checks); sandbox escapes on this Mac (33 checks)
+# tests: fake router and fake OpenCode (107 checks); sandbox escapes on this Mac (33 checks)
 cd ~/repos/mtplx-host && /usr/bin/python3 mtplx-tasks-mcp.py selftest
 /usr/bin/python3 mtplx_agent.py sandbox-check
 

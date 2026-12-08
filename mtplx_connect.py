@@ -390,6 +390,7 @@ class ConnectService:
         needs = rec.get("auth") == "oauth" and not (rec.get("tokens") or {}).get("access_token")
         return {"id": rec["id"], "name": rec.get("name") or rec["id"], "url": rec.get("url"),
                 "host": u.hostname, "auth": rec.get("auth"), "access": rec.get("access", "read"),
+                "model_access": dict(rec.get("model_access") or {}),
                 "connected": not needs, "needs_signin": needs, "tools": rec.get("tools"),
                 "paste": (rec.get("oauth") or {}).get("redirect") == LOOPBACK_REDIRECT,
                 "created": rec.get("created"), "updated": rec.get("updated")}
@@ -406,10 +407,19 @@ class ConnectService:
                 continue
         return {"allowed": True, "connections": out, "presets": PRESETS}
 
-    def connected(self, key: str) -> list:
-        """[{id, name, access}] the key's agent tasks may use."""
-        return [{"id": c["id"], "name": c["name"], "access": c["access"]}
-                for c in self.list(key)["connections"] if c["connected"]]
+    def connected(self, key: str, model: str = "") -> list:
+        """[{id, name, access, model_access}] the key's agent tasks may use. With a model,
+        access is that model's level and servers switched off for it are left out."""
+        out = []
+        for c in self.list(key)["connections"]:
+            if not c["connected"]:
+                continue
+            access = effective_access(c, model) if model else c["access"]
+            if access == "none":
+                continue
+            out.append({"id": c["id"], "name": c["name"], "access": access,
+                        "model_access": c.get("model_access") or {}})
+        return out
 
     # -- adding ----------------------------------------------------------------------------
 
@@ -592,6 +602,20 @@ class ConnectService:
         rec = self._load(key, cid)
         if args.get("access") in ("read", "full"):
             rec["access"] = args["access"]
+        if isinstance(args.get("model_access"), dict):
+            ma = dict(rec.get("model_access") or {})
+            for mid, level in args["model_access"].items():
+                if not (isinstance(mid, str) and MODEL_ID_RE.match(mid)):
+                    raise ConnectError(400, "model ids are lowercase letters, digits, dots and dashes")
+                if level in ("full", "read", "none"):
+                    ma[mid] = level
+                elif level in ("default", "", None):
+                    ma.pop(mid, None)
+                else:
+                    raise ConnectError(400, "a model's access is full, read, none or default")
+            if len(ma) > MAX_MODEL_RULES:
+                raise ConnectError(400, f"at most {MAX_MODEL_RULES} per-model settings per server")
+            rec["model_access"] = ma
         if args.get("name"):
             rec["name"] = str(args["name"]).strip()[:60]
         self._save(vault.pub_for(key), owner, rec)
@@ -620,15 +644,21 @@ class ConnectService:
 
     # -- for the gateway -------------------------------------------------------------------
 
-    def forward_info(self, key: str, cid: str, force_refresh: bool = False) -> tuple:
-        """(url, headers to add, access) for one of the key's connections."""
+    def forward_info(self, key: str, cid: str, force_refresh: bool = False, model: str = "") -> tuple:
+        """(url, headers to add, access) for one of the key's connections. With a model, the
+        access is that model's level; a server switched off for it is refused (checked on every
+        call, so a change applies to tasks already running)."""
         owner = self._need(key)
         with self.lock:
             lk = self.key_locks.setdefault((owner, cid), threading.Lock())
         with lk:
             rec = self._load(key, cid)
+            access = effective_access(rec, model) if model else rec.get("access", "read")
+            if access == "none":
+                raise ConnectError(403, f"{rec.get('name') or cid} is switched off for this model "
+                                        "(the person can change that in the chat's Settings)")
             if rec.get("auth") != "oauth":
-                return rec["url"], dict(rec.get("headers") or {}), rec.get("access", "read")
+                return rec["url"], dict(rec.get("headers") or {}), access
             tok, o = rec.get("tokens") or {}, rec["oauth"]
             if not tok.get("access_token"):
                 raise ConnectError(401, f"{rec['name']} needs a sign-in: open the chat's Settings")
@@ -647,7 +677,18 @@ class ConnectService:
                 new["obtained_at"] = time.time()
                 rec["tokens"] = tok = new
                 self._save(vault.pub_for(key), owner, rec)
-            return rec["url"], {"Authorization": "Bearer " + tok["access_token"]}, rec.get("access", "read")
+            return rec["url"], {"Authorization": "Bearer " + tok["access_token"]}, access
+
+
+MODEL_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,99}$")
+MAX_MODEL_RULES = 50
+
+
+def effective_access(rec: dict, model: str) -> str:
+    """A connection's level for one model: its own setting if it has one, else the default
+    (full or read). "none" means that model's tasks do not get the server at all."""
+    level = (rec.get("model_access") or {}).get(model)
+    return level if level in ("full", "read", "none") else (rec.get("access") or "read")
 
 
 def callback_page(ok: bool, message: str) -> bytes:
