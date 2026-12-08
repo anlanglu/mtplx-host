@@ -72,7 +72,7 @@ curl -s http://127.0.0.1:8202/health
 tail -f ~/.mtplx/logs/tasks-mcp.log
 launchctl kickstart -k gui/$(id -u)/com.anlanglu.mtplx-tasks-mcp
 
-# tests: fake router and fake OpenCode (66 checks); sandbox escapes on this Mac (31 checks)
+# tests: fake router and fake OpenCode (68 checks); sandbox escapes on this Mac (31 checks)
 cd ~/repos/mtplx-host && /usr/bin/python3 mtplx-tasks-mcp.py selftest
 /usr/bin/python3 mtplx_agent.py sandbox-check
 
