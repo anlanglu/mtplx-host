@@ -473,6 +473,19 @@ needs `cryptography` in the router's Python: `/usr/bin/python3 -m pip install
 --user cryptography`; without it the endpoint answers 503 and nothing is
 stored.
 
+### Browser chat (the website's chat page)
+
+`timeshare-website/chat.html` (luckysourdough.com/chat.html, and the host's own copy at
+`/status/chat.html`) lets anyone with a key chat with the models in a browser, phones
+included. It calls the router directly: `/v1/models` to sign in,
+`/<provider>/v1/chat/completions` streaming with `x-mtplx-resume` (a resumable chat, so a
+reply survives a sleeping phone), and `/v1/chat/jobs/background` and `/cancel` by
+conversation id. For a browser on luckysourdough.com to do that, the router sends CORS
+headers to the origins in `CORS_ORIGINS` (env `MTPLX_CORS_ORIGINS`, default
+`https://luckysourdough.com,https://www.luckysourdough.com`), and only to them. Preflights
+need no key. Chats are kept in the browser, not on the host. Security: `SECURITY.md`
+"Chat".
+
 ### Task server for other AI agents (MCP)
 
 `mtplx-tasks-mcp.py` lets Claude (claude.ai, Desktop, Code), Codex and other

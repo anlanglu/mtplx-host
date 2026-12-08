@@ -312,6 +312,21 @@ resume instantly. The cost of expiring the cache is only speed: the first
 message after an entry expires re-reads the conversation (a few seconds, up to
 roughly two minutes for a 100,000-token session).
 
+**The website's chat page** (`timeshare-website/chat.html`, luckysourdough.com) is a
+chat client in the browser:
+- Its conversations are saved in that browser's `localStorage`, one list per key (a
+  SHA-256 tag of the key), and never on the host.
+- The key is kept in the tab's `sessionStorage`, or in `localStorage` if the person
+  ticks "Remember me".
+- Replies are resumable chats (above: sealed while kept, deleted 15 minutes after the
+  page has read them).
+- The router answers CORS only for the site's origins (`CORS_ORIGINS`, env
+  `MTPLX_CORS_ORIGINS`). Keys are bearer tokens, not cookies, so another site cannot
+  make a visitor's browser use theirs.
+- Model output is rendered by a Markdown renderer that escapes everything first. Links
+  must be http(s) or mailto. The page's CSP allows scripts from the site only and
+  connections to the site and the host only.
+
 ## For operators
 
 * `GET /health` on the image, video and 3D services reports
