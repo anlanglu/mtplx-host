@@ -395,7 +395,10 @@ def tool_defs(app: "App", models: list, key: str = "") -> list:
         lines.append(f"{m['id']} ({names.get(m['id'], m['id'])}"
                      + (f", {int(ctx) // 1024}k context" if ctx else "") + ")")
     model_prop: dict = {"type": "string",
-                        "description": ("Host model to use. Default: "
+                        "description": ("Host model to use. Leave it unset unless the task "
+                                        "needs a specific model: the default is usually the "
+                                        "one already loaded, and another model may need "
+                                        "minutes to load when the host is busy. Default: "
                                         f"{default_model(ids) or 'none available'}. "
                                         "Available to your key: " + "; ".join(lines) + ".")}
     if ids:
@@ -1843,6 +1846,8 @@ def selftest() -> None:  # noqa: C901 - one linear script
                       "get_task_file"}, "tools/list")
     ok(tools["delegate_task"]["inputSchema"]["properties"]["model"]["enum"]
        == ["mtplx-qwen4-35b-a3b"], "model enum follows the key")
+    ok("Leave it unset unless" in tools["delegate_task"]["inputSchema"]["properties"]["model"]
+       ["description"], "model description says to keep the default")
     st, _, obj = rpc(good, "nope/nope")
     ok(obj["error"]["code"] == -32601, "unknown method")
     st, _, obj = rpc(good, "tools/call", {"name": "nope", "arguments": {}})
