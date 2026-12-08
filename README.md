@@ -486,6 +486,11 @@ headers to the origins in `CORS_ORIGINS` (env `MTPLX_CORS_ORIGINS`, default
 need no key. Chats are kept in the browser, not on the host. Security: `SECURITY.md`
 "Chat".
 
+With the page's **Tools** switch on, each message runs as an agent task instead: the same
+OpenCode agent as `delegate_task`, through the task server's JSON API (`/tasks/v1/agent`,
+see the next section). A task carries the conversation so far and inherits the previous
+reply's files.
+
 ### Task server for other AI agents (MCP)
 
 `mtplx-tasks-mcp.py` lets Claude (claude.ai, Desktop, Code), Codex and other

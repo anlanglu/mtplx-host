@@ -49,7 +49,7 @@ a markdown file."* It has five tools:
 
 | Tool | What it does |
 |---|---|
-| `delegate_task` | Starts a task and waits up to 45 s. A slower task gives back a task id. `mode`: `agent` (the default) or `text` (one quick reply, no tools). `files`: files to put in the agent's folder. `max_minutes`: time limit (default 20, at most 120). |
+| `delegate_task` | Starts a task and waits up to 45 s. A slower task gives back a task id. `mode`: `agent` (the default) or `text` (one quick reply, no tools). `files`: files to put in the agent's folder. `files_from`: an earlier agent task whose files the new one starts with, for follow-ups. `max_minutes`: time limit (default 20, at most 120). |
 | `check_task` | Collects the result, or shows progress: steps, tool calls, and the last thing it did. |
 | `get_task_file` | Fetches a file the agent made. Text comes back as text, images as images. |
 | `cancel_task` | Stops a task, or deletes a finished one. |
@@ -64,6 +64,9 @@ OpenCode's free providers (Exa or Parallel; it switches when one is rate limited
 queries leave the host. It cannot reach the host's own
 services, your network, or the tailnet.
 
+The website's chat page (luckysourdough.com/chat.html) uses the same agent when its
+**Tools** switch is on. It calls the task server's JSON API at `/tasks/v1/agent`.
+
 ## For the host owner
 
 ```sh
@@ -72,7 +75,7 @@ curl -s http://127.0.0.1:8202/health
 tail -f ~/.mtplx/logs/tasks-mcp.log
 launchctl kickstart -k gui/$(id -u)/com.anlanglu.mtplx-tasks-mcp
 
-# tests: fake router and fake OpenCode (68 checks); sandbox escapes on this Mac (31 checks)
+# tests: fake router and fake OpenCode (79 checks); sandbox escapes on this Mac (31 checks)
 cd ~/repos/mtplx-host && /usr/bin/python3 mtplx-tasks-mcp.py selftest
 /usr/bin/python3 mtplx_agent.py sandbox-check
 

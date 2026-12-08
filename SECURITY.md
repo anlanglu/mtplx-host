@@ -260,6 +260,16 @@ cancelled and discarded (nothing partial is stored); "stop" cancels at once.
     The internet sees the host's IP address. A sandbox escape through a macOS
     bug would run as the host's user. That is why `sandbox-check` exists and
     why the egress filter does not rely on the sandbox alone.
+* **The web chat's API.** `/tasks/v1/agent` (info, start, progress, result, files,
+  cancel) serves the website's chat page when Tools is on. It uses the same sign-in as
+  `/mcp` (a key, or an OAuth token) and sends a wildcard CORS header, which is safe because
+  only bearer tokens are accepted, never cookies. Its tasks get rules for talking to a
+  person. They carry the page's conversation id, for prefix-cache affinity, and the
+  conversation so far as text.
+* **Follow-ups inherit files.** A new task may name earlier agent tasks (MCP
+  `files_from`, API `inherit`). Their sealed files are opened with the caller's key and
+  copied into the new task's folder, which is plain while it runs, like any input. Only
+  the caller's own tasks qualify; an expired or foreign one is skipped.
 * **The server itself keeps nothing else.** No task text, keys, tokens or
   client list on disk. Its log (`~/.mtplx/logs/tasks-mcp.log`) holds the path,
   status, timing, task id, model, counts, and an 8-hex-digit tag derived from a
