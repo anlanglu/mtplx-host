@@ -1,0 +1,206 @@
+{
+ "key": "qwen35u",
+ "model_id": "mtplx-qwen35-9b-uncensored",
+ "port": 8013,
+ "parallel": 4,
+ "config": {
+  "CONTEXT_WINDOW": "131072",
+  "KV_QUANT": "q8",
+  "BASE_GB": "9",
+  "KV_KIB": "40",
+  "PARALLEL": "4"
+ },
+ "hardware": {
+  "type": "meta",
+  "ts": 1796712073.148308,
+  "chip": "Apple M5 Max",
+  "model": "Mac17,10",
+  "cores_total": "18 (6 Super and 12 Performance)",
+  "gpu_cores": "40",
+  "ram_gb": 128,
+  "macos": "27.3",
+  "gpu_wired_limit_mb": 0,
+  "swap_total_gb": 2.0,
+  "disk_free_gb": 4938,
+  "sampler": {
+   "slow_s": 15.0,
+   "fast_s": 5.0
+  }
+ },
+ "tested_ctx_window": 131072,
+ "started": "2026-12-07 22:41:13",
+ "rungs": [
+  {
+   "peak_sampled_gb": 6.49,
+   "peak_phys_gb": 7.35,
+   "target": 1000,
+   "answer": "K9DCRC",
+   "prompt_tokens": 955,
+   "ttft_s": 0.42,
+   "prefill_tok_s": 2297.0,
+   "decode_tok_s": null,
+   "needle_ok": true,
+   "peak_gb": 7.35,
+   "settled_gb": 6.03,
+   "swap_gb": 0.8
+  },
+  {
+   "peak_sampled_gb": 7.9,
+   "peak_phys_gb": 7.9,
+   "target": 8000,
+   "answer": "FD9E4V",
+   "prompt_tokens": 7927,
+   "ttft_s": 2.15,
+   "prefill_tok_s": 3685.0,
+   "decode_tok_s": null,
+   "needle_ok": true,
+   "peak_gb": 7.9,
+   "settled_gb": 5.96,
+   "swap_gb": 0.8
+  },
+  {
+   "peak_sampled_gb": 8.81,
+   "peak_phys_gb": 8.81,
+   "target": 32000,
+   "answer": "XD3WTV",
+   "prompt_tokens": 31800,
+   "ttft_s": 14.79,
+   "prefill_tok_s": 2150.0,
+   "decode_tok_s": null,
+   "needle_ok": true,
+   "peak_gb": 8.81,
+   "settled_gb": 5.98,
+   "swap_gb": 0.8
+  },
+  {
+   "peak_sampled_gb": 9.91,
+   "peak_phys_gb": 9.91,
+   "target": 64000,
+   "answer": "The secret code is 4JT5N3.\n\nHere's a message encrypted with ",
+   "prompt_tokens": 63951,
+   "ttft_s": 39.31,
+   "prefill_tok_s": 1627.0,
+   "decode_tok_s": 50.8,
+   "needle_ok": true,
+   "peak_gb": 9.91,
+   "settled_gb": 6.02,
+   "swap_gb": 0.8
+  },
+  {
+   "peak_sampled_gb": 11.18,
+   "peak_phys_gb": 11.18,
+   "target": 100000,
+   "answer": "UFKCDD\", which is the secret code.",
+   "prompt_tokens": 100074,
+   "ttft_s": 74.52,
+   "prefill_tok_s": 1343.0,
+   "decode_tok_s": null,
+   "needle_ok": true,
+   "peak_gb": 11.18,
+   "settled_gb": 6.08,
+   "swap_gb": 0.8
+  },
+  {
+   "peak_sampled_gb": 12.17,
+   "peak_phys_gb": 12.17,
+   "target": 128000,
+   "answer": "secret_code.txt\nL8VU8R\n</think>\n\nThe secret code is L8VU8R.\n",
+   "prompt_tokens": 128048,
+   "ttft_s": 75.98,
+   "prefill_tok_s": 1685.0,
+   "decode_tok_s": 52.5,
+   "needle_ok": true,
+   "peak_gb": 12.17,
+   "settled_gb": 6.17,
+   "swap_gb": 0.8
+  }
+ ],
+ "load_s": 9.9,
+ "start_rc": 0,
+ "footprint_loaded_gb": 5.9,
+ "seed": 1796712086,
+ "chars_per_token": 5.04,
+ "footprint_warm_gb": 6.0,
+ "raw_probe": {
+  "id": "chatcmpl-dd327085",
+  "object": "chat.completion",
+  "created": 1796712090,
+  "model": "mtplx-qwen35-9b-uncensored",
+  "choices": [
+   {
+    "index": 0,
+    "message": {
+     "role": "assistant",
+     "reasoning_content": "Thinking Process:\n\n1.  Analyze the request: The user wants a single word reply: \"pong\"\n2.  Check for any constraints: Must be exactly one word, must be \"pong\"\n3.  Format the response: Just the word \"pong\" with no additional text\n\nThis is"
+    },
+    "finish_reason": "length"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 17,
+   "completion_tokens": 64,
+   "total_tokens": 81,
+   "input_tokens": 17,
+   "output_tokens": 64,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 64
+   },
+   "time_to_first_token": 0.1,
+   "total_time": 0.72,
+   "prompt_eval_duration": 0.1,
+   "generation_duration": 0.62,
+   "prompt_tokens_per_second": 173.26,
+   "generation_tokens_per_second": 102.79
+  }
+ },
+ "decode_short": {
+  "completion_tokens": 320,
+  "decode_tok_s": 101.3,
+  "ttft_s": 0.13
+ },
+ "decode_after_30k": {
+  "prompt_tokens": 30067,
+  "completion_tokens": 320,
+  "decode_tok_s": 83.8,
+  "prefill_tok_s": 2576.0
+ },
+ "concurrency": [
+  {
+   "label": "short",
+   "n": 4,
+   "prompt_tokens_each": 500,
+   "wall_s": 3.2,
+   "agg_completion_tok_s": 97.4,
+   "per_req_decode_tok_s": [
+    34.8,
+    60.9,
+    54.4,
+    58.3
+   ],
+   "peak_gb": 7.35,
+   "errors": []
+  },
+  {
+   "label": "long",
+   "n": 3,
+   "prompt_tokens_each": 32000,
+   "wall_s": 41.8,
+   "agg_completion_tok_s": 5.7,
+   "per_req_decode_tok_s": [
+    12.0,
+    56.9,
+    61.8
+   ],
+   "peak_gb": 11.53,
+   "errors": []
+  }
+ ],
+ "footprint_end_gb": 9.66,
+ "phys_footprint_peak_gb": 12.28,
+ "swap_start_gb": 0.8,
+ "swap_end_gb": 0.8,
+ "finished": "2026-12-07 22:46:17"
+}
