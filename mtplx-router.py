@@ -19,8 +19,9 @@ steady stream of 9B requests, because later requests are not admitted while an
 earlier one is waiting.
 
 The one exception is the fast lane: a small model whose conf sets FAST_LANE=yes.
-It is kept loaded, and its requests may go ahead of the queue, but only into
-memory the head of the queue does not need. Whenever the head (a chat request
+It is kept loaded, and its requests may go ahead of the queue, but only when
+that cannot delay the head: the head fits beside it now, or the head is waiting
+for other work and fits beside the whole fast lane once that work ends. Whenever the head (a chat request
 or a media lease) is short of memory, the fast model takes no new requests, is
 the first model unloaded, and a busy fast model is waited for rather than
 unloading a bigger model. It is reloaded once nothing big is waiting.
@@ -905,20 +906,37 @@ class Router:
             return kv
         return st.spec.base_bytes + kv
 
+    def _head_key(self) -> str | None:
+        """Caller holds self.lock. The head's model key ("" for a due lease)."""
+        if self._lease_due() is not None:
+            return ""
+        return self.pending[0].key if self.pending else None
+
     def _fast_jump(self) -> tuple[Pending, int] | None:
         """Caller holds self.lock. The first queued fast-lane request, if it can
-        run now in memory the head of the queue does not need."""
+        run now without delaying the head of the queue: either the head fits
+        beside it right now, or the head is waiting for other work to end, would
+        fit beside the whole fast lane (this request included) once it has, and
+        is not waiting for the fast lane itself to drain (a steady stream of
+        fast requests would otherwise keep it busy forever)."""
         st = self._fast_model()
         if st is None or st.status != "ready" or st.active >= st.spec.parallel:
             return None
+        # The first chat request is the head unless a media lease is due first.
+        first = 1 if self._lease_due() is None else 0
         req = next((r for i, r in enumerate(self.pending)
-                    if i and r.key == st.spec.key), None)
+                    if i >= first and r.key == st.spec.key), None)
         if req is None:
             return None
         need = kv_bytes(req.tokens, st.spec)
-        if not self._fits(self._head_need() + need):
-            return None
-        return req, need
+        head_need = self._head_need()
+        if self._fits(head_need + need):
+            return req, need
+        if (self._fits(need)
+                and self._footprint(st) + need + head_need <= self.budget
+                and not self._fast_draining(self._head_key() or "", head_need)):
+            return req, need
+        return None
 
     def _fast_reload_ok(self, now: float) -> bool:
         """Caller holds self.lock. True when the stopped fast model should be
@@ -1361,6 +1379,14 @@ class Router:
                                 break
 
                     self._reap_leases(now)
+                    # A fast-lane request may go ahead of the queue, whether its
+                    # head is a chat request or a media lease (see _fast_jump).
+                    if stop_model is None:
+                        jump = self._fast_jump()
+                        if jump is not None:
+                            jump[0].meta["fast_lane"] = True
+                            self._admit(jump[0], jump[1], now)
+                            continue
                     if stop_model is None:
                         due = self._lease_due()
                         if due is not None:
@@ -1385,14 +1411,6 @@ class Router:
                     if stop_model is None and self._fast_reload_ok(now):
                         start_key = self.fast_key
                         log.info("reloading fast-lane model %s", start_key)
-
-                    # A fast-lane request may go ahead of the queue.
-                    if stop_model is None and start_key is None:
-                        jump = self._fast_jump()
-                        if jump is not None:
-                            jump[0].meta["fast_lane"] = True
-                            self._admit(jump[0], jump[1], now)
-                            continue
 
                     if stop_model is None and start_key is None:
                         if not self.pending:
@@ -3227,6 +3245,10 @@ def _fast_lane_selftest() -> int:
     time.sleep(1.0)
     assert r.lease_poll(lease.id)["status"] == "queued"
     assert r.models[big.key].status == "ready" and r.models[fast.key].status == "ready"
+    f2 = ask(r, fast)                   # the job waits for the fast lane: no going ahead
+    time.sleep(1.0)
+    assert not f2.admitted, "a fast request went ahead of a job waiting for the fast lane"
+    r.cancel(f2)
     r.release(f)
     assert until(lambda: r.lease_poll(lease.id)["status"] == "granted")
     assert r.models[big.key].status == "ready" and r.models[fast.key].status == "stopped"
@@ -3234,15 +3256,17 @@ def _fast_lane_selftest() -> int:
     checks += 1
 
     # 4) The head waits on memory a busy big model holds, and unloading the
-    #    fast model would not be enough: it stays loaded, nothing goes ahead
-    #    meanwhile, and once the big model is idle it is the one unloaded.
+    #    fast model would not be enough: it stays loaded, a fast request goes
+    #    ahead (the head fits beside the fast lane once the big model is idle),
+    #    and then the big model is the one unloaded.
     r = router(gb)
     ready(r, fast.key, big.key)
     r.models[big.key].active = 1
     h, f = ask(r, mid), ask(r, fast)
     r.start()
-    time.sleep(1.0)
-    assert not f.admitted and not h.admitted
+    assert until(lambda: f.admitted), "fast request did not go ahead of a head waiting on other work"
+    time.sleep(0.5)
+    assert not h.admitted
     assert r.models[fast.key].status == "ready" and r.fast_evicted_at == 0
     with r.lock:
         r.models[big.key].active = 0
@@ -3277,6 +3301,43 @@ def _fast_lane_selftest() -> int:
     assert until(lambda: f.admitted, 1.0), "fast request waited for a load"
     assert r.models[mid.key].status == "starting" and not h.admitted
     assert until(lambda: h.admitted)
+    r.shutdown()
+    checks += 1
+
+    # 8) A media job holds memory and the big model's request waits for it to
+    #    end (the live case: an image job running, chats queued behind it). A
+    #    fast request goes ahead; when the job ends, the big model loads beside
+    #    the still-loaded fast lane.
+    r = router()
+    ready(r, fast.key)
+    held = r.lease_request("image", 52.0, "image-service", held=True)
+    h, f = ask(r, big), ask(r, fast)
+    r.start()
+    assert until(lambda: f.admitted), "fast request waited behind a media job"
+    assert not h.admitted
+    r.release(f)
+    r.lease_release(held.id)
+    assert until(lambda: h.admitted)
+    assert r.models[fast.key].status == "ready" and r.fast_evicted_at == 0
+    r.shutdown()
+    checks += 1
+
+    # 9) A media job that needs the fast lane's memory too (it fits only
+    #    without it) waits for a busy big model: no fast request goes ahead,
+    #    since each would have to be drained before the job could start.
+    r = router(gb)
+    ready(r, fast.key, big.key)
+    r.models[big.key].active = 1
+    lease = r.lease_request("3d", gb - 4.0, "admin")
+    f = ask(r, fast)
+    r.start()
+    time.sleep(1.0)
+    assert not f.admitted, "a fast request went ahead of a job that needs its memory"
+    assert r.lease_poll(lease.id)["status"] == "queued"
+    with r.lock:
+        r.models[big.key].active = 0
+        r.lock.notify_all()
+    assert until(lambda: r.lease_poll(lease.id)["status"] == "granted")
     r.shutdown()
     checks += 1
 
