@@ -2,18 +2,22 @@
 """mtplx task server: other AI agents hand text tasks to this host's models over MCP.
 
 Claude (claude.ai, Claude Desktop, Claude Code), Codex, OpenCode and any other
-MCP client connect to https://<host>/tasks/mcp and get four tools:
+MCP client connect to https://<host>/tasks/mcp and get five tools:
 
-  delegate_task  start a task (instructions + optional pasted context) on a host
-                 model; waits up to ~45 s for the answer, else returns a task id
-  check_task     wait for / collect a task's answer (long answers page by offset)
+  delegate_task  start a task; waits up to ~45 s for the result, else returns an id
+  check_task     wait for / collect a task's result (long answers page by offset)
+  get_task_file  read a file an agent task left in its folder
   cancel_task    stop a running task, or delete a finished one now
   list_tasks     your recent tasks
 
-A task is a background chat job on the router (mtplx_chatjobs.py): it waits
-behind real chats, survives the caller disconnecting, and its request and
-answer are sealed to the caller's key when it finishes and deleted 48 h later.
-The host model gets text only: no tools, no files, no internet.
+Two modes:
+  * agent (default): a real OpenCode agent on the host's models, with OpenCode's
+    tools (shell, files, web fetch/search), in a throwaway folder inside a macOS
+    sandbox. mtplx_agent.py runs it: the sandbox, the gateway that swaps a task
+    token for the caller's key and filters internet access, sealing at the end.
+  * text: one background chat job on the router (mtplx_chatjobs.py): no tools.
+Either way the task survives the caller disconnecting, and its request and
+result are sealed to the caller's key when it finishes and deleted 48 h later.
 
 This server stores nothing: no task text, no keys, no token list.
 
@@ -55,6 +59,7 @@ import html
 import http.client
 import json
 import logging
+import mimetypes
 import os
 import re
 import secrets
@@ -65,6 +70,8 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Optional
+
+import mtplx_agent
 
 try:
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -88,6 +95,7 @@ PREFERRED = ("mtplx-qwen4-35b-a3b-openuncensored", "mtplx-qwen4-35b-a3b",
 DEFAULT_WAIT_S = 45        # under Codex's 60 s default tool timeout
 MAX_WAIT_S = 120
 PAGE_CHARS = 60_000        # ~15k tokens: under Claude Code's 25k-token tool output cap
+MAX_BINARY = 5 << 20      # largest non-text file get_task_file returns (base64)
 MAX_BODY = 12 * 1024 * 1024
 ACCESS_TTL_S = 24 * 3600
 REFRESH_TTL_S = 90 * 24 * 3600
@@ -99,13 +107,14 @@ DEFAULT_SYSTEM = (
     "questions, use tools, read files or browse: work only from what is given, state any "
     "assumption briefly, and reply with the finished result.")
 INSTRUCTIONS = (
-    "Hands self-contained text tasks to AI models running on the mtplx host: drafting, "
-    "summarising, reviewing or rewriting code or text, brainstorming, a second opinion. "
-    "The host model cannot see your files, tools or this conversation, and has no internet: "
-    "put everything it needs in `task` and `context`. Tasks run as background jobs and may "
-    "wait while the host is busy, so delegate_task can return a task id instead of the "
-    "answer; then call check_task with that id (do other work in between). Answers are kept "
-    "48 hours; list_tasks finds ids you lost.")
+    "Hands tasks to an AI agent that runs on the mtplx host's own models. In agent mode (the "
+    "default) it is a full OpenCode agent in a sandbox on the host: a shell (python, git, curl, "
+    "pip), its own scratch folder, web fetch and web search. It cannot see your files or this "
+    "conversation: put what it needs in `task`, `context` and `files`. Text mode is one model "
+    "reply without tools. Tasks run in the background, so delegate_task may return a task id "
+    "instead of the result; then call check_task with that id (do other work in between). Files "
+    "the agent makes come back with get_task_file. Results are kept 48 hours; list_tasks finds "
+    "ids you lost.")
 
 
 def public_url() -> str:
@@ -310,22 +319,29 @@ class Keys:
             return None
         raise RouterDown(f"router answered HTTP {status} to a key check")
 
-    def display_names(self) -> dict:
-        """model id -> display name, from the router's public catalogue (cached 10 min)."""
+    def catalog(self) -> dict:
+        """model id -> {prefix, display, context}, from the router's public catalogue
+        (cached 10 min). The prefix is the provider path agent tasks need."""
         now = time.time()
         if self.names[0] > now:
             return self.names[1]
-        names = {}
+        cat = {}
         try:
             status, obj = self.router.call("GET", "/router/models", timeout=5)
             if status == 200:
                 for p in obj.get("providers") or []:
                     if isinstance(p, dict) and p.get("id"):
-                        names[p["id"]] = p.get("display") or p["id"]
+                        cat[p["id"]] = {"prefix": p.get("prefix") or "",
+                                        "display": p.get("display") or p["id"],
+                                        "context": p.get("context_length") or 0}
         except RouterDown:
             pass
-        self.names = (now + 600, names)
-        return names
+        if cat:
+            self.names = (now + 600, cat)
+        return cat
+
+    def display_names(self) -> dict:
+        return {k: v["display"] for k, v in self.catalog().items()}
 
 
 def default_model(ids: list) -> str:
@@ -351,44 +367,71 @@ def tool_defs(app: "App", models: list) -> list:
                                         "Available to your key: " + "; ".join(lines) + ".")}
     if ids:
         model_prop["enum"] = ids
+    agent_why = app.agents.available()
+    mode_prop = {"type": "string", "enum": ["agent", "text"],
+                 "description": ("agent (default): a full OpenCode agent with a shell, files and the "
+                                 "web. text: one model reply, no tools; faster for pure writing.")}
+    if agent_why:
+        mode_prop["description"] = ("Agent mode is unavailable on this host right now ("
+                                    + agent_why + "), so the default is text.")
     wait_prop = {"type": "integer", "minimum": 0, "maximum": MAX_WAIT_S,
-                 "description": (f"Seconds to wait for the answer before returning the task id "
+                 "description": (f"Seconds to wait for the result before returning the task id "
                                  f"instead (default {DEFAULT_WAIT_S}). Keep it below your "
                                  "client's tool timeout.")}
     reasoning_prop = {"type": "boolean",
-                      "description": "Also return the model's reasoning text (default false)."}
-    task_id_prop = {"type": "string", "description": "The task id (chatjob_...)."}
+                      "description": "Text mode: also return the model's reasoning (default false)."}
+    task_id_prop = {"type": "string", "description": "The task id (agent_... or chatjob_...)."}
     return [
         {
             "name": "delegate_task",
             "title": "Delegate a task to the mtplx host",
             "description": (
-                "Hand a self-contained text task to an AI model running on the mtplx host and "
-                "get its answer: drafting, summarising, reviewing or rewriting code or text, "
-                "brainstorming, a second opinion. The host model sees only what you send: no "
-                "files, tools, internet or conversation history, so include all needed material "
-                "in `context`. Waits up to wait_seconds; a slower task returns a task id to "
+                "Hand a task to an AI agent that runs on the mtplx host's own models, and get its "
+                "result. In agent mode (the default) it is a full OpenCode agent in a sandbox on "
+                "the host: it runs shell commands (python, git, curl, pip), reads and writes files "
+                "in its own scratch folder, fetches web pages and searches the web, then returns "
+                "its final answer plus any files it made (read them with get_task_file). It cannot "
+                "see your files or this conversation, so put everything it needs in `task`, "
+                "`context` and `files`. Text mode is one model reply with no tools. Tasks run in "
+                "the background: if one is not done within wait_seconds you get a task id to "
                 "collect later with check_task."),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "task": {"type": "string",
-                             "description": ("What the host model should do, written as complete "
+                             "description": ("What the agent should do, written as complete "
                                              "instructions for someone who has seen nothing of "
-                                             "your conversation.")},
+                                             "your conversation. Say what result you want back.")},
+                    "mode": mode_prop,
                     "context": {"type": "string",
                                 "description": ("Material the task needs: code, documents, logs, "
-                                                "data. Paste the relevant parts; the host cannot "
-                                                "read your files.")},
+                                                "data. In agent mode it is saved as CONTEXT.md in "
+                                                "the agent's folder.")},
+                    "files": {"type": "array", "maxItems": 500,
+                              "description": ("Agent mode: files to place in the agent's folder "
+                                              "before it starts (20 MB in all)."),
+                              "items": {"type": "object", "required": ["path", "content"],
+                                        "properties": {
+                                            "path": {"type": "string",
+                                                     "description": "Relative path, e.g. src/app.py"},
+                                            "content": {"type": "string",
+                                                        "description": "The file's text (or base64)."},
+                                            "encoding": {"type": "string",
+                                                         "enum": ["utf-8", "base64"]}}}},
                     "system": {"type": "string",
-                               "description": ("Optional system prompt (role, tone, output "
-                                               "format). A short default is used otherwise.")},
+                               "description": ("Optional extra instructions: role, tone, output "
+                                               "format.")},
                     "model": model_prop,
+                    "max_minutes": {"type": "integer", "minimum": 1,
+                                    "maximum": mtplx_agent.MAX_MINUTES,
+                                    "description": ("Agent mode: time limit in minutes (default "
+                                                    f"{mtplx_agent.DEFAULT_MINUTES}).")},
                     "max_output_tokens": {"type": "integer", "minimum": 256,
-                                          "description": ("Cap on the reply, including the "
-                                                          "model's reasoning. Default: the "
-                                                          "model's maximum (usually 16384).")},
-                    "temperature": {"type": "number", "minimum": 0, "maximum": 2},
+                                          "description": ("Text mode: cap on the reply, including "
+                                                          "reasoning (default: the model's "
+                                                          "maximum, usually 16384).")},
+                    "temperature": {"type": "number", "minimum": 0, "maximum": 2,
+                                    "description": "Text mode only."},
                     "wait_seconds": wait_prop,
                     "include_reasoning": reasoning_prop,
                 },
@@ -396,14 +439,14 @@ def tool_defs(app: "App", models: list) -> list:
             },
             "annotations": {"title": "Delegate a task to the mtplx host", "readOnlyHint": False,
                             "destructiveHint": False, "idempotentHint": False,
-                            "openWorldHint": False},
+                            "openWorldHint": True},
         },
         {
             "name": "check_task",
             "title": "Check a delegated task",
-            "description": ("Wait for a task started with delegate_task and return its answer, "
-                            "or its progress if it is still running. Long answers come in pages: "
-                            "pass the offset it gives you to read the next page."),
+            "description": ("Wait for a task started with delegate_task and return its result, "
+                            "or its progress (steps, tool calls) if it is still running. Long "
+                            "answers come in pages: pass the offset it gives you."),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -419,10 +462,29 @@ def tool_defs(app: "App", models: list) -> list:
                             "openWorldHint": False},
         },
         {
+            "name": "get_task_file",
+            "title": "Get a file an agent task made",
+            "description": ("Read one file from a finished agent task's folder. The task's "
+                            "result lists the files. Text comes back as text (long files in "
+                            "pages), images as images, anything else as base64."),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "task_id": task_id_prop,
+                    "path": {"type": "string", "description": "The file's path, as listed."},
+                    "offset": {"type": "integer", "minimum": 0,
+                               "description": "Text files: start at this character (paging)."},
+                },
+                "required": ["task_id", "path"],
+            },
+            "annotations": {"title": "Get a file an agent task made", "readOnlyHint": True,
+                            "openWorldHint": False},
+        },
+        {
             "name": "cancel_task",
             "title": "Cancel or delete a task",
             "description": ("Stop a running task, or delete a finished task and its stored "
-                            "answer now instead of after 48 hours."),
+                            "result and files now instead of after 48 hours."),
             "inputSchema": {"type": "object", "properties": {"task_id": task_id_prop},
                             "required": ["task_id"]},
             "annotations": {"title": "Cancel or delete a task", "readOnlyHint": False,
@@ -432,7 +494,7 @@ def tool_defs(app: "App", models: list) -> list:
         {
             "name": "list_tasks",
             "title": "List your tasks",
-            "description": ("Your recent background tasks on the mtplx host, newest first: id, "
+            "description": ("Your recent tasks on the mtplx host, newest first: id, mode, "
                             "status, model and times. Use it to find a task id you lost."),
             "inputSchema": {"type": "object",
                             "properties": {"limit": {"type": "integer", "minimum": 1,
@@ -456,33 +518,57 @@ def _int_arg(args: dict, name: str, default: int, lo: int, hi: int) -> int:
 
 def _job_id(args: dict) -> str:
     jid = str(args.get("task_id") or "").strip()
-    if not JOB_ID_RE.match(jid):
-        raise ToolError("`task_id` must be a task id like chatjob_... "
+    if not (JOB_ID_RE.match(jid) or mtplx_agent.ID_RE.match(jid)):
+        raise ToolError("`task_id` must be a task id like agent_... or chatjob_... "
                         "(list_tasks shows your recent ones)")
     return jid
+
+
+def fmt_size(n: int) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024.0
+    return str(n)
+
+
+def _page(text: str, offset: int, jid: str, tool: str = "check_task", extra: str = "") -> str:
+    page = text[offset:offset + PAGE_CHARS]
+    if not page:
+        return f"[No text at offset {offset}: it is {len(text):,} characters long.]"
+    rest = len(text) - (offset + PAGE_CHARS)
+    if rest > 0:
+        page += (f"\n[It continues: {rest:,} more characters. Call {tool} with "
+                 f'task_id="{jid}"{extra} and offset={offset + PAGE_CHARS}.]')
+    return page
 
 
 class Tools:
     def __init__(self, app: "App"):
         self.app = app
 
-    def call(self, name: str, key: str, models: list, args: dict) -> str:
+    def call(self, name: str, key: str, models: list, args: dict):
+        """A tool's result: text, or a dict with MCP `content` (and `isError`)."""
         fn = {"delegate_task": self.delegate, "check_task": self.check,
-              "cancel_task": self.cancel, "list_tasks": self.listing}.get(name)
+              "cancel_task": self.cancel, "list_tasks": self.listing,
+              "get_task_file": self.get_file}.get(name)
         if fn is None:
             raise RpcError(-32602, f"unknown tool: {name}")
         return fn(key, models, args)
 
     # -- delegate_task --------------------------------------------------------
 
-    def delegate(self, key: str, models: list, args: dict) -> str:
+    def delegate(self, key: str, models: list, args: dict):
         task = args.get("task")
         if not isinstance(task, str) or not task.strip():
-            raise ToolError("`task` is required: the instructions for the host model")
+            raise ToolError("`task` is required: the instructions for the host's agent")
         context = args.get("context") or ""
-        system = args.get("system") or DEFAULT_SYSTEM
+        system = args.get("system") or ""
         if not isinstance(context, str) or not isinstance(system, str):
             raise ToolError("`context` and `system` must be text")
+        mode = args.get("mode") or ("text" if self.app.agents.available() else "agent")
+        if mode not in ("agent", "text"):
+            raise ToolError("`mode` must be agent or text")
         ids = [m["id"] for m in models]
         if not ids:
             raise ToolError("Your key may not use any chat model on this host.")
@@ -491,14 +577,16 @@ class Tools:
             raise ToolError(f"Model {model!r} is not available to your key. "
                             f"Choose one of: {', '.join(ids)}")
         spec = next(m for m in models if m["id"] == model)
+        wait = _int_arg(args, "wait_seconds", DEFAULT_WAIT_S, 0, MAX_WAIT_S)
+        if mode == "agent":
+            return self._delegate_agent(key, args, task, context, system, model, spec, wait)
         cap = int(spec.get("max_output_tokens") or 16384)
         max_out = _int_arg(args, "max_output_tokens", cap, 256, cap)
-        wait = _int_arg(args, "wait_seconds", DEFAULT_WAIT_S, 0, MAX_WAIT_S)
         user = task.strip()
         if context.strip():
             user += "\n\n<context>\n" + context + "\n</context>"
         body = {"model": model, "max_tokens": max_out,
-                "messages": [{"role": "system", "content": system},
+                "messages": [{"role": "system", "content": system or DEFAULT_SYSTEM},
                              {"role": "user", "content": user}]}
         if args.get("temperature") is not None:
             try:
@@ -509,19 +597,119 @@ class Tools:
         if status != 202 or not JOB_ID_RE.match(str(obj.get("id") or "")):
             raise ToolError("The host did not accept the task: " + router_message(obj, status))
         jid = obj["id"]
-        log.info("task %s submitted by %s (%s, %d chars)", jid, who(key), model, len(user))
+        log.info("text task %s submitted by %s (%s, %d chars)", jid, who(key), model, len(user))
         return self._collect(key, jid, wait, bool(args.get("include_reasoning")), 0)
 
-    # -- check_task / cancel_task / list_tasks -----------------------------------
+    def _delegate_agent(self, key: str, args: dict, task: str, context: str, system: str,
+                        model: str, spec: dict, wait: int):
+        why = self.app.agents.available()
+        if why:
+            raise ToolError(f"Agent mode is unavailable on this host right now ({why}). "
+                            'Use mode="text" for a plain model reply.')
+        files = args.get("files") or []
+        if not isinstance(files, list) or not all(isinstance(f, dict) for f in files):
+            raise ToolError("`files` must be a list of {path, content} objects")
+        cat = self.app.keys.catalog().get(model) or {}
+        if not cat.get("prefix"):
+            raise ToolError(f"The host's model list has no provider for {model}; try again.")
+        minutes = _int_arg(args, "max_minutes", mtplx_agent.DEFAULT_MINUTES, 1,
+                           mtplx_agent.MAX_MINUTES)
+        text = task.strip()
+        if system.strip():
+            text = "Instructions from the caller:\n" + system.strip() + "\n\n" + text
+        ctx_len = int(spec.get("context_length") or cat.get("context") or 131072)
+        try:
+            t = self.app.agents.start(key, text, context, files, model, cat["prefix"], ctx_len,
+                                      minutes)
+        except mtplx_agent.AgentError as exc:
+            raise ToolError("The host did not start the agent task: " + exc.message)
+        log.info("agent task %s submitted by %s (%s, %d files)", t.id, who(key), model, len(files))
+        return self._collect_agent(key, t.id, wait, 0)
 
-    def check(self, key: str, models: list, args: dict) -> str:
+    # -- agent results ------------------------------------------------------------
+
+    def _collect_agent(self, key: str, tid: str, wait: int, offset: int):
+        try:
+            v = self.app.agents.wait(tid, key, wait)
+        except mtplx_agent.AgentError as exc:
+            raise ToolError(f"Task {tid}: {exc.message}")
+        if v.get("status") in mtplx_agent.ACTIVE:
+            return self._agent_progress(tid, v)
+        try:
+            res = self.app.agents.result(tid, key)
+        except mtplx_agent.AgentError as exc:
+            raise ToolError(f"Task {tid} {v.get('status')}: {exc.message}")
+        return self._agent_answer(tid, v, res, offset)
+
+    @staticmethod
+    def _agent_progress(tid: str, v: dict) -> str:
+        if v.get("status") == "starting":
+            where = "starting up"
+        else:
+            where = (f"working: {v.get('steps', 0)} steps and {v.get('tool_calls', 0)} tool "
+                     "calls so far" + (f", last: {v['last_tool']}" if v.get("last_tool") else ""))
+        return (f"Agent task {tid} is still {where} (running for "
+                f"{fmt_dur(time.time() - (v.get('created') or time.time()))}).\n"
+                f'Call check_task with task_id="{tid}" to collect the result; each call waits up '
+                f"to {DEFAULT_WAIT_S}s. You can do other work in the meantime.")
+
+    @staticmethod
+    def _agent_answer(tid: str, v: dict, res: dict, offset: int) -> dict:
+        status = res.get("status") or v.get("status")
+        answer = (res.get("answer") or "").strip()
+        head = ""
+        if status != "done":
+            head = (f"[Agent task {tid} {status}"
+                    + (f": {res['error']}" if res.get("error") else "")
+                    + (". What it had so far:]\n\n" if answer else ".]\n"))
+        text = head + (answer or ("[The agent gave no final message.]" if status == "done" else ""))
+        parts = [_page(text, offset, tid)]
+        files = res.get("files") or []
+        if files and offset == 0:
+            shown = files[:60]
+            parts.append("\n\nFiles in its folder (read them with get_task_file):\n" + "\n".join(
+                f"- {f['path']} ({fmt_size(int(f.get('size') or 0))})" for f in shown)
+                + (f"\n- ... and {len(files) - 60} more" if len(files) > 60 else ""))
+        if res.get("skipped_files") and offset == 0:
+            parts.append(f"\n({len(res['skipped_files'])} large files were not kept: past the "
+                         f"{mtplx_agent.MAX_SEALED_FILES_BYTES >> 20} MB limit.)")
+        counts: dict = {}
+        for x in res.get("tools") or []:
+            counts[x.get("tool")] = counts.get(x.get("tool"), 0) + 1
+        meta = [f"agent task {tid}", str(v.get("model") or "")]
+        if res.get("steps"):
+            meta.append(f"{res['steps']} steps")
+        if counts:
+            meta.append("tools: " + ", ".join(f"{k} ×{n}" for k, n in
+                                              sorted(counts.items(), key=lambda kv: -kv[1])))
+        out_tok = (res.get("tokens") or {}).get("output")
+        if out_tok:
+            meta.append(f"{out_tok:,} output tokens")
+        if v.get("finished") and v.get("created"):
+            meta.append(f"took {fmt_dur(v['finished'] - v['created'])}")
+        parts.append("\n\n— " + " · ".join(m for m in meta if m))
+        return {"content": [{"type": "text", "text": "".join(parts)}],
+                "isError": status == "failed"}
+
+    # -- check_task / cancel_task / list_tasks / get_task_file ---------------------
+
+    def check(self, key: str, models: list, args: dict):
         jid = _job_id(args)
         wait = _int_arg(args, "wait_seconds", DEFAULT_WAIT_S, 0, MAX_WAIT_S)
         offset = _int_arg(args, "offset", 0, 0, 1 << 40)
+        if jid.startswith(mtplx_agent.ID_PREFIX):
+            return self._collect_agent(key, jid, wait, offset)
         return self._collect(key, jid, wait, bool(args.get("include_reasoning")), offset)
 
     def cancel(self, key: str, models: list, args: dict) -> str:
         jid = _job_id(args)
+        if jid.startswith(mtplx_agent.ID_PREFIX):
+            try:
+                done = self.app.agents.cancel(jid, key)
+            except mtplx_agent.AgentError as exc:
+                raise ToolError(f"Could not cancel {jid}: {exc.message}")
+            return (f"Task {jid} was cancelled." if done == "cancelled"
+                    else f"Task {jid} and its stored result and files were deleted.")
         status, obj = self.app.router.call("DELETE", f"/v1/chat/jobs/{jid}", key, timeout=30)
         if status != 200:
             raise ToolError(f"Could not cancel {jid}: " + router_message(obj, status))
@@ -534,21 +722,25 @@ class Tools:
         status, obj = self.app.router.call("GET", "/v1/chat/jobs?limit=200", key, timeout=15)
         if status != 200:
             raise ToolError("Could not list tasks: " + router_message(obj, status))
-        jobs = [j for j in obj.get("data") or []
+        rows = [dict(j, _mode="text") for j in obj.get("data") or []
                 if isinstance(j, dict) and j.get("mode", "background") == "background"
                 # the admin key's listing covers everyone's jobs: keep only its own
                 and j.get("owner") in (None, "admin")]
-        if not jobs:
-            return "You have no background tasks on the host (finished ones are kept 48 hours)."
-        now = time.time()
-        out = [f"Your {min(limit, len(jobs))} most recent tasks (newest first):"]
-        for j in jobs[:limit]:
-            line = (f"- {j['id']} · {j.get('status')} · {j.get('model')} · "
-                    f"started {fmt_dur(now - j.get('created', now))} ago")
+        rows += [dict(j, _mode="agent") for j in self.app.agents.listing(key, 50)]
+        rows.sort(key=lambda j: j.get("created") or 0, reverse=True)
+        if not rows:
+            return "You have no tasks on the host (finished ones are kept 48 hours)."
+        now_t = time.time()
+        out = [f"Your {min(limit, len(rows))} most recent tasks (newest first):"]
+        for j in rows[:limit]:
+            line = (f"- {j['id']} · {j['_mode']} · {j.get('status')} · {j.get('model')} · "
+                    f"started {fmt_dur(now_t - (j.get('created') or now_t))} ago")
             if j.get("finished"):
-                line += f" · took {fmt_dur(j['finished'] - j.get('created', j['finished']))}"
-            elif j.get("phase"):
+                line += f" · took {fmt_dur(j['finished'] - (j.get('created') or j['finished']))}"
+            elif j.get("phase") and j["_mode"] == "text":
                 line += f" · {j['phase']}"
+            if j["_mode"] == "agent" and j.get("tool_calls"):
+                line += f" · {j['tool_calls']} tool calls"
             toks = (j.get("usage") or {}).get("completion_tokens")
             if toks:
                 line += f" · {toks:,} output tokens"
@@ -557,7 +749,37 @@ class Tools:
             out.append(line)
         return "\n".join(out)
 
-    # -- shared: wait, then answer or progress --------------------------------------
+    def get_file(self, key: str, models: list, args: dict):
+        jid = _job_id(args)
+        if not jid.startswith(mtplx_agent.ID_PREFIX):
+            raise ToolError("Only agent tasks (agent_...) have files.")
+        path = str(args.get("path") or "").strip()
+        if not path:
+            raise ToolError("`path` is required: one of the files listed with the task's result")
+        offset = _int_arg(args, "offset", 0, 0, 1 << 40)
+        try:
+            data = self.app.agents.read_file(jid, key, path)
+        except mtplx_agent.AgentError as exc:
+            raise ToolError(f"{jid}: {exc.message}")
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            text = None
+        if text is not None:
+            return _page(text, offset, jid, "get_task_file", f', path="{path}"')
+        if len(data) > MAX_BINARY:
+            raise ToolError(f"{path} is {fmt_size(len(data))}; binary files over "
+                            f"{fmt_size(MAX_BINARY)} cannot be returned through MCP.")
+        mime = mimetypes.guess_type(path)[0] or "application/octet-stream"
+        b64 = base64.b64encode(data).decode()
+        label = {"type": "text", "text": f"{path} ({mime}, {fmt_size(len(data))}) from {jid}"}
+        if mime.startswith("image/"):
+            return {"content": [{"type": "image", "data": b64, "mimeType": mime}, label]}
+        return {"content": [{"type": "resource", "resource": {
+            "uri": f"mtplx-task://{jid}/{urllib.parse.quote(path)}", "mimeType": mime,
+            "blob": b64}}, label]}
+
+    # -- text tasks: wait, then answer or progress -----------------------------------
 
     def _status(self, key: str, jid: str, wait: float) -> dict:
         path = f"/v1/chat/jobs/{jid}" + (f"?wait={int(wait)}" if wait >= 1 else "")
@@ -615,13 +837,7 @@ class Tools:
                      + (": it spent its whole token budget on reasoning. Resubmit with a larger "
                         "max_output_tokens or a narrower task." if finish == "length" else ".")
                      + "]")
-        page = text[offset:offset + PAGE_CHARS]
-        parts = [page] if page else [f"[No text at offset {offset}: the answer is "
-                                     f"{len(text):,} characters long.]"]
-        rest = len(text) - (offset + PAGE_CHARS)
-        if rest > 0:
-            parts.append(f"\n[The answer continues: {rest:,} more characters. Call check_task "
-                         f'with task_id="{jid}" and offset={offset + PAGE_CHARS}.]')
+        parts = [_page(text, offset, jid)]
         usage = comp.get("usage") or st.get("usage") or {}
         meta = [f"task {jid}", str(comp.get("model") or st.get("model") or "")]
         if usage.get("completion_tokens"):
@@ -643,6 +859,7 @@ class App:
         self.router = Router(cfg.router)
         self.keys = Keys(self.router)
         self.tools = Tools(self)
+        self.agents = mtplx_agent.AgentRunner(cfg.router)
         self.lock = threading.Lock()
         self.used_codes: dict = {}
         self.failures: dict = {}
@@ -1058,7 +1275,10 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(args, dict):
             raise RpcError(-32602, "arguments must be an object")
         try:
-            text, is_error = self.app.tools.call(str(name), key, models, args), False
+            out = self.app.tools.call(str(name), key, models, args)
+            if isinstance(out, dict):
+                return {"content": out["content"], "isError": bool(out.get("isError"))}
+            text, is_error = out, False
         except ToolError as exc:
             text, is_error = str(exc), True
         except RouterDown:
@@ -1269,8 +1489,42 @@ def make_server(cfg: Config, port: Optional[int] = None) -> Server:
 
 # ---------------------------------------------------------------- selftest
 
+FAKE_OPENCODE = r'''#!/usr/bin/python3
+# Stand-in for OpenCode in the selftest: `serve` listens on its port; `run` prints
+# OpenCode-style JSON events, calls the model through the gateway and writes a file.
+import json, os, socket, sys, time, urllib.request
+args = sys.argv[1:]
+if args[:1] == ["serve"]:
+    s = socket.socket()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(("127.0.0.1", int(args[args.index("--port") + 1])))
+    s.listen(8)
+    while True:
+        s.accept()[0].close()
+cfg = json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])
+prov = next(iter(cfg["providers"].values()))["settings"]
+msg = args[-1]
+def ev(kind, **part):
+    print(json.dumps({"type": kind, "part": part}), flush=True)
+ev("step_start", messageID="m1")
+req = urllib.request.Request(prov["baseURL"] + "/chat/completions",
+                             data=json.dumps({"model": "x", "messages": []}).encode(),
+                             headers={"Authorization": "Bearer " + prov["apiKey"],
+                                      "Content-Type": "application/json"})
+reply = json.loads(urllib.request.urlopen(req, timeout=30).read())["choices"][0]["message"]["content"]
+open("out.txt", "w").write("made by the agent\n")
+ev("tool_use", messageID="m1", tool="write", state={"status": "completed", "input": {"filePath": "out.txt"}})
+ev("step_finish", messageID="m1", reason="tool-calls", tokens={"input": 10, "output": 5, "cache": {"read": 0}})
+if "SLEEP" in msg:
+    time.sleep(120)
+ev("text", messageID="m2", text="AGENT DONE: " + reply)
+ev("step_finish", messageID="m2", reason="stop", tokens={"input": 3, "output": 4, "cache": {"read": 0}})
+'''
+
+
 def selftest() -> None:  # noqa: C901 - one linear script
     """End to end against a fake router: MCP, all four tools, and the OAuth flow."""
+    import socket
     import tempfile
 
     good, other = "mtr_" + "g" * 32, "mtr_" + "o" * 32
@@ -1279,6 +1533,7 @@ def selftest() -> None:  # noqa: C901 - one linear script
     names = {good: "alice", other: "bob"}
     jobs: dict = {}
     jlock = threading.Lock()
+    seen: list = []
 
     class FakeRouter(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -1308,7 +1563,8 @@ def selftest() -> None:  # noqa: C901 - one linear script
             u = urllib.parse.urlsplit(self.path)
             if u.path == "/router/models":
                 return self._j(200, {"providers": [
-                    {"prefix": "mtplx-qwen4", "id": "mtplx-qwen4-35b-a3b", "display": "Qwen4"},
+                    {"prefix": "mtplx-qwen4", "id": "mtplx-qwen4-35b-a3b", "display": "Qwen4",
+                     "context_length": 458752},
                     {"prefix": "mtplx-qwen4ou", "id": "mtplx-qwen4-35b-a3b-openuncensored",
                      "display": "Qwen4 OpenUncensored"}]})
             owner = self._owner()
@@ -1341,6 +1597,10 @@ def selftest() -> None:  # noqa: C901 - one linear script
             if owner is None:
                 return
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path.endswith("/chat/completions"):      # the agent gateway, key swapped in
+                seen.append((owner, self.path, self.headers.get("x-mtplx-session-id", ""),
+                             self.headers.get("x-mtplx-client", "")))
+                return self._j(200, {"choices": [{"message": {"content": "ROUTER SAW " + owner}}]})
             text = body["messages"][-1]["content"]
             jid = "chatjob_" + secrets.token_urlsafe(9).replace("-", "a")
             view = {"id": jid, "object": "chat.job", "status": "queued", "model": body["model"],
@@ -1386,7 +1646,22 @@ def selftest() -> None:  # noqa: C901 - one linear script
     os.environ.update(MTPLX_ROUTER_URL=f"http://127.0.0.1:{fake.server_address[1]}",
                       MTPLX_TASKS_PUBLIC_URL="https://host.example",
                       MTPLX_TASKS_SECRET=os.path.join(tmp, "secret"))
+    agent_on = sys.platform == "darwin" and os.path.exists(mtplx_agent.SANDBOX_EXEC)
+    agent_tmp = Path(tempfile.mkdtemp(prefix="mtplx-selftest-", dir="/private/tmp"))
+    fake_oc = agent_tmp / "bin" / "opencode"
+    fake_oc.parent.mkdir()
+    fake_oc.write_text(FAKE_OPENCODE)
+    fake_oc.chmod(0o755)
+    mtplx_agent.OPENCODE = fake_oc
+    mtplx_agent.STORE = agent_tmp / "store"
+    mtplx_agent.WORK_ROOT = agent_tmp / "work"
+    _s = socket.socket()
+    _s.bind(("127.0.0.1", 0))
+    mtplx_agent.GATEWAY_PORT = _s.getsockname()[1]
+    _s.close()
     srv = make_server(Config(), port=0)
+    if agent_on:
+        srv.RequestHandlerClass.app.agents.start_services()
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     port = srv.server_address[1]
 
@@ -1463,7 +1738,8 @@ def selftest() -> None:  # noqa: C901 - one linear script
     ok(st == 202 and obj is None, "notification -> 202")
     st, _, obj = rpc(good, "tools/list")
     tools = {t["name"]: t for t in obj["result"]["tools"]}
-    ok(set(tools) == {"delegate_task", "check_task", "cancel_task", "list_tasks"}, "tools/list")
+    ok(set(tools) == {"delegate_task", "check_task", "cancel_task", "list_tasks",
+                      "get_task_file"}, "tools/list")
     ok(tools["delegate_task"]["inputSchema"]["properties"]["model"]["enum"]
        == ["mtplx-qwen4-35b-a3b"], "model enum follows the key")
     st, _, obj = rpc(good, "nope/nope")
@@ -1476,7 +1752,7 @@ def selftest() -> None:  # noqa: C901 - one linear script
     ok(st == 204, "CORS preflight")
 
     # the tools
-    text, err = tool(good, "delegate_task", {"task": "say hi", "context": "CTX", "wait_seconds": 10})
+    text, err = tool(good, "delegate_task", {"task": "say hi", "context": "CTX", "wait_seconds": 10, "mode": "text"})
     ok(not err and text.startswith("ECHO:say hi") and "<context>\nCTX\n</context>" in text
        and "mtplx-qwen4-35b-a3b" in text and "7 output tokens" in text, "delegate + answer")
     body = list(jobs.values())[-1]["body"]
@@ -1486,7 +1762,7 @@ def selftest() -> None:  # noqa: C901 - one linear script
     ok(err and "not available to your key" in text, "model outside the key's classes")
     text, err = tool(good, "delegate_task", {"task": "   "})
     ok(err and "`task` is required" in text, "empty task")
-    text, err = tool(good, "delegate_task", {"task": "SLOW one", "wait_seconds": 0})
+    text, err = tool(good, "delegate_task", {"task": "SLOW one", "wait_seconds": 0, "mode": "text"})
     jid = re.search(r"(chatjob_\S+?) is not finished", text).group(1)
     ok(not err and "check_task" in text, "slow task returns an id")
     text, err = tool(good, "check_task", {"task_id": jid, "wait_seconds": 10, "include_reasoning": True})
@@ -1494,14 +1770,14 @@ def selftest() -> None:  # noqa: C901 - one linear script
        "check_task collects, with reasoning")
     text, err = tool(other, "check_task", {"task_id": jid, "wait_seconds": 0})
     ok(err and "not found" in text, "another key cannot read it")
-    text, err = tool(good, "delegate_task", {"task": "LONG", "wait_seconds": 10})
+    text, err = tool(good, "delegate_task", {"task": "LONG", "wait_seconds": 10, "mode": "text"})
     ljid = re.search(r'task_id="(chatjob_[^"]+)" and offset=60000', text).group(1)
     ok(not err and text.count("x") >= PAGE_CHARS, "long answer, page 1")
     text, err = tool(good, "check_task", {"task_id": ljid, "offset": 120000, "wait_seconds": 0})
     ok(not err and "offset=" not in text and text.count("x") >= 30000, "last page")
     text, err = tool(good, "check_task", {"task_id": "../etc"})
     ok(err and "task id like" in text, "task id validated")
-    text, err = tool(good, "delegate_task", {"task": "SLOW cancel me", "wait_seconds": 0})
+    text, err = tool(good, "delegate_task", {"task": "SLOW cancel me", "wait_seconds": 0, "mode": "text"})
     cjid = re.search(r"(chatjob_\S+?) is not finished", text).group(1)
     text, err = tool(good, "cancel_task", {"task_id": cjid})
     ok(not err and "cancelled" in text, "cancel running")
@@ -1509,6 +1785,34 @@ def selftest() -> None:  # noqa: C901 - one linear script
     ok(not err and "deleted" in text, "delete finished")
     text, err = tool(good, "list_tasks", {"limit": 5})
     ok(not err and jid in text and "· done ·" in text, "list_tasks")
+
+    # agent mode: a fake OpenCode inside the real sandbox, model calls through the gateway
+    if agent_on:
+        text, err = tool(good, "delegate_task", {"task": "build it", "wait_seconds": 60,
+                                                 "files": [{"path": "in/a.txt", "content": "hi"}]})
+        ok(not err and "AGENT DONE: ROUTER SAW alice" in text and "out.txt" in text
+           and "in/a.txt" in text and "write ×1" in text, "agent task: answer, files, tool counts")
+        ok(seen and seen[-1][0] == "alice" and seen[-1][1] == "/mtplx-qwen4/v1/chat/completions"
+           and seen[-1][2].startswith("agent_") and seen[-1][3] == "tasks-agent",
+           "gateway swapped the task token for the caller's key")
+        aid = re.search(r"agent task (agent_[0-9a-f]+)", text).group(1)
+        text, err = tool(good, "get_task_file", {"task_id": aid, "path": "out.txt"})
+        ok(not err and text.startswith("made by the agent"), "get_task_file")
+        text, err = tool(good, "check_task", {"task_id": aid, "wait_seconds": 0})
+        ok(not err and "AGENT DONE" in text, "check_task on a finished agent task")
+        text, err = tool(other, "get_task_file", {"task_id": aid, "path": "out.txt"})
+        ok(err and "unknown task" in text, "another key cannot read agent files")
+        text, err = tool(good, "delegate_task", {"task": "SLEEP please", "wait_seconds": 0})
+        sid = re.search(r"(agent_[0-9a-f]+) is still", text).group(1)
+        ok(not err, "slow agent task returns an id")
+        text, err = tool(good, "cancel_task", {"task_id": sid})
+        ok(not err and "cancelled" in text, "cancel a running agent task")
+        text, err = tool(good, "list_tasks", {})
+        ok(aid in text and "· agent ·" in text, "list_tasks shows agent tasks")
+        text, err = tool(good, "cancel_task", {"task_id": aid})
+        ok(not err and "deleted" in text, "delete a finished agent task")
+        ok(not list(mtplx_agent.WORK_ROOT.glob("agent_*")), "no task folders left behind")
+        ok(not mtplx_agent._ps_tagged("agent_"), "no task processes left behind")
 
     # OAuth: register, authorize, token, refresh, then MCP with the token
     redirect = "https://claude.ai/api/mcp/auth_callback"
@@ -1554,8 +1858,8 @@ def selftest() -> None:  # noqa: C901 - one linear script
     st, _, obj = req("POST", "/tasks/oauth/token", form=dict(tok_form, code_verifier=verifier))
     ok(st == 400 and "already used" in obj["error_description"], "code is single-use")
     st, _, obj = rpc(tok["access_token"], "tools/list")
-    ok(st == 200 and len(obj["result"]["tools"]) == 4, "MCP with the access token")
-    text, err = tool(tok["access_token"], "delegate_task", {"task": "via oauth", "wait_seconds": 10})
+    ok(st == 200 and len(obj["result"]["tools"]) == 5, "MCP with the access token")
+    text, err = tool(tok["access_token"], "delegate_task", {"task": "via oauth", "wait_seconds": 10, "mode": "text"})
     ok(not err and "ECHO:via oauth" in text, "task via the access token")
     forged = tok["access_token"][:-4] + ("AAAA" if not tok["access_token"].endswith("AAAA") else "BBBB")
     st, _, _ = rpc(forged, "tools/list")
@@ -1587,7 +1891,9 @@ def selftest() -> None:  # noqa: C901 - one linear script
 
     fake.shutdown()
     srv.shutdown()
-    print(f"selftest ok: {checks[0]} checks")
+    import shutil
+    shutil.rmtree(agent_tmp, ignore_errors=True)
+    print(f"selftest ok: {checks[0]} checks" + ("" if agent_on else " (agent mode skipped: not macOS)"))
 
 
 # ---------------------------------------------------------------- main
@@ -1604,6 +1910,10 @@ def main() -> None:
         return
     cfg = Config()
     srv = make_server(cfg)
+    try:
+        srv.RequestHandlerClass.app.agents.start_services()
+    except Exception:
+        log.exception("agent mode is unavailable (text tasks still work)")
     log.info("mtplx task server %s on 127.0.0.1:%d, public %s, router %s",
              VERSION, cfg.port, cfg.resource, cfg.router)
     try:
