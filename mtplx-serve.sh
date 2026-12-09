@@ -61,6 +61,18 @@ OMLX_MEMORY_GUARD_GB=
 #                   in the pack); unset leaves oMLX's own setting unchanged
 MTP=
 
+# Size cap for oMLX's prompt cache on disk (~/.omlx/cache). Every oMLX model
+# shares that folder and one size budget, so this is set here for all of them,
+# not per conf: daemons with different caps would trim it to the smallest.
+# oMLX's "auto" default let it grow to half the free disk (2.85 TB); at
+# 1.38 TB (2026-12-08) each load spent 2.1 s scanning it (0.18 s at 342 GB on
+# 12-05). It grew ~300 GB a day, so 1 TB holds about 3 days of conversations.
+# oMLX evicts the least recently used blocks, a few per save, but it does not
+# save the read time of KV blocks to disk, so after a restart their age is
+# when they were written: a conversation started more than ~3 days ago can
+# miss once and re-read its prompt in full.
+OMLX_SSD_CACHE_MAX_SIZE=1TB
+
 MODEL="${1:-}"
 shift || true
 
@@ -426,6 +438,7 @@ PY
       ( omlx_trigger_load ) &
       nohup omlx serve --model-dir "$OMLX_SCAN_DIR" --host 127.0.0.1 --port "$PORT" \
         --headless --max-concurrent-requests "$PARALLEL" \
+        --paged-ssd-cache-max-size "$OMLX_SSD_CACHE_MAX_SIZE" \
         ${OMLX_MEMORY_GUARD_GB:+--memory-guard-gb "$OMLX_MEMORY_GUARD_GB"} \
         >>"$LOG" 2>&1 &
       tries=135   # stay under the router's 300 s launcher timeout

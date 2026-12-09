@@ -62,6 +62,16 @@ stopped for idling) is stopped after 2 hours (`--idle-timeout`,
 anyway: stopping an idle model when another needs the memory takes ~2 s, while
 reloading one takes ~11 s.
 
+**oMLX prompt cache on disk:** every oMLX model shares `~/.omlx/cache`, and
+oMLX scans all of it at each load. Under oMLX's "auto" size it reached 1.38 TB
+by 2026-12-08, and the scan took 2.1 s of an ~11 s load (0.18 s at 342 GB on
+12-05). The launcher now caps it at 1 TB for every model
+(`OMLX_SSD_CACHE_MAX_SIZE` in `mtplx-serve.sh`, not a conf key: one shared
+budget), about 3 days of conversations. oMLX trims the least recently used
+blocks a few at a time as it saves new ones. It does not save the read time of
+KV blocks to disk, so after a restart a conversation started more than ~3 days
+ago can miss once and re-read its prompt in full.
+
 **Sushi:** `yomie4343`'s uncensored checkpoint is a Sushi-native affine pack
 (`qwen4_exp`) that mtplx 2.13.3 cannot load, so `sushi.conf` sets
 `ENGINE=sushi` and `mtplx-serve.sh` launches it with the Sushi engine
