@@ -972,18 +972,30 @@ don't churn git history.
 What the Usage tab counts (2026-12-08):
 - **Chat requests** come from the router's `usage.jsonl`, one per finished
   request, under the model's provider. A provider with no conf is a removed
-  model and counts under one **"retired"** entry (grey). Retiring a model
-  needs no change here: deleting its conf moves its history into "retired".
+  model and counts under one **"retired"** entry (grey), as do the few early
+  records that name no model. Retiring a model needs no change here: deleting
+  its conf moves its history into "retired".
 - **Image, video and 3D jobs** come from the services' own logs
   (`launchd-image.log`, `launchd-video.log`, `launchd-3d.log`), because they
   never pass through the router as requests. A job counts once, when it is
   done, for the key that queued it. Its time runs from its "running" line to
   "done", so the queue wait is left out. The image log does not record H3 vs
-  Qwen, so images are one entry. ComfyUI jobs are not counted: the wrapper
-  logs no owner per job.
+  Qwen, so images are one entry.
+- **ComfyUI jobs** come from `~/.mtplx/logs/comfy-usage.jsonl`, one line per
+  finished kit job (owner, workflow, status, ComfyUI's run time), written by
+  `mtplx-comfy-mcp.py` since 2026-12-08. Only "done" jobs count. Earlier ComfyUI
+  jobs are not counted: the kit forgets a job 48 h after it ends and the
+  wrapper's log never named owners.
 - **Who is using it** splits each person's bar by model in the Models chart's
-  colours (chat models, then images / video / 3D, then retired), from
-  `users.<alias>.byModel`. A bar's length is chat requests plus media jobs.
+  colours, from `users.<alias>.byModel`. A bar's length is chat requests plus
+  media jobs.
+- **Colours** are the dataviz reference palette's dark slots in its tested
+  order, given out in one fixed stacking order: qwen4ou blue, qwen4 orange,
+  qwen4ou8 aqua, inkling yellow, images magenta, video green, 3D violet,
+  ComfyUI red, retired grey (`app.css`, `CHAT_ORDER` / `modelOrder` in
+  `usage.js`). Neighbours pass the colour-blind and normal-vision checks
+  against the card surface; a new model or colour means re-running the
+  validator on the new order.
 
 > **Note:** Static file serving on the Tailscale `serve` route works on the
 > current build (verified for `/status` and `/mtplx-install`); if it ever

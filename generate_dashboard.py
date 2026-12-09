@@ -117,15 +117,12 @@ for _p in sorted(glob.glob(os.path.join(os.path.dirname(os.path.abspath(__file__
             PORT_TO_MODEL[int(_port)] = f"{_pr} ({_name or _pr})"
 
 def record_provider(r):
-    """The current model's provider for a usage record, "retired" for a model
-    that is gone, "unknown" when the record names no model at all."""
+    """The current model's provider for a usage record, else "retired": a model
+    that is gone, or one of the few early records that name no model at all."""
     p = r.get("provider") or ""
     if p in CURRENT_PROVIDERS:
         return p
-    mapped = MODEL_ID_TO_PROVIDER.get(p) or MODEL_ID_TO_PROVIDER.get(r.get("model_id") or "")
-    if mapped:
-        return mapped
-    return RETIRED if (p or r.get("model_id")) else "unknown"
+    return MODEL_ID_TO_PROVIDER.get(p) or MODEL_ID_TO_PROVIDER.get(r.get("model_id") or "") or RETIRED
 
 # ── load usage.jsonl ─────────────────────────────────────────────────────────
 
@@ -279,7 +276,9 @@ sorted_hours = sorted(hourly_requests.keys())
 # A finished job counts once, for its key. Its time is running -> done (the
 # logged secs count from the queue, so they include the wait).
 # The image log does not say which image model ran (H3 or Qwen), so images are
-# one entry. ComfyUI logs no per-job owner and is left out.
+# one entry. ComfyUI kit jobs come from comfy-usage.jsonl, which the wrapper
+# (mtplx-comfy-mcp.py) writes per finished job since 2026-12-08; earlier ComfyUI
+# jobs have no owner on record anywhere and are not counted.
 MEDIA_LOGS = (("media-image", "launchd-image.log"),
               ("media-video", "launchd-video.log"),
               ("media-3d", "launchd-3d.log"))
@@ -313,6 +312,18 @@ for _entry, _fname in MEDIA_LOGS:
                 _t0 = _start.pop(_m.group(2), None)
                 _secs = _t - _t0 if _t0 is not None else float(_m.group(3))
                 media_jobs.append((_entry, _owner.pop(_m.group(2)), _t, _secs))
+try:
+    with open(f"{LOG_DIR}/comfy-usage.jsonl") as _f:
+        for _line in _f:
+            try:
+                _r = json.loads(_line)
+            except json.JSONDecodeError:
+                continue
+            if _r.get("status") == "done" and _r.get("owner"):
+                media_jobs.append(("media-comfy", _r["owner"], float(_r.get("ts") or 0),
+                                   float(_r.get("run_s") or 0)))
+except OSError:
+    pass
 
 # ── per-user stats ───────────────────────────────────────────────────────────
 
@@ -376,7 +387,7 @@ for m, ms in model_stats.items():
         "avg_duration": sum(d) / len(d) if d else 0,
         "total_output": sum(ms["output_tokens"]),
     }
-for _entry, _ in MEDIA_LOGS:
+for _entry in [e for e, _ in MEDIA_LOGS] + ["media-comfy"]:
     _secs = [x[3] for x in media_jobs if x[0] == _entry]
     if _secs:
         model_summary[_entry] = {

@@ -27,6 +27,7 @@ And every kit job gates on a router memory lease (see below): ComfyUI runs
 outside the router's budget, so without a lease a workflow could push the
 host past it while chat models still hold their memory.
 """
+import json
 import logging
 import os
 import re
@@ -348,6 +349,25 @@ def _lease_monitor() -> None:
 
 _orig_run_job = server._run_job
 
+# One line per finished kit job for the website's Usage tab (generate_dashboard.py
+# counts the "done" ones per owner). Nothing else keeps that: the kit forgets a
+# job 48 h after it ends and this wrapper's log names no owner. Owner names stay
+# on this host; stats.json publishes initials only.
+COMFY_USAGE_LOG = os.path.expanduser("~/.mtplx/logs/comfy-usage.jsonl")
+
+
+def _record_usage(job: dict) -> None:
+    try:
+        run_s = job.get("run_seconds")
+        line = {"ts": round(time.time(), 3), "job_id": job.get("job_id"),
+                "owner": job.get("_owner"), "workflow": job.get("workflow"),
+                "status": job.get("status"),
+                "run_s": run_s if run_s is not None else job.get("seconds")}
+        with open(COMFY_USAGE_LOG, "a", encoding="utf-8") as f:
+            f.write(json.dumps(line, ensure_ascii=False) + "\n")
+    except Exception:  # noqa: BLE001 — a usage line must never fail a job
+        log.exception("comfy usage record failed")
+
 
 def _run_job_leased(job: dict) -> None:
     LEASE.acquire(_lease_gb(job), notes=job.setdefault("notes", []))
@@ -356,6 +376,7 @@ def _run_job_leased(job: dict) -> None:
     finally:
         LEASE.touch()
         LEASE.sync_idle()              # no other job queued: the router may reclaim the lease now
+        _record_usage(job)
 
 
 server._run_job = _run_job_leased
