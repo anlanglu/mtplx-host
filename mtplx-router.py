@@ -271,7 +271,10 @@ BY_MODEL_ID.update({f"{s.provider}/{s.model_id}": s for s in SPECS})
 
 # Non-chat capabilities gated by the same classes; enforced by the job
 # services themselves via mtplx_access.py.
-MEDIA_CAPABILITIES = ("image", "video", "3d")
+# "comfy" is the ComfyUI wrapper (mtplx_comfy_secure.py checks it). It was
+# missing here until 2026-12-08, so `model set` dropped its entry from the file
+# and ComfyUI became unrestricted for ~1.5 h (no job ran meanwhile).
+MEDIA_CAPABILITIES = ("image", "video", "3d", "comfy")
 
 DEFAULT_PORT = 8100
 DEFAULT_BUDGET_GB = 100.0    # was 90 until 2026-11
@@ -3203,7 +3206,13 @@ def cmd_model(args: argparse.Namespace) -> int:
         print(f"unknown class {args.klass!r}; classes: "
               + ", ".join(MODEL_CLASSES), file=sys.stderr)
         return 2
-    mapping = load_model_classes()
+    # Change one entry and keep every other one as it is in the file, even an
+    # entry this router does not know: other services read this file too.
+    try:
+        raw = json.loads(MODEL_CLASSES_FILE.read_text()).get("models")
+    except (OSError, json.JSONDecodeError, AttributeError):
+        raw = None
+    mapping = dict(raw) if isinstance(raw, dict) else load_model_classes()
     name = capability or spec.key
     mapping[name] = args.klass
     save_model_classes(mapping)
@@ -3689,6 +3698,22 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     assert ks3.allowed_models("plain") == set(BY_KEY) - {"qwen4", "qwen4ou8"}
     assert ks3.allowed_models("everything") == set(BY_KEY) - {"qwen4", "qwen4ou8"}
     assert ks3.allowed_models("admin") is None
+
+    # `model set` changes one entry and keeps the rest, unknown ones included
+    global MODEL_CLASSES_FILE
+    import tempfile
+    real_classes_file = MODEL_CLASSES_FILE
+    with tempfile.TemporaryDirectory() as td:
+        MODEL_CLASSES_FILE = Path(td) / "model-classes.json"
+        MODEL_CLASSES_FILE.write_text(json.dumps({"models": {
+            "comfy": "restricted", "some-other-service": "restricted", "qwen4": "unrestricted"}}))
+        try:
+            cmd_model(argparse.Namespace(action="set", key="qwen4", klass="testing"))
+            kept = json.loads(MODEL_CLASSES_FILE.read_text())["models"]
+        finally:
+            MODEL_CLASSES_FILE = real_classes_file
+    assert kept == {"comfy": "restricted", "some-other-service": "restricted",
+                    "qwen4": "testing"}, kept
 
     # usage logger: basic round-trip
     ul = UsageLogger()
