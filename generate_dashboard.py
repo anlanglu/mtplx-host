@@ -473,6 +473,7 @@ data["modelSections"] = {
     "volume": {
         "order": sorted(model_summary, key=lambda m: -model_summary[m]["count"]),
         "by": {m: {"count": model_summary[m]["count"], "out": fmt_tokens(model_summary[m]["total_output"]),
+                   "outN": model_summary[m]["total_output"],
                    **({"media": True, "jobP50": fmt_time(model_summary[m]["job_p50"])}
                       if model_summary[m].get("media") else {})}
                for m in model_summary},
@@ -540,6 +541,18 @@ data["throughput"] = {
 }
 
 data["hourly"] = {"labels": sorted_hours, "values": [hourly_requests.get(h, 0) for h in sorted_hours]}
+# The same hours split by model, plus media jobs (counted when they finished), for
+# the Usage tab's stacked "per day" and "by hour of day" charts.
+_hourly_by = defaultdict(lambda: defaultdict(int))
+_hour_of = lambda ts: datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d %H:00")
+for r in done_records:
+    if safe_float(r, "request_start") > 0:
+        _hourly_by[record_provider(r)][_hour_of(safe_float(r, "request_start"))] += 1
+for _entry, _name, _t, _secs in media_jobs:
+    _hourly_by[_entry][_hour_of(_t)] += 1
+_all_hours = sorted(set(sorted_hours) | {h for _v in _hourly_by.values() for h in _v})
+data["hourlyBy"] = {"labels": _all_hours,
+                    "by": {k: [v.get(h, 0) for h in _all_hours] for k, v in _hourly_by.items()}}
 
 # "How long answers take": per request, the router's duration_s (arrival to last word, so any wait
 # in line is included), split by whether the request waited. The wait comes from the request's
@@ -553,16 +566,19 @@ for r in usage_records:
         if rs > 0 and at > 0:
             _wait_of[(r.get("seq"), rs)] = at - rs
 _dur_quick, _dur_waited = [], []
+_dur_by = defaultdict(list)      # the same requests per model, for a stacked histogram
 for r in done_records:
     _d = safe_float(r, "duration_s")
     _w = _wait_of.get((r.get("seq"), safe_float(r, "request_start")))
     if _d > 0 and _w is not None:
         (_dur_waited if _w >= 1 else _dur_quick).append(_d)
+        _dur_by[record_provider(r)].append(_d)
 _dq, _dw = hist(_dur_quick, 20, 40), hist(_dur_waited, 20, 40)
 data["duration"] = {
     "hist": {"labels": _dq["labels"], "values": [a + b for a, b in zip(_dq["values"], _dw["values"])]},
     "quick": _dq["values"],      # started right away (admitted within 1 s)
     "waited": _dw["values"],     # waited 1 s or more before the model started
+    "byModel": {m: hist(v, 20, 40)["values"] for m, v in _dur_by.items()},
 }
 
 # ── context sizes per request (router usage.jsonl "done" lines) ─────────────
