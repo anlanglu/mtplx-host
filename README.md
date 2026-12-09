@@ -885,9 +885,9 @@ A key can also be switched off without deleting it: `key disable NAME` sets
 `"disabled": true` on its entry and the router then rejects its requests like
 an unknown key's; `key enable NAME` brings it back — the key value never
 changes. `key list` marks disabled keys. On 2026-12-09 the owner's laptop key
-**Anlang** was disabled and **Anlang (Mac Mini)** renamed **Anlang Key**; the
-website merges all three names into one person (`MERGE_KEYS` in
-`generate_dashboard.py`).
+**Anlang** was disabled and his Mac Mini key was renamed (first **Anlang
+Key**, then **Anlang Lu**); the website merges all of the owner's names into
+one person (`MERGE_KEYS` in `generate_dashboard.py`).
 
 Each key entry may carry a `"classes"` grant listing the model access
 classes it may use (entries without one default to `unrestricted` and
@@ -1003,10 +1003,10 @@ What the Usage tab counts (2026-12-08):
   colours, from `users.<alias>.byModel`. A bar's length is chat requests plus
   media jobs.
 - **One person, several key names** are merged before any of the counting:
-  `MERGE_KEYS` in `generate_dashboard.py` maps "Anlang (Mac Mini)" and
-  "Anlang Key" to "Anlang", and "Linda" to "Yumeng", so those people are one
-  bar each across chat, media jobs and ComfyUI jobs. Add future alias names
-  there.
+  `MERGE_KEYS` in `generate_dashboard.py` folds the owner's three key names
+  ("Anlang", "Anlang (Mac Mini)", "Anlang Key") into "Anlang Lu", and
+  "Linda" and "Grace" into "Yumeng", so those people are one bar each across
+  chat, media jobs and ComfyUI jobs. Add future alias names there.
 - **Colours** are the dataviz reference palette's dark slots in its tested
   order, given out in one fixed stacking order: qwen4ou blue, qwen4 orange,
   qwen4ou8 aqua, inkling yellow, images magenta, video green, 3D violet,

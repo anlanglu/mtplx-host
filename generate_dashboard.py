@@ -144,13 +144,14 @@ enhancer_records = [r for r in usage_records if r.get("purpose")]
 enhancer_done = [r for r in enhancer_records if r.get("status") == "done"]
 usage_records = [r for r in usage_records if not r.get("purpose")]
 
-# One person, several key names: the owner's laptop key ("Anlang"), his Mac
-# Mini key ("Anlang (Mac Mini)"), and that key renamed on 2026-12-09
-# ("Anlang Key") are the same person; "Linda" was renamed "Yumeng" on
-# 2026-12-07. Merged here so the website shows one bar; the router's key
-# names stay as they are. Add future aliases here.
-MERGE_KEYS = {"Anlang (Mac Mini)": "Anlang", "Anlang Key": "Anlang",
-              "Linda": "Yumeng"}
+# One person, several key names, merged here so the website shows one bar;
+# the router's key names stay as they are. Add future aliases here.
+#   Anlang: the owner — "Anlang" (laptop, disabled 2026-12-09),
+#   "Anlang (Mac Mini)" renamed "Anlang Key" then "Anlang Lu" (2026-12-09).
+#   Yumeng: "Linda" until 2026-12-07, and "Grace" is her too.
+MERGE_KEYS = {"Anlang": "Anlang Lu", "Anlang (Mac Mini)": "Anlang Lu",
+              "Anlang Key": "Anlang Lu",
+              "Linda": "Yumeng", "Grace": "Yumeng"}
 
 def merge_key(name):
     return MERGE_KEYS.get(name, name)
