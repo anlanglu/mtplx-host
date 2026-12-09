@@ -132,8 +132,10 @@ def abbreviate(name: str) -> str:
     """Show users as initials on the public page."""
     if not name:
         return "?"
-    parts = name.replace("-", " ").split()
-    return "".join(p[0].upper() for p in parts)[:2]
+    # Same initials as the Usage tab (generate_dashboard.make_aliases): brackets and
+    # dashes split words, so "Ann Lee (laptop)" is "AL", never "A(".
+    parts = [p for p in name.replace("-", " ").replace("(", " ").replace(")", " ").split() if p]
+    return "".join(p[0].upper() for p in parts)[:2] or "?"
 
 
 def main() -> int:

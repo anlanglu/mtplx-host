@@ -341,18 +341,26 @@ cancelled and discarded (nothing partial is stored); "stop" cancels at once.
 
 Ordinary (streaming) chat conversations live on **your** computer; the host receives them with each
 request and keeps no transcript or request log with prompt text (the usage log
-holds key name, model, token counts and timings only). Two things the model
-server writes do contain conversation content, and both are deleted 48 hours
-after last use (hourly, by `mtplx-bank-prune.py`, launchd
-`com.anlanglu.mtplx-bank-prune`):
+holds key name, model, token counts and timings only). Three things the model
+servers write do contain conversation content:
 
-* the **prefix cache** (`~/.mtplx/session-bank`), which lets a long
-  conversation avoid being re-read on every message. It stores the
-  conversation's token ids, which decode back to the prompt text;
+* the **oMLX prompt cache** (`~/.omlx/cache`), used by the Qwen4 models (most
+  traffic). It holds the model's attention state for recent conversation
+  prefixes, derived from the text, so a long conversation is not re-read on
+  every message. **It has no age limit:** the launcher caps it at 1 TB
+  (`OMLX_SSD_CACHE_MAX_SIZE` in `mtplx-serve.sh`) and oMLX deletes the least
+  recently used blocks as it saves new ones, which is about 3 days of
+  conversations at 2026-12 traffic. (Until 2026-12-08 this document and the
+  website said 48 hours for every chat cache; that was only true of the next
+  two items.)
+* the **MTPLX prefix cache** (`~/.mtplx/session-bank`), used by the mtplx
+  engine (Inkling). It stores the conversation's token ids, which decode back
+  to the prompt text. Deleted 48 hours after last use (hourly, by
+  `mtplx-bank-prune.py`, launchd `com.anlanglu.mtplx-bank-prune`);
 * **reply debug files** (`~/.mtplx/metrics/gen/chatcmpl-*.txt`), the text of
-  recent answers.
+  recent answers from the mtplx engine. Deleted with the same 48-hour rule.
 
-Neither is sealed with your key, because the model server needs the cache to
+None is sealed with your key, because the model server needs the cache to
 resume instantly. The cost of expiring the cache is only speed: the first
 message after an entry expires re-reads the conversation (a few seconds, up to
 roughly two minutes for a 100,000-token session).
