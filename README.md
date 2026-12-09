@@ -996,6 +996,10 @@ What the Usage tab counts (2026-12-08):
   `usage.js`). Neighbours pass the colour-blind and normal-vision checks
   against the card surface; a new model or colour means re-running the
   validator on the new order.
+- **Writing speed** is a speedometer per model (`gauge()` in `usage.js`): a
+  240° arc in the model's colour on one shared scale (the fastest model's
+  median plus 15%, rounded up to 50 tok/s), with the median tok/s printed beside
+  it (under it on phones). The tooltip adds the fastest 5%.
 
 > **Note:** Static file serving on the Tailscale `serve` route works on the
 > current build (verified for `/status` and `/mtplx-install`); if it ever
