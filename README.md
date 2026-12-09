@@ -68,9 +68,31 @@ by 2026-12-08, and the scan took 2.1 s of an ~11 s load (0.18 s at 342 GB on
 12-05). The launcher now caps it at 1 TB for every model
 (`OMLX_SSD_CACHE_MAX_SIZE` in `mtplx-serve.sh`, not a conf key: one shared
 budget), about 3 days of conversations. oMLX trims the least recently used
-blocks a few at a time as it saves new ones. It does not save the read time of
-KV blocks to disk, so after a restart a conversation started more than ~3 days
-ago can miss once and re-read its prompt in full.
+blocks as it saves new ones; it was down to 1 TB within an hour, and the scan
+now takes 1.65 s. It does not save the read time of KV blocks to disk, so after
+a restart a conversation started more than ~3 days ago can miss once and
+re-read its prompt in full.
+
+**Launcher waits (2026-12-08):** `mtplx-serve.sh` waits for events instead of
+re-checking on a timer wherever there is an event to wait for:
+- oMLX start: the admin load call returns when the weights are resident, so the
+  launcher waits for its answer instead of checking the model state every 2 s.
+  A refused load (404, 500, or 507 "does not fit") fails at once with oMLX's
+  reason. The launcher used to wait out its 270 s timeout on those. A crashed
+  daemon also fails at once. Only "is it listening yet" is still checked, every
+  0.1 s, because oMLX has no ready signal.
+- Stop: macOS's kqueue reports the daemon's exit as it happens, instead of a
+  check once a second (`wait_exit`; it falls back to that check if python3
+  fails).
+- A start that fails or times out now stops the daemon it started. The router
+  counts a failed start as stopped and frees its memory, so a leftover daemon
+  held memory nobody accounted for. It also kept the port busy, so every later
+  start failed with "Port … is busy" (2026-12-04).
+- Sushi and MTPLX engines have no load call to wait on: checked every 0.5 s
+  (was 2 s).
+
+The old timers cost ~0.5 s per oMLX load and ~0.5 s per stop (router and model
+logs, 12-05..08: 1,068 loads; the daemon takes ~1.5 s to shut down).
 
 **Sushi:** `yomie4343`'s uncensored checkpoint is a Sushi-native affine pack
 (`qwen4_exp`) that mtplx 2.13.3 cannot load, so `sushi.conf` sets

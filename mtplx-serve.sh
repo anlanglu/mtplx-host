@@ -235,29 +235,81 @@ is_up() {
   fi
 }
 
-# oMLX loads models lazily; ask it to load the one pack in its scan dir.
-# Idempotent: a load call on a loaded model is a no-op by design, and the
-# router-side wait loop below still decides readiness.
-omlx_trigger_load() {
-  # Wait for the daemon, then POST the admin load for the pack. The admin API
-  # knows the model by its directory name ($PACK), NOT by the model_alias that
-  # /v1/models shows (alias -> "Model not found"). The POST blocks until the
-  # pack is resident, so no short timeout: hanging up abandons the load.
-  # Output goes to the model log so a failure is visible there.
-  # set -e / pipefail are on: every command that can fail while the daemon is
-  # still starting needs `|| ...` or the helper silently exits.
-  local n
-  for n in $(seq 1 90); do
-    if curl -fsS -m 3 "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; then
-      echo "[mtplx-serve] loading $PACK" >>"$LOG"
-      curl -sS -m 900 -X POST \
-        "http://127.0.0.1:$PORT/admin/api/models/$PACK/load" >>"$LOG" 2>&1 || true
-      echo >>"$LOG"
-      return 0
+# oMLX loads models lazily; ask it to load the one pack in its scan dir and
+# wait for the answer. The admin load call returns once the weights are
+# resident (or at once if the daemon dies), so that answer is the readiness
+# event and nothing needs polling. Before it, the daemon has to be listening;
+# oMLX gives no signal for that, so check every 0.1 s (a refused local
+# connection costs next to nothing). The admin API knows the model by its
+# directory name ($PACK), NOT by the model_alias that /v1/models shows (alias
+# -> "Model not found"). Its answer goes to the model log.
+# Args: server pid, deadline (in $SECONDS). Returns 0 when oMLX says loaded,
+# 2 when it refused (the reason is printed to stderr), 1 when the answer is
+# unclear (daemon gone, timed out, or "already loading"): the caller then
+# checks the model state itself.
+omlx_load() {
+  local server=$1 deadline=$2 body code
+  until curl -fsS -m 2 "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; do
+    if ! kill -0 "$server" 2>/dev/null || [ "$SECONDS" -ge "$deadline" ]; then
+      echo "[mtplx-serve] daemon never answered /health; no load requested" >>"$LOG"
+      return 1
     fi
-    sleep 2
+    sleep 0.1
   done
-  echo "[mtplx-serve] daemon never answered /health; no load requested" >>"$LOG"
+  echo "[mtplx-serve] loading $PACK" >>"$LOG"
+  body=$(mktemp -t mtplx-load)
+  # The curl timeout ends at the deadline, so the launcher stays under the
+  # router's 300 s limit (never 0: that would mean no timeout at all).
+  code=$(curl -sS -m $(( deadline > SECONDS ? deadline - SECONDS : 1 )) \
+           -o "$body" -w '%{http_code}' -X POST \
+           "http://127.0.0.1:$PORT/admin/api/models/$PACK/load" 2>>"$LOG") || true
+  cat "$body" >>"$LOG"
+  echo >>"$LOG"
+  case "$code" in
+    2??) rm -f "$body"; return 0 ;;
+    # 404 not found, 500 load error, 507 does not fit in memory (oMLX's
+    # admin/routes.py). 409 means a load is already under way: wait for it.
+    404|500|507)
+      echo "oMLX could not load $PACK (HTTP $code): $(cat "$body")" >&2
+      rm -f "$body"; return 2 ;;
+  esac
+  rm -f "$body"
+  return 1
+}
+
+# Wait for process $1 to exit, for up to $2 seconds, without polling: macOS's
+# kqueue reports a process's exit the moment it happens, for any process, not
+# only our own children. Returns 0 once it is gone, 1 if it is still running.
+wait_exit() {
+  local rc=0
+  python3 - "$1" "$2" <<'PY' || rc=$?
+import select, sys
+pid, timeout = int(sys.argv[1]), float(sys.argv[2])
+kq = select.kqueue()
+try:
+    kq.control([select.kevent(pid, select.KQ_FILTER_PROC,
+                              select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                              select.KQ_NOTE_EXIT)], 0)
+except ProcessLookupError:
+    sys.exit(0)  # already gone
+sys.exit(0 if kq.control(None, 1, timeout) else 3)
+PY
+  case "$rc" in
+    0) return 0 ;;
+    3) return 1 ;;
+  esac
+  # The helper itself failed: fall back to checking once a second.
+  for _ in $(seq 1 "$2"); do kill -0 "$1" 2>/dev/null || return 0; sleep 1; done
+  ! kill -0 "$1" 2>/dev/null
+}
+
+# Stop process $1 cleanly: SIGTERM, up to $2 seconds to exit (oMLX needs
+# ~1.5 s to save its cache and free 45 GB), then SIGKILL.
+stop_pid() {
+  kill "$1" 2>/dev/null || return 0
+  wait_exit "$1" "$2" && return 0
+  kill -9 "$1" 2>/dev/null || true
+  wait_exit "$1" 5 || true
 }
 
 port_pid() { lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -t 2>/dev/null | head -1 || true; }
@@ -351,7 +403,7 @@ case "$cmd" in
       nohup sushi serve --model "$MODEL_PATH" --host 127.0.0.1 --port "$PORT" \
         $SUSHI_VISION_FLAG --ctx-size "$CONTEXT_WINDOW" --kv-quant 8 \
         --max-concurrent "$PARALLEL" >>"$LOG" 2>&1 &
-      tries=140   # loading ~60 GB of weights; stay under the router's 300 s
+      wait_s=270   # loading ~60 GB of weights; stay under the router's 300 s
     elif [ "$ENGINE" = omlx ]; then
       # oMLX scans a model *directory* and may host several models at once;
       # give it a scan dir holding exactly this pack, so one daemon == one
@@ -429,26 +481,30 @@ if changed:
     tmp.write_text(json.dumps(d, indent=2) + "\n")
     tmp.replace(p)
 PY
-      # Ask for the weights eagerly so is_up ("model resident") becomes
-      # true before the router sends traffic; harmless if load is eager.
-      # Started BEFORE the server on purpose: the common code below takes
-      # pid=$! to watch the server, so the server must be the last
-      # background job (otherwise the helper exits and the launcher reports
-      # "Server exited during startup" while the server is fine).
-      ( omlx_trigger_load ) &
       nohup omlx serve --model-dir "$OMLX_SCAN_DIR" --host 127.0.0.1 --port "$PORT" \
         --headless --max-concurrent-requests "$PARALLEL" \
         --paged-ssd-cache-max-size "$OMLX_SSD_CACHE_MAX_SIZE" \
         ${OMLX_MEMORY_GUARD_GB:+--memory-guard-gb "$OMLX_MEMORY_GUARD_GB"} \
         >>"$LOG" 2>&1 &
-      tries=135   # stay under the router's 300 s launcher timeout
+      wait_s=270   # stay under the router's 300 s launcher timeout
     else
       MTPLX_SESSION_BANK_MAX_BYTES="$BANK_MAX" nohup mtplx serve \
         "${SERVE_ARGS[@]}" >>"$LOG" 2>&1 &
-      tries=90
+      wait_s=180
     fi
     pid=$!
-    for _ in $(seq 1 "$tries"); do
+    deadline=$((SECONDS + wait_s))
+    if [ "$ENGINE" = omlx ]; then
+      # Load the weights now, so they are resident before the router sends
+      # traffic, and wait for oMLX's answer (see omlx_load).
+      load_rc=0
+      omlx_load "$pid" "$deadline" || load_rc=$?
+      if [ "$load_rc" = 2 ]; then
+        stop_pid "$pid" 10
+        exit 1
+      fi
+    fi
+    while :; do
       if is_up; then
         echo "Ready: http://127.0.0.1:$PORT/v1"
         echo "OpenCode: $OPENCODE_MODEL"
@@ -459,9 +515,17 @@ PY
         tail -n 20 "$LOG" >&2
         exit 1
       fi
-      sleep 2
+      [ "$SECONDS" -lt "$deadline" ] || break
+      # Sushi and mtplx have no load call to wait on, so they are checked
+      # here; oMLX only gets here when its load answer was unclear.
+      sleep 0.5
     done
     echo "Timed out waiting for $NAME. See $LOG" >&2
+    # The router counts a failed start as stopped and frees its memory, so
+    # do not leave a daemon behind: it would hold that memory unaccounted
+    # and keep the port busy for the next start. 10 s keeps the launcher
+    # under the router's 300 s.
+    stop_pid "$pid" 10
     exit 1
     ;;
   stop)
@@ -471,9 +535,7 @@ PY
       # still stopped cleanly.
       pid=$(port_pid)
       if [ -n "$pid" ]; then
-        kill "$pid"
-        for _ in $(seq 1 30); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
-        kill -0 "$pid" 2>/dev/null && kill -9 "$pid"
+        stop_pid "$pid" 30
         echo "Stopped the ${ENGINE} server on port $PORT (pid $pid)."
       else
         echo "$NAME is not running."
