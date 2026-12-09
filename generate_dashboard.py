@@ -144,9 +144,18 @@ enhancer_records = [r for r in usage_records if r.get("purpose")]
 enhancer_done = [r for r in enhancer_records if r.get("status") == "done"]
 usage_records = [r for r in usage_records if not r.get("purpose")]
 
+# One person, several key names: the owner's laptop key ("Anlang"), his Mac
+# Mini key ("Anlang (Mac Mini)"), and that key renamed on 2026-12-09
+# ("Anlang Key") are the same person. Merged here so the website shows one
+# bar; the router's key names stay as they are. Add future aliases here.
+MERGE_KEYS = {"Anlang (Mac Mini)": "Anlang", "Anlang Key": "Anlang"}
+
+def merge_key(name):
+    return MERGE_KEYS.get(name, name)
+
 users = defaultdict(list)
 for r in usage_records:
-    users[r.get("key", "unknown")].append(r)
+    users[merge_key(r.get("key", "unknown"))].append(r)
 
 done_records = [r for r in usage_records if r.get("status") == "done"]
 queue_waits = []
@@ -311,7 +320,7 @@ for _entry, _fname in MEDIA_LOGS:
                 _t = _log_ts(_m.group(1))
                 _t0 = _start.pop(_m.group(2), None)
                 _secs = _t - _t0 if _t0 is not None else float(_m.group(3))
-                media_jobs.append((_entry, _owner.pop(_m.group(2)), _t, _secs))
+                media_jobs.append((_entry, merge_key(_owner.pop(_m.group(2))), _t, _secs))
 try:
     with open(f"{LOG_DIR}/comfy-usage.jsonl") as _f:
         for _line in _f:
@@ -320,7 +329,8 @@ try:
             except json.JSONDecodeError:
                 continue
             if _r.get("status") == "done" and _r.get("owner"):
-                media_jobs.append(("media-comfy", _r["owner"], float(_r.get("ts") or 0),
+                media_jobs.append(("media-comfy", merge_key(_r["owner"]),
+                                   float(_r.get("ts") or 0),
                                    float(_r.get("run_s") or 0)))
 except OSError:
     pass

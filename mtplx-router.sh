@@ -11,7 +11,7 @@
 #   usage    show usage statistics (last N days, per-user/model)
 #   key      manage remote API keys: key add NAME [--classes
 #            unrestricted,testing] | key classes NAME --classes ... |
-#            key rm NAME | key list
+#            key rm NAME | key disable NAME | key enable NAME | key list
 #   logs     follow ~/.mtplx/logs/mtplx-router.log
 #
 # The router itself listens on 127.0.0.1:8100 by default. OpenCode providers

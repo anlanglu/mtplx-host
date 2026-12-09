@@ -1993,7 +1993,12 @@ class KeyStore:
         self._mtime = mtime
 
     def lookup(self, presented: str) -> str | None:
-        """Return the key's name, or None. Constant-time on the hash."""
+        """Return the key's name, or None. Constant-time on the hash.
+
+        A key whose entry carries ``"disabled": true`` is skipped here, so
+        its requests are rejected like an unknown key's; ``key enable``
+        brings it back without changing the key value.
+        """
         if not presented:
             return None
         if self.admin and hmac.compare_digest(presented, self.admin):
@@ -2002,6 +2007,8 @@ class KeyStore:
         with self._lock:
             self._reload()
             for name, meta in self._keys.items():
+                if meta.get("disabled"):
+                    continue
                 stored = str(meta.get("hash", ""))
                 if stored and hmac.compare_digest(digest, stored):
                     return name
@@ -3668,6 +3675,16 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     assert hash_key("x") == hashlib.sha256(b"x").hexdigest()
     assert new_key().startswith(KEY_PREFIX)
 
+    # disabled keys: lookup skips them until re-enabled (the key value works
+    # again unchanged; only the flag moves)
+    ks4 = KeyStore("mtr_admin", loader=lambda: {
+        "off": {"hash": hash_key("k-off"), "disabled": True},
+        "on": {"hash": hash_key("k-on")},
+    })
+    assert ks4.lookup("k-off") is None
+    assert ks4.lookup("k-on") == "on"
+    assert ks4.lookup("mtr_admin") == "admin"
+
     # model classes: models without an entry are unrestricted; a key's
     # class grant gates which models it can use; admin/no-auth see all
     mc = ModelClassStore(loader=lambda: {"inkling": "testing",
@@ -3930,7 +3947,10 @@ def cmd_key(args: argparse.Namespace) -> int:
             meta = keys[name]
             grant = meta.get("classes")
             ctxt = ",".join(grant) if grant else "default"
-            print(f"{name:20s} {str(meta.get('created', '-')):12s} {ctxt:28s} {meta.get('label', '')}")
+            label = meta.get("label", "")
+            if meta.get("disabled"):
+                label = ("[disabled] " + label).strip()
+            print(f"{name:20s} {str(meta.get('created', '-')):12s} {ctxt:28s} {label}")
         return 0
 
     if not args.name:
@@ -3944,6 +3964,19 @@ def cmd_key(args: argparse.Namespace) -> int:
         keys.pop(args.name)
         save_keys(keys)
         print(f"revoked {args.name}")
+        return 0
+
+    if action in ("disable", "enable"):
+        # keep the entry (and its key value); only the flag moves
+        if args.name not in keys:
+            print(f"no such key: {args.name}", file=sys.stderr)
+            return 1
+        if action == "disable":
+            keys[args.name]["disabled"] = True
+        else:
+            keys[args.name]["disabled"] = False
+        save_keys(keys)
+        print(f"{'disabled' if action == 'disable' else 'enabled'} {args.name}")
         return 0
 
     # parse the class grant (used by both `add` and `classes`)
@@ -4086,7 +4119,8 @@ def main(argv: list[str] | None = None) -> int:
     s.set_defaults(func=cmd_usage)
 
     s = sub.add_parser("key", help="manage remote API keys")
-    s.add_argument("action", choices=("add", "rm", "list", "show", "classes"), nargs="?", default="list")
+    s.add_argument("action", choices=("add", "rm", "list", "show", "classes",
+                                      "disable", "enable"), nargs="?", default="list")
     s.add_argument("name", nargs="?")
     s.add_argument("--label", default="")
     s.add_argument("--classes", default="",
