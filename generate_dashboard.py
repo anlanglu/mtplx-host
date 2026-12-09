@@ -94,28 +94,38 @@ def hist(values, buckets, max_val):
     labels = [str(int(step * i)) for i in range(buckets)]
     return {"labels": labels, "values": counts}
 
-# Early router log records carry only model_id (no provider field).
-# Map those to the provider name so they don't land in a bogus "unknown"
-# bucket — they were really served by the mapped model.
-MODEL_ID_TO_PROVIDER = {
-    "mtplx-flash-next-bare-speed": "mtplx-flashnext",
-}
-
-# Requests that arrive without a provider prefix carry only the model id; map
-# every conf's MODEL_ID to its PROVIDER so they are not lumped under "unknown".
+# The models on the host today, from their confs: provider, model id, port.
+# A retired model is removed (its conf deleted), so every other provider in the
+# logs belongs to a retired model; they are all counted as one "retired" entry
+# (owner's call, 2026-12-08: one row instead of one per old model). Requests
+# that arrive without a provider prefix log the model id, sometimes in the
+# provider field; those map back to their model.
 import re as _re
-for _p in glob.glob(os.path.join(os.path.dirname(os.path.abspath(__file__)), "model-config", "*.conf")):
+RETIRED = "retired"
+CURRENT_PROVIDERS = set()
+MODEL_ID_TO_PROVIDER = {}
+PORT_TO_MODEL = {}
+for _p in sorted(glob.glob(os.path.join(os.path.dirname(os.path.abspath(__file__)), "model-config", "*.conf"))):
     _t = open(_p).read()
-    _m, _pr = _re.search(r'(?m)^MODEL_ID="?([^"\n]+)"?', _t), _re.search(r'(?m)^PROVIDER="?([^"\n]+)"?', _t)
-    if _m and _pr:
-        MODEL_ID_TO_PROVIDER.setdefault(_m.group(1), _pr.group(1))
+    _get = lambda k: (_re.search(r'(?m)^%s="?([^"\n]+)"?' % k, _t) or [None, None])[1]
+    _pr, _mid, _port, _name = _get("PROVIDER"), _get("MODEL_ID"), _get("PORT"), _get("NAME")
+    if _pr:
+        CURRENT_PROVIDERS.add(_pr)
+        if _mid:
+            MODEL_ID_TO_PROVIDER[_mid] = _pr
+        if _port:
+            PORT_TO_MODEL[int(_port)] = f"{_pr} ({_name or _pr})"
 
 def record_provider(r):
-    """Provider name for a usage record, tolerant of early logs."""
-    p = r.get("provider")
-    if p:
+    """The current model's provider for a usage record, "retired" for a model
+    that is gone, "unknown" when the record names no model at all."""
+    p = r.get("provider") or ""
+    if p in CURRENT_PROVIDERS:
         return p
-    return MODEL_ID_TO_PROVIDER.get(r.get("model_id") or "", "unknown")
+    mapped = MODEL_ID_TO_PROVIDER.get(p) or MODEL_ID_TO_PROVIDER.get(r.get("model_id") or "")
+    if mapped:
+        return mapped
+    return RETIRED if (p or r.get("model_id")) else "unknown"
 
 # ── load usage.jsonl ─────────────────────────────────────────────────────────
 
@@ -167,19 +177,10 @@ throughputs = [safe_float(r, "throughput") for r in done_records if safe_float(r
 
 # ── load request logs (per-model daemons) ──────────────────────────────────
 
-port_to_model = {
-    8000: "mtplx (9B)",
-    8001: "mtplx-27b (27B)",
-    8002: "mtplx-35b (35B)",
-    8003: "mtplx-inkling (2 Mini)",
-    8004: "mtplx-flashnext (125B)",
-    8007: "mtplx-sushi (Flash-Next Unc)",
-    8008: "mtplx-qwen4 (35B-A3B)",
-    8010: "mtplx-qwen4u (35B-A3B uncensored)",
-    8011: "mtplx-qwen4ou (35B-A3B OpenUncensored)",
-    8012: "mtplx-qwen4ou8 (35B-A3B OpenUncensored 8bit)",
-    8013: "mtplx-qwen35u (9B Uncensored)",
-}
+# Per-model speed comes from each daemon's own request log, for the models on
+# the host today. Ports of removed models are never reused, and their logs are
+# kept as history but left out here (their speed says nothing about today).
+port_to_model = PORT_TO_MODEL
 
 port_records = defaultdict(list)
 for fpath in glob.glob(f"{LOG_DIR}/request-log-*.jsonl"):
@@ -270,6 +271,49 @@ for r in done_records:
 
 sorted_hours = sorted(hourly_requests.keys())
 
+# ── media jobs (image, video, 3D) ────────────────────────────────────────────
+# These never pass through the router as requests (they only take a memory
+# lease), so usage.jsonl has none of them. Each service logs every job:
+# "job <id> queued at position N (key=<name>[, seed=N | , upscale xN])" and
+# "job <id>: running ..." (or "upscaling") and "job <id>: done (<path>, <secs>s)".
+# A finished job counts once, for its key. Its time is running -> done (the
+# logged secs count from the queue, so they include the wait).
+# The image log does not say which image model ran (H3 or Qwen), so images are
+# one entry. ComfyUI logs no per-job owner and is left out.
+MEDIA_LOGS = (("media-image", "launchd-image.log"),
+              ("media-video", "launchd-video.log"),
+              ("media-3d", "launchd-3d.log"))
+_JOB_QUEUED = _re.compile(r"^\S+ \S+ INFO job (\S+) queued at position \d+ "
+                          r"\(key=(.*?)(?:, seed=\d+|, upscale x\S+)?\)\s*$")
+_JOB_DONE = _re.compile(r"^(\S+ \S+,\d+) INFO job (\S+): done \(.*, ([0-9.]+)s\)\s*$")
+_JOB_RUNNING = _re.compile(r"^(\S+ \S+,\d+) INFO job (\S+): (?:running|upscaling)")
+_log_ts = lambda s: datetime.strptime(s, "%Y-%m-%d %H:%M:%S,%f").timestamp()
+media_jobs = []          # (entry, key name, finished epoch, seconds)
+for _entry, _fname in MEDIA_LOGS:
+    _owner, _start = {}, {}
+    try:
+        _f = open(f"{LOG_DIR}/{_fname}", errors="replace")
+    except OSError:
+        continue
+    with _f:
+        for _line in _f:
+            if " INFO job " not in _line:
+                continue
+            _m = _JOB_QUEUED.match(_line)
+            if _m:
+                _owner[_m.group(1)] = _m.group(2)
+                continue
+            _m = _JOB_RUNNING.match(_line)
+            if _m:
+                _start[_m.group(2)] = _log_ts(_m.group(1))
+                continue
+            _m = _JOB_DONE.match(_line)
+            if _m and _m.group(2) in _owner:
+                _t = _log_ts(_m.group(1))
+                _t0 = _start.pop(_m.group(2), None)
+                _secs = _t - _t0 if _t0 is not None else float(_m.group(3))
+                media_jobs.append((_entry, _owner.pop(_m.group(2)), _t, _secs))
+
 # ── per-user stats ───────────────────────────────────────────────────────────
 
 user_stats = {}
@@ -300,7 +344,18 @@ for uname, urecs in users.items():
         "avg_duration": sum(u_durations) / len(u_durations) if u_durations else 0,
         "queue_wait_p50": percentile(u_queue_waits, 50) if u_queue_waits else 0,
         "models_used": dict(u_models),
+        "media_jobs": 0,
     }
+for _entry, _name, _t, _secs in media_jobs:
+    us = user_stats.setdefault(_name, {
+        "total_requests": 0, "total_output_tokens": 0, "total_prompt_tokens": 0,
+        "total_tokens": 0, "avg_duration": 0, "queue_wait_p50": 0,
+        "models_used": {}, "media_jobs": 0,
+    })
+    us["models_used"][_entry] = us["models_used"].get(_entry, 0) + 1
+    us["media_jobs"] += 1
+for us in user_stats.values():
+    us["total_use"] = us["total_requests"] + us["media_jobs"]
 
 # ── per-provider stats (from router "done" records) ─────────────────────────
 
@@ -321,6 +376,13 @@ for m, ms in model_stats.items():
         "avg_duration": sum(d) / len(d) if d else 0,
         "total_output": sum(ms["output_tokens"]),
     }
+for _entry, _ in MEDIA_LOGS:
+    _secs = [x[3] for x in media_jobs if x[0] == _entry]
+    if _secs:
+        model_summary[_entry] = {
+            "count": len(_secs), "avg_duration": sum(_secs) / len(_secs), "total_output": 0,
+            "media": True, "job_p50": percentile(_secs, 50),
+        }
 
 # ── assemble the stats.json payload ─────────────────────────────────────────
 
@@ -361,14 +423,19 @@ def make_aliases(names):
         out[n] = a if seen[a] == 1 else f"{a}{seen[a]}"
     return out
 
-user_alias = make_aliases(sorted(user_stats, key=lambda u: -user_stats[u]["total_requests"]))
+user_alias = make_aliases(sorted(user_stats, key=lambda u: -user_stats[u]["total_use"]))
 
-# Users, ordered by request volume (the table + bar charts iterate in this order)
-for uname in sorted(user_stats, key=lambda u: -user_stats[u]["total_requests"]):
+# Users, ordered by chat requests plus media jobs (the bar chart iterates in this order)
+for uname in sorted(user_stats, key=lambda u: -user_stats[u]["total_use"]):
     us = user_stats[uname]
     data["users"][user_alias[uname]] = {
         "label": user_alias[uname],
         "requests": us["total_requests"],
+        "jobs": us["media_jobs"],
+        "total": us["total_use"],
+        # chat requests per model ("retired" for removed models) and media jobs
+        # per service, for the bar's colour segments
+        "byModel": dict(sorted(us["models_used"].items(), key=lambda kv: -kv[1])),
         "out": fmt_tokens(us["total_output_tokens"]),
         "prompt": fmt_tokens(us["total_prompt_tokens"]),
         "avgDur": fmt_time(us["avg_duration"]),
@@ -394,7 +461,9 @@ for port in sorted(port_metrics):
 data["modelSections"] = {
     "volume": {
         "order": sorted(model_summary, key=lambda m: -model_summary[m]["count"]),
-        "by": {m: {"count": model_summary[m]["count"], "out": fmt_tokens(model_summary[m]["total_output"])}
+        "by": {m: {"count": model_summary[m]["count"], "out": fmt_tokens(model_summary[m]["total_output"]),
+                   **({"media": True, "jobP50": fmt_time(model_summary[m]["job_p50"])}
+                      if model_summary[m].get("media") else {})}
                for m in model_summary},
     },
     "duration": {
@@ -519,10 +588,13 @@ for m, recs in ctx_by_model.items():
               if safe_int(r, "real_prompt") > 0 and safe_int(r, "est_prompt") > 0]
     cached = sum(safe_int(r, "real_cached") for r in recs)
     real_total = sum(safe_int(r, "real_prompt") for r in recs)
+    # "retired" mixes several old models: their limits differ, so it has none
+    if m == RETIRED:
+        limit = None
     ctx_models[m] = {
         "n": len(recs), "limit": limit,
         "p50": int(percentile(sizes, 50)), "p95": int(percentile(sizes, 95)), "max": max(sizes),
-        "over80": sum(1 for c in sizes if c >= 0.8 * limit),
+        "over80": sum(1 for c in sizes if c >= 0.8 * limit) if limit else None,
         "cachePct": round(100 * cached / real_total, 1) if real_total else None,
         "estRatio": round(percentile(ratios, 50), 2) if ratios else None,
         "buckets": ctx_buckets(recs),

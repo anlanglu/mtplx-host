@@ -20,8 +20,7 @@ every 10 minutes. Host shell: `mtplx` and `brew` are not on the SSH PATH —
   image/video/3D leases and other resident weights — a model's resident
   footprint (not its file size) is what matters; MLX packs stream weights
   via mmap, so a quant larger than free RAM can still run.
-- Engine: `mtplx` (default) serves the known Qwen3.x archs; `sushi`
-  (`ENGINE=sushi`) for Sushi-native affine packs (`qwen4_exp`); `omlx`
+- Engine: `mtplx` (default) serves the known Qwen3.x archs (Inkling); `omlx`
   (`ENGINE=omlx`, jundot/omlx, port-scoped daemons) for brand-new archs —
   it added `qwen4_moe` day one. Prefer a quant the target engine explicitly
   supports (for oMLX, oQ builds; verify exotic quants load BEFORE writing
@@ -30,7 +29,7 @@ every 10 minutes. Host shell: `mtplx` and `brew` are not on the SSH PATH —
   fit the 100 GB budget: use a community MLX/oQ quant of the same model and
   verify its `base_model` tag, and that its `.py` files hash-match a pack you
   already approved for `trust_remote_code` (qwen4ou was added this way).
-- Naming convention: key = short (`qwen4u`), `MODEL_ORG`/`PACK` = HF org +
+- Naming convention: key = short (`qwen4ou`), `MODEL_ORG`/`PACK` = HF org +
   repo, pack dir on host = `~/.mtplx/models/<ORG>--<PACK>`, provider =
   `mtplx-<key>`, model id = lowercase `mtplx-<something>`, display name =
   human name.
@@ -38,11 +37,11 @@ every 10 minutes. Host shell: `mtplx` and `brew` are not on the SSH PATH —
 ## 2. Port
 
 Allocate the next free port above the media services. In use:
-8000 9B, 8001 27B, 8002 35B, 8003 inkling, 8004 flashnext, 8005 video
-service, 8006 image service, 8007 sushi, 8008 qwen4, 8009 3D service,
-8010 qwen4u, 8011 qwen4ou, 8012 qwen4ou8, 8013 qwen35u (retired), 8100 router,
-8199 static site. Next free: **8014+**. (`setup/newhost.py` starter confs also
-count up from 8013, skipping ports in use.)
+8003 inkling, 8005 video service, 8006 image service, 8008 qwen4, 8009 3D
+service, 8011 qwen4ou, 8012 qwen4ou8, 8100 router, 8199 static site. Ports of
+removed models (8000-8002, 8004, 8007, 8010, 8013) are not reused, so old logs
+(`request-log-<port>.jsonl`) never mix two models. Next free: **8014+**.
+(`setup/newhost.py` starter confs also count up from 8013, skipping ports in use.)
 Verify on the host: `lsof -iTCP:<port> -sTCP:LISTEN`.
 
 ## 3. Download the weights
@@ -137,7 +136,7 @@ KV_KIB MAX_OUTPUT`. Optional: `MODEL_ORG` (HF org, default Youssofal),
 `VISION` (no = router refuses image input; also mark the provider in the installers'
 `TEXT_ONLY` set), `FAST_LANE` (yes = the always-loaded fast lane, at most one model;
 see the router docstring; no model uses it since the 9B was retired on 2026-12-08), `ENGINE` (`mtplx` default |
-`sushi` | `omlx`), `CHECK_FILES` (must-exist files, completion marker LAST),
+`omlx`), `CHECK_FILES` (must-exist files, completion marker LAST),
 `CHECK_DOWNLOAD`, `NOTE`, `OMLX_MEMORY_GUARD_GB`, `TRUST_REMOTE_CODE`
 (`yes` = oMLX may run the pack's own Python; see the oMLX section), `MTP` (oMLX only:
 `yes`/`no` = multi-token prediction; oMLX leaves it off unless told, even for "-mtp"
@@ -147,8 +146,8 @@ and measure memory with it on: on the Qwen4 packs it adds under 1 GB loaded but 
 at 250k tokens, and makes four simultaneous requests about a quarter slower in total while
 one request alone is 13-20% faster on prose. Benchmark both ways with
 `bench.py <key> --set MTP=no --tag _mtpoff`), plus launcher-required
-`SCHED_MODE PROFILE DEPTH`. Copy `flashnext.conf` (mtplx) / `sushi.conf` /
-`qwen4.conf` (omlx) as the template.
+`SCHED_MODE PROFILE DEPTH`. Copy `inkling.conf` (mtplx) / `qwen4ou.conf` (omlx)
+as the template.
 
 Memory numbers: `BASE_GB` = resident under load, `KV_KIB` = KiB per token —
 measure with the context ladder (`benchmark/run.sh all`, `fit.py`) and put
@@ -184,7 +183,8 @@ failed command; give every command that can fail early an `|| ...`.
   **router restart is required** for a new conf.
 - Add `PROVIDER` to `DISPLAY_NAMES` (used by `/all_models` and the
   dashboard).
-- `generate_dashboard.py`: add the port to `port_to_model`.
+- `generate_dashboard.py` needs nothing: it reads ports and providers from the
+  confs, and counts any provider without a conf as "retired".
 - Selftest asserts are dynamic (`set(BY_KEY)`-derived) but still run it:
   `./mtplx-router.sh selftest` on the host (runs offline, safe anytime).
 - Restart only in a window where `/router/status` (admin key,
@@ -199,7 +199,7 @@ failed command; give every command that can fail early an `|| ...`.
 `~/.mtplx/model-classes.json` on the host (NOT in git — edit live, it
 hot-reloads, no restart): new model goes in `"testing"` (every default key)
 or `"restricted"` (explicitly granted keys only — that's the uncensored
-class, see sushi). Default grant for new keys is `unrestricted,testing`.
+class, see qwen4ou). Default grant for new keys is `unrestricted,testing`.
 Models absent from the file are `unrestricted`. CLI: `./mtplx-router.sh
 model set <key> <class>` / `model list`.
 
@@ -241,8 +241,7 @@ Every touchpoint, in BOTH `mtplx-client-install.sh` and
    `.ps1` a 3-tuple `(prefix, name, fallback)` — keep the shared strings
    identical)
 5. CONTEXT map (`"<provider>": <context window>`)
-6. `PREFERRED` list (new models go after their siblings; deprecated ones
-   stay last)
+6. `PREFERRED` list (new models go after their siblings)
 
 Then: bump `INSTALLER_VERSION` in the `.sh` only (`YYYY-MM-DD-HHMM`),
 `bash -n` both, confirm the `.ps1` still starts with the UTF-8 BOM
@@ -305,6 +304,31 @@ key granted that class before it will serve them.
   includes the model with the right `access`/`need_gb`.
 - Memory: router `status` shows the measured `base`; compare with conf and
   fix the conf if the measured value is much higher.
+
+## 12. Retiring a model
+
+Owner's rule (2026-12-08): a retired model is **removed**, not kept around
+admin-only. The `deprecated` class is only for the few days before removal.
+Check first that nothing depends on it (`git grep` the key, provider and
+model id in all three repos; the image service's `REVIEW_MODELS`). Then:
+
+- `mtplx-host`: delete the conf; drop it from `DISPLAY_NAMES` and
+  `setup/model-classes.default.json`; fix any selftest that names it (they
+  use inkling / qwen4 / qwen4ou / qwen4ou8); README models table and its
+  section. Router restart when idle (specs load at start).
+- Installers: drop it from lists 2-6 above, and add its provider to
+  `RETIRED_PROVIDERS` in both installers. That list keeps old OpenCode configs
+  readable (the base URL and key can still be found in an old provider entry)
+  and lets `--update` delete the stale entry. Release a new installer (step 10).
+- Website: drop its `cast-i` card, its `usage.js` `MODELS` entry and its
+  `app.css` colour (the Usage tab shows it under "Retired" automatically),
+  and its `learn.js` simulator entry.
+- Host, after the router restart: delete `~/.mtplx/models/<org>--<pack>`
+  (and any copy in `~/.cache/huggingface/hub`), its
+  `~/.mtplx/omlx-models/<key>` dir, its `~/.omlx/model_settings.json` entry,
+  its `~/.mtplx/model-classes.json` entry, its fetch scripts in `~/.mtplx`,
+  and any launchd job that only served it. Keep `usage.jsonl` and the
+  `request-log-<port>.jsonl` files: they are the usage history.
 
 ## Gotchas
 

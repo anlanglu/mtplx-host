@@ -64,8 +64,9 @@ COMFY_START_CMD = "{python} main.py --listen 127.0.0.1 --port {port} --use-pytor
 # launchd services that belong to a stack (the rest are always installed)
 SERVICE_STACK = {"image": "image", "video": "video", "3d": "3d", "comfy-mcp": "comfy",
                  "tasks-mcp": "chat"}
-# watch ports 8001/8002, which belonged to retired models
-SKIP_SERVICES = {"tps-8001", "tps-8002"}
+# launchd services never installed on a new host (the tps-8001/8002 watchers for
+# retired models were here until their plists were removed, 2026-12-08)
+SKIP_SERVICES: set[str] = set()
 # services that read model files: their launchd job waits for an external data drive
 GUARDED_SERVICES = {"router", "image", "video", "3d", "comfy-mcp"}
 # Funnel routes: path, target, stack (None = always)
@@ -775,8 +776,6 @@ def install_base(plan: Plan) -> None:
         if pys and subprocess.run([str(pys[-1]), "-c", "import xgrammar"],
                                   capture_output=True).returncode != 0:
             run([pys[-1], "-m", "pip", "install", "-q", "xgrammar"], quiet=True)
-    if "sushi" in engines and not brew_has("sushi"):
-        brew("install", "beamivalice/tap/sushi")
     if subprocess.run(["/usr/bin/python3", "-c", "import cryptography"],
                       capture_output=True).returncode != 0:
         run(["/usr/bin/python3", "-m", "pip", "install", "--user", "-q", "cryptography"], quiet=True)

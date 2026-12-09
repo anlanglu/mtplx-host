@@ -2,7 +2,7 @@
 
 ## Overview
 
-Eleven local MTPLX models run on a 128 GB MacBook via a FIFO RAM queue/router
+Four local models run on a 128 GB MacBook via a FIFO RAM queue/router
 (port 8100), exposed over Tailscale. Each remote user runs their own OpenCode
 so only prompts and token streams cross the wire (~1.2 MB/s upload).
 
@@ -10,30 +10,25 @@ so only prompts and token streams cross the wire (~1.2 MB/s upload).
 
 | Provider ID | Model | Session Bank |
 |---|---|---|
-| `mtplx` | Qwen3.5 9B *(retired)* | 6 GB |
-| `mtplx-27b` | Qwen3.8 27B *(retired)* | 8 GB |
-| `mtplx-35b` | Qwen3.6 35B-A3B *(retired)* | 6 GB |
 | `mtplx-inkling` | Inkling 2 Mini | 6 GB |
-| `mtplx-flashnext` | Qwen3.8 Flash-Next 125B-A6B *(retired)* | 6 GB |
-| `mtplx-sushi` | Qwen3.8 Flash-Next Uncensored 125B-A6B *(retired)* | 6 GB |
 | `mtplx-qwen4` | Qwen4 35B-A3B *(unrestricted: every key)* | 6 GB |
-| `mtplx-qwen4u` | Qwen4 35B-A3B Uncensored *(retired)* | 6 GB |
 | `mtplx-qwen4ou` | Qwen4 35B-A3B OpenUncensored *(restricted; the installer's default)* | 6 GB |
 | `mtplx-qwen4ou8` | Qwen4 35B-A3B OpenUncensored 8-bit *(restricted)* | 6 GB |
-| `mtplx-qwen35u` | Qwen3.5 9B Uncensored, was the fast lane *(retired)* | none |
 
-**Fast lane: retired with the 9B on 2026-12-08.** The owner found the 9B no
-faster in use than qwen4ou and much weaker. The benchmarks agree: qwen4ou
-decodes ~202 tok/s to the 9B's ~101 and prefills faster too; the 9B's only edge
-was that it never needed a load. `qwen35u` is now `deprecated` (admin key only)
-with `FAST_LANE=no`, so it loads on demand like any retired model. No conf sets
-`FAST_LANE=yes` any more; the mechanism below stays in the router for a future
-model, and `_fast_lane_selftest` tests it on a stand-in (the smallest model).
+**Retired models are removed (2026-12-08, owner's rule).** The 9B, 27B, 35B,
+Flash-Next, Flash-Next Uncensored (Sushi), Qwen4 Uncensored and the 9B
+Uncensored fast lane are gone: confs, weights, the Sushi engine branch and their
+launchd jobs. Their usage history stays in the logs and shows on the website as
+one "Retired" entry. Their ports (8000-8002, 8004, 8007, 8010, 8013) are not
+reused. Their benchmark results stay in `benchmark/results/` for reference.
+How to remove a model: `skills/adding-a-model/SKILL.md`, "Retiring a model".
 
-**Fast lane (`qwen35u`, 2026-12-07 to 12-08):** `lukey03/Qwen3.5-9B-abliterated-MLX-4bit` (5.0 GB,
-4-bit, text only, port 8013, conf `qwen35u.conf`, engine
-oMLX, no `.py` files). A conf with `FAST_LANE=yes` changes how the
-router treats that model:
+**Fast lane (none since 2026-12-08).** The 9B Uncensored (`qwen35u`) was the
+fast lane for a day; the owner found it no faster in use than qwen4ou and much
+weaker (qwen4ou decodes ~202 tok/s to its ~101; its only edge was never needing
+a load), and it was removed. The mechanism stays in the router for a future
+model, and `_fast_lane_selftest` tests it on a made-up 9 GB stand-in. A conf
+with `FAST_LANE=yes` changes how the router treats that model:
 - It is loaded whenever nothing big is waiting and it fits with 8 GB to spare,
   and it is never stopped for being idle.
 - Its requests may go ahead of the FIFO queue, but only into memory that the
@@ -42,12 +37,10 @@ router treats that model:
   is unloaded first, if that alone makes room. If it is busy, the router waits
   for it rather than unloading a bigger model. If unloading it would not be
   enough, it stays loaded and the others go first.
-- Model loads and unloads now run on a worker thread, one at a time, so the
-  fast lane (and any request to a loaded model) keeps being admitted while
-  another model loads.
+- Model loads and unloads run on a worker thread, one at a time, so requests
+  to a loaded model keep being admitted while another model loads.
 The rules are in the router's docstring and `_victim`/`_fast_jump`/
-`_fast_reload_ok`, with tests in `_fast_lane_selftest`. The download script on
-the host is `~/.mtplx/q35a-fetch.sh`.
+`_fast_reload_ok`, with tests in `_fast_lane_selftest`.
 
 **Chat first (media leases, 2026-12-08):** image, video, 3D and ComfyUI jobs
 let chat go ahead. Before this, an image job took the memory in the few seconds
@@ -56,8 +49,8 @@ plus reloading the 56 GB default model (~12 s).
 - Queued chat requests are served before a queued lease, even ones that arrived
   after it.
 - A lease does not unload a chat model that finished a request in the last 30 s
-  (`CHAT_GRACE_S`). 96% of the pauses on qwen4ou were shorter than that. The fast
-  lane gets no grace: it reloads in ~8 s.
+  (`CHAT_GRACE_S`). 96% of the pauses on qwen4ou were shorter than that. A
+  fast-lane model, if one is set, gets no grace.
 - Both rules end once the lease has waited 3 min (`LEASE_YIELD_S`). From then on
   it is FIFO by arrival, as before, so a chat never waits longer than it used to.
   Media jobs wait longer instead.
@@ -96,21 +89,15 @@ re-checking on a timer wherever there is an event to wait for:
   counts a failed start as stopped and frees its memory, so a leftover daemon
   held memory nobody accounted for. It also kept the port busy, so every later
   start failed with "Port … is busy" (2026-12-04).
-- Sushi and MTPLX engines have no load call to wait on: checked every 0.5 s
+- The MTPLX engine has no load call to wait on: checked every 0.5 s
   (was 2 s).
 
 The old timers cost ~0.5 s per oMLX load and ~0.5 s per stop (router and model
 logs, 12-05..08: 1,068 loads; the daemon takes ~1.5 s to shut down).
 
-**Sushi:** `yomie4343`'s uncensored checkpoint is a Sushi-native affine pack
-(`qwen4_exp`) that mtplx 2.13.3 cannot load, so `sushi.conf` sets
-`ENGINE=sushi` and `mtplx-serve.sh` launches it with the Sushi engine
-(`brew install beamivalice/tap/sushi`, verified on 1.8.1; ~2 min load, ~61 GB,
-with the vision tower, port 8007).
-
 **Qwen4:** Qwen's first open Qwen4 checkpoint (35B MoE, 3B active, 20B n-gram
-PLE, MTP, vision) is architecture `qwen4_moe`, which neither mtplx 2.13.3 nor
-sushi 1.9.0 can load; oMLX (`jundot/omlx`) added it day-one, so
+PLE, MTP, vision) is architecture `qwen4_moe`, which mtplx 2.13.3 cannot
+load; oMLX (`jundot/omlx`) added it day-one, so
 `qwen4.conf` sets `ENGINE=omlx` (the Qwen4 packs ship their own tokenizer code, so the confs set `TRUST_REMOTE_CODE=yes`, and oMLX's Python needs `pip install xgrammar` via `/opt/homebrew/Cellar/omlx/<ver>/libexec/bin/python3.11 -m pip`; repeat after `brew upgrade omlx`) and the launcher learned an omlx branch: one
 oMLX daemon per model via a private scan dir under
 `~/.mtplx/omlx-models/<model>/`, loopback bind, and readiness = the admin
@@ -118,18 +105,13 @@ API reporting the pack loaded (oMLX lazy-loads and evicts under memory
 pressure). Pack: `mlx-community/Qwen4-35B-A3B-oQ6e-mtp` (48.7 GB, port 8008,
 class `testing`). Install: `brew tap jundot/omlx https://github.com/jundot/omlx
 && brew install jundot/omlx/omlx --with-custom-kernel` (custom kernels are
-required for Qwen4's fast paths). Memory numbers in both qwen confs are
-provisional until measured with `benchmark/run.sh`. A second Qwen4 pack —
-`Shiftedx/Qwen4-35B-A3B-MLX-4bit-Abliterated` (32 GB uncensored ablation,
-class `restricted` like sushi, port 8010, conf `qwen4u.conf`) — reuses the
-same engine branch; its 4-bit affine-group-64 quant is NOT an oQ build, so
-confirm oMLX loads it before trusting the conf (see the conf header).
-A third, `vanch007/Qwen4-35B-A3B-Uncensored-oQ6e-mtp` (48.7 GB, port 8011, conf
+required for Qwen4's fast paths). Memory numbers in the confs are measured
+(`benchmark/run.sh`). A second pack, `vanch007/Qwen4-35B-A3B-Uncensored-oQ6e-mtp` (48.7 GB, port 8011, conf
 `qwen4ou.conf`, class `restricted`), is the oQ6e MLX port of the
 OpenUncensored team's ablation (their own repo is 113.6 GB BF16, over the router
 budget). It needs the same engine setup, including `TRUST_REMOTE_CODE=yes` and
 xgrammar in oMLX's Python; its Python files are byte-identical to the
-mlx-community qwen4 pack. A fourth, `zviratko/Qwen4-35B-A3B-Uncensored-oQ8e-mtp`
+mlx-community qwen4 pack. A third, `zviratko/Qwen4-35B-A3B-Uncensored-oQ8e-mtp`
 (62.05 GB, port 8012, conf `qwen4ou8.conf`, class `restricted`), is zviratko's
 oQ8e mixed-precision rebuild of the same OpenUncensored checkpoint — ~13 GB
 larger than the oQ6e packs, sized from the 2026-12-05 benchmark (BASE 68 / KV
@@ -138,9 +120,6 @@ larger than the oQ6e packs, sized from the 2026-12-05 benchmark (BASE 68 / KV
 oQ6e siblings' — the bandwidth cost of 8-bit weights. The vision tower is
 retained at BF16; an image request was verified through the router on
 2026-12-05.
-
-Flash-Next (and Sushi) take most of the memory budget and evict other models —
-the first request triggers a brief 503 on the other models. That's expected.
 
 ### Image generation (host-side job service)
 
@@ -178,10 +157,9 @@ drafts and edits; low seed-to-seed variety):
   optional `model`. Reply `{model, review, truncated, cached?}`. Not a queue job: no MLX lock
   or lease; the router queues the one chat turn itself (600 s timeout, which covers a cold load).
   - **Models.** Only vision models that passed the host check (2026-12-06: colours of two
-    halves, reading "HOTEL 42", a small yellow circle; `benchmark/vision_check.py`) and are not
-    retired: Qwen4 OpenUncensored (54 GB, the default chat model), Qwen4 (58 GB), Qwen4
-    OpenUncensored 8-bit (68 GB); `REVIEW_MODELS` in `mtplx-image-service.py`. (Qwen4
-    Uncensored and Sushi also passed but are retired.) Without `model`, the service uses one
+    halves, reading "HOTEL 42", a small yellow circle; `benchmark/vision_check.py`): Qwen4
+    OpenUncensored (56 GB, the default chat model), Qwen4 (58 GB), Qwen4 OpenUncensored 8-bit
+    (68 GB); `REVIEW_MODELS` in `mtplx-image-service.py`. Without `model`, the service uses one
     that is **already loaded** (no load, no eviction; usually the caller's own chat model), else
     one that is loading, else the **smallest**. Add a model only after it passes the same check
     (`python3 benchmark/vision_check.py <model id>` on the host: one image, one-line answer).
@@ -744,20 +722,20 @@ New models should be added to `testing` or `restricted` with `model set`. Key gr
 in `~/.mtplx/router-keys.json` (`classes` per key entry; keys without a
 grant default to `unrestricted` + `testing`). The admin key and `--no-auth`
 bypass class gating. As of 2026-12-08: `qwen4`, `inkling` unrestricted; `qwen4ou`,
-`qwen4ou8`, image, video, 3D, comfy restricted; `9b`, `27b`, `35b`, `flashnext`, `sushi`,
-`qwen4u`, `qwen35u` deprecated (retired: admin key only). Run `./mtplx-router.sh model list` for the current
+`qwen4ou8`, image, video, 3D, comfy restricted. `deprecated` is only for the few days
+before a retired model is removed. Run `./mtplx-router.sh model list` for the current
 assignment (the live `~/.mtplx/model-classes.json` is not in git).
 
 ### Model daemons
 
-All six model launchers live in one script; per-model settings live in
+Every model daemon is started by one script; per-model settings live in
 `model-config/<model>.conf`:
 
 ```bash
-./mtplx-serve.sh 9b start          # start a model (args from its conf)
-./mtplx-serve.sh 27b status        # check one daemon
-./mtplx-serve.sh 35b parallel=off  # start with 1 decode (serial)
-./mtplx-serve.sh flashnext session-cache=16 parallel=agent
+./mtplx-serve.sh qwen4ou start       # start a model (args from its conf)
+./mtplx-serve.sh qwen4 status        # check one daemon
+./mtplx-serve.sh inkling parallel=off  # start with 1 decode (serial; mtplx engine)
+./mtplx-serve.sh inkling session-cache=16 parallel=agent
 ```
 
 The router normally starts and stops models on its own; use these commands
@@ -765,8 +743,8 @@ only to intervene manually. Each conf declares its memory estimate
 (`BASE_GB` for weights plus runtime overhead, `KV_KIB` per token, plus
 `PARALLEL`/`CONTEXT_WINDOW`); the router and the launcher both read those
 numbers instead of hardcoding any per-model rule. The figures come from the
-benchmark below, so Flash-Next reserves 87 GB (+ KV) against the router's
-100 GB budget and nothing else fits beside it; that falls out of the
+benchmarks below, so qwen4ou8 reserves 68 GB (+ KV) against the router's
+100 GB budget and no other chat model fits beside it; that falls out of the
 estimates, and you stop the other daemons first only if memory gets tight.
 The router never lowers a model's configured base to its idle footprint: the
 conf value is the footprint under load.
@@ -782,12 +760,11 @@ were started directly from a scratch copy of the launcher with
 
 | Model | Idle GB | Peak GB at 8k / 64k / 250k | Prefill tok/s (8k / 128k) | Decode tok/s (short / after 30k) | Retrieval | Context now |
 |---|---|---|---|---|---|---|
-| `mtplx` Qwen3.5 9B | 10.1 | 14 / 22 / 34 | 2999 / 1642 | 160.2 / 124.1 | ok to 197k, failed at 247k | 128k |
-| `mtplx-27b` Qwen3.8 27B | 23.3 | 32 / 42 / 60 | 806 / 495 | 76.8 / 52.9 | ok to 247k | 128k |
-| `mtplx-35b` Qwen3.6 35B-A3B | 30.3 | 35 / 39 / 50 | 4410 / 1953 | 176 / 131.3 | ok to 247k | 256k |
 | `mtplx-inkling` Inkling 2 Mini | 21.7 | 30 / 36 / 45 | 2322 / 1817 | n/a (output is buffered) | ok to 247k (reasons first, needs ~800 answer tokens) | 192k |
-| `mtplx-flashnext` Flash-Next | 75.5 | 85 / 93 / 99 | 1861 / 1652 | 128.6 / 109.2 | ok to 247k | 96k |
-| `mtplx-sushi` Sushi | 67.0 | 70 / 71 / 76 | 2422 / 1913 | 146 / 135.3 | ok to 247k | 256k |
+
+The same run covered the models since removed (9B, 27B, 35B, Flash-Next,
+Sushi); their rows are in `benchmark/results/M5Max-128GB/`. The Qwen4 family
+was measured on 2026-12-05 (numbers in each conf's header).
 
 Findings:
 
@@ -799,16 +776,10 @@ Findings:
   both stay above every measured peak. Three concurrent 32k requests peak
   well below three times one request (the prefill working memory is shared).
 - The prefix cache works: a follow-up turn on a ~30k-token conversation starts
-  in 0.2-0.5 s, a cold 30k prompt takes 13 s (9B), 15 s (Sushi), 42 s (27B).
-  The 27B keeps only its latest conversation hot, so going back to an earlier
-  one re-prefills (~40 s per 30k tokens); the 9B and Sushi kept it.
-- The 27B is a dense model: prefill is 365-800 tok/s, so a cold 128k prompt takes
-  about 4 minutes and 250k about 11. It stays at 128k. Flash-Next is capped at
-  96k because the measured peak reaches 96 GB at 126k and a larger window
-  would reserve more than the whole 100 GB budget for one request. The
-  9B lost the planted code at 247k, so it stops at 128k.
-- Decode slows 7-31% with 30k tokens in the cache (27B: 77 to 53 tok/s).
-- Sushi memory is nearly flat: 67 GB idle, 76 GB at a 247k prompt.
+  in 0.2-0.5 s, while a cold 30k prompt took 13-42 s depending on the model.
+- A window is capped where the measured peak would reserve more than the
+  whole budget for one request, or where the planted code was lost.
+- Decode slows 7-31% with 30k tokens in the cache.
 
 #### Re-running the benchmark (new host, new models, new engine)
 
@@ -821,7 +792,7 @@ results.
 ```bash
 benchmark/run.sh quick        # 1k-64k ladder on every conf: sanity check, ~1 h
 benchmark/run.sh              # the full ladder to ~250k tokens, all confs (hours)
-benchmark/run.sh 9b,27b       # only some confs
+benchmark/run.sh qwen4,inkling  # only some confs
 benchmark/run.sh media        # image + 3D jobs: peak memory, time, lease size
 benchmark/run.sh fit          # recompute recommendations from stored results
 benchmark/run.sh apply        # ...and rewrite BASE_GB / KV_KIB / CONTEXT_WINDOW
@@ -841,7 +812,7 @@ under 5 minutes cold. Knobs: `--budget`, `--headroom`, `--max-cold-s`;
 per-model hard caps and reasoning-model handling are in `benchmark/caps.json`.
 The 2026-12-02 numbers above were hand-fitted before `fit.py` existed; running
 it on the stored results reproduces the same context windows and bases within
-about 2 GB (it is slightly more conservative for the 9B and Flash-Next).
+about 2 GB.
 
 Checklist when moving to a new computer:
 
@@ -997,6 +968,22 @@ computer works: edit + push, and the `com.anlanglu.mtplx-sync` job
 (`sync-website.sh`, every 10 min) hard-resets both checkouts to origin and
 re-runs the generator. Generated output is never committed, so refreshes
 don't churn git history.
+
+What the Usage tab counts (2026-12-08):
+- **Chat requests** come from the router's `usage.jsonl`, one per finished
+  request, under the model's provider. A provider with no conf is a removed
+  model and counts under one **"retired"** entry (grey). Retiring a model
+  needs no change here: deleting its conf moves its history into "retired".
+- **Image, video and 3D jobs** come from the services' own logs
+  (`launchd-image.log`, `launchd-video.log`, `launchd-3d.log`), because they
+  never pass through the router as requests. A job counts once, when it is
+  done, for the key that queued it. Its time runs from its "running" line to
+  "done", so the queue wait is left out. The image log does not record H3 vs
+  Qwen, so images are one entry. ComfyUI jobs are not counted: the wrapper
+  logs no owner per job.
+- **Who is using it** splits each person's bar by model in the Models chart's
+  colours (chat models, then images / video / 3D, then retired), from
+  `users.<alias>.byModel`. A bar's length is chat requests plus media jobs.
 
 > **Note:** Static file serving on the Tailscale `serve` route works on the
 > current build (verified for `/status` and `/mtplx-install`); if it ever

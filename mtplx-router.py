@@ -14,8 +14,8 @@ the daemons and makes one decision per request:
         no  -> leave it at the front of a strict FIFO queue, evict idle
                models, and admit it once enough memory is free
 
-Strict FIFO is deliberate: a 78 GiB Flash-Next request cannot be starved by a
-steady stream of 9B requests, because later requests are not admitted while an
+Strict FIFO is deliberate: a 68 GB qwen4ou8 request cannot be starved by a
+steady stream of Inkling requests, because later requests are not admitted while an
 earlier one is waiting.
 
 One exception is the fast lane: a small model whose conf sets FAST_LANE=yes.
@@ -25,9 +25,9 @@ for other work and fits beside the whole fast lane once that work ends. Whenever
 or a media lease) is short of memory, the fast model takes no new requests, is
 the first model unloaded, and a busy fast model is waited for rather than
 unloading a bigger model. It is reloaded once nothing big is waiting. No model
-uses it since 2026-12-08: the 9B fast lane (qwen35u) was retired, being no
-faster than qwen4ou once loaded and much weaker. The mechanism stays for a
-future model.
+uses it since 2026-12-08: the 9B fast lane (qwen35u) was retired and removed,
+being no faster than qwen4ou once loaded and much weaker. The mechanism stays
+for a future model.
 
 Media leases (image, video, 3D, ComfyUI) let chat go first: queued chat
 requests are served before a lease, and a lease does not unload a chat model
@@ -53,7 +53,7 @@ Usage
     mtplx-router.py models
     mtplx-router.py model list|set <key> <class>   (per-model access class)
     mtplx-router.py key add|rm|list|show|classes    (per-key class grants)
-    mtplx-router.py estimate --model 27b --prompt-tokens 60000 --max-tokens 16000
+    mtplx-router.py estimate --model qwen4ou --prompt-tokens 60000 --max-tokens 16000
     mtplx-router.py selftest
 
 Model access has four classes: unrestricted (every key), testing (every
@@ -63,7 +63,7 @@ deprecated (models on their way out: the admin key only; it can never be
 granted to a named key).
 
 OpenCode should point each provider at http://127.0.0.1:8100/<provider>/v1,
-for example http://127.0.0.1:8100/mtplx-27b/v1. The router strips the provider
+for example http://127.0.0.1:8100/mtplx-qwen4ou/v1. The router strips the provider
 prefix, maps the model id to a pack, and queues or forwards from there.
 """
 
@@ -147,7 +147,7 @@ STRIP_HEADERS = (
 #   base_gb   resident weights + runtime overhead, no conversation KV
 #             (conf: BASE_GB)
 #   kv_kib    q8 KV cache per token, from config.json full-attention layers
-#             (27B: 16 layers x 2 x 4 kv heads x 256 head_dim x 1 byte
+#             (e.g. 16 layers x 2 x 4 kv heads x 256 head_dim x 1 byte
 #             = 32 KiB) (conf: KV_KIB)
 #   parallel  the launcher's default concurrent decode width
 #             (conf: PARALLEL)
@@ -169,7 +169,7 @@ class Spec:
     extra_files: tuple[str, ...] = ()
     # Org the weights live under on disk; the path is
     # ~/.mtplx/models/{model_org}--{pack}. Defaults to the Youssofal packs,
-    # but a raw checkpoint pulled from another publisher (e.g. yomie4343)
+    # but a checkpoint pulled from another publisher (e.g. vanch007)
     # sets MODEL_ORG in its conf so the router finds the right directory.
     model_org: str = "Youssofal"
     # False when the engine serves text only (conf: VISION=no). Requests
@@ -266,7 +266,7 @@ SPECS: tuple[Spec, ...] = load_specs()
 BY_KEY = {s.key: s for s in SPECS}
 BY_PROVIDER = {s.provider: s for s in SPECS}
 BY_MODEL_ID = {s.model_id: s for s in SPECS}
-# The 9B provider is plain "mtplx"; accept a bare provider/model body too.
+# Accept a "provider/model" body too.
 BY_MODEL_ID.update({f"{s.provider}/{s.model_id}": s for s in SPECS})
 
 # Non-chat capabilities gated by the same classes; enforced by the job
@@ -274,7 +274,7 @@ BY_MODEL_ID.update({f"{s.provider}/{s.model_id}": s for s in SPECS})
 MEDIA_CAPABILITIES = ("image", "video", "3d")
 
 DEFAULT_PORT = 8100
-DEFAULT_BUDGET_GB = 100.0    # was 90; raised so flash-next (80) can co-locate with the 9B
+DEFAULT_BUDGET_GB = 100.0    # was 90 until 2026-11
 DEFAULT_MARGIN_GB = 6.0      # headroom for macOS + OpenCode
 # Stop an idle daemon after 2 hours (15 minutes until 2026-12-08). Memory is
 # reclaimed on demand anyway (_victim, LRU), and stopping an idle model then
@@ -486,7 +486,7 @@ def preflight(spec: Spec) -> str | None:
     if not path.is_dir():
         return f"model directory missing: {path}"
     # A conf that lists CHECK_FILES decides exactly what must exist; a
-    # raw checkpoint (e.g. yomie4343's Sushi build) lists only the files it
+    # raw checkpoint from another publisher lists only the files it
     # actually ships, so it can omit the MTPLX pack files. Without
     # CHECK_FILES we assume a Youssofal pack and require all of them.
     required = spec.extra_files or REQUIRED_MODEL_FILES
@@ -1827,17 +1827,10 @@ def models_payload(specs: list[Spec]) -> dict:
 # Public endpoint — no auth.  Returns every model keyed by its provider prefix
 # so the client installer can discover model IDs at install time.
 DISPLAY_NAMES: dict[str, str] = {
-    "mtplx":           "Qwen3.5 9B",
-    "mtplx-27b":       "Qwen3.8 27B",
-    "mtplx-35b":       "Qwen3.6 35B-A3B",
     "mtplx-inkling":   "Inkling 2 Mini",
-    "mtplx-flashnext": "Qwen3.8 Flash-Next 125B-A6B",
-    "mtplx-sushi":     "Qwen3.8 Flash-Next Uncensored 125B-A6B",
     "mtplx-qwen4":     "Qwen4 35B-A3B",
-    "mtplx-qwen4u":    "Qwen4 35B-A3B Uncensored",
     "mtplx-qwen4ou":   "Qwen4 35B-A3B OpenUncensored",
     "mtplx-qwen4ou8":  "Qwen4 35B-A3B OpenUncensored 8-bit",
-    "mtplx-qwen35u":   "Qwen3.5 9B Uncensored",
 }
 
 
@@ -2879,7 +2872,7 @@ class Handler(BaseHTTPRequestHandler):
                         try:
                             obj = json.loads(data)
                             take_usage(obj, tap)
-                            # Some engines (Sushi) end the stream with a
+                            # Some engines end the stream with a
                             # usage-only chunk whose "choices" is [].
                             choices = obj.get("choices") or [{}]
                             delta = choices[0].get("delta") or {}
@@ -3263,14 +3256,16 @@ def cmd_estimate(args: argparse.Namespace) -> int:
 def _fast_lane_selftest() -> int:
     """The fast lane's rules, on dry-run routers with a real scheduler thread.
     The caller pins the OS memory probes. Returns the number of checks. No conf
-    sets FAST_LANE=yes since the 9B fast lane was retired (2026-12-08), so the
-    smallest model stands in for one here: the rules, and the chat-first checks
-    that use them, keep being tested."""
+    sets FAST_LANE=yes since the 9B fast lane was retired (2026-12-08), so a
+    made-up 9 GB model (Inkling's settings, never started: dry-run routers)
+    stands in for one here: the rules, and the chat-first checks that use them,
+    keep being tested."""
     global SPECS, BY_KEY
     saved = SPECS, BY_KEY
-    if not any(sp.fast_lane for sp in SPECS) and SPECS:
-        stand_in = replace(min(SPECS, key=lambda sp: sp.base_bytes), fast_lane=True)
-        SPECS = tuple(stand_in if sp.key == stand_in.key else sp for sp in SPECS)
+    if not any(sp.fast_lane for sp in SPECS) and "inkling" in BY_KEY:
+        stand_in = replace(BY_KEY["inkling"], key="fast-test", provider="mtplx-fast-test",
+                           model_id="fast-test", port=1, base_gb=9.0, fast_lane=True)
+        SPECS = SPECS + (stand_in,)
         BY_KEY = {sp.key: sp for sp in SPECS}
     try:
         return _fast_lane_checks()
@@ -3512,40 +3507,44 @@ def _fast_lane_checks() -> int:
 
 
 def cmd_selftest(_args: argparse.Namespace) -> int:
+    # The checks below use the models on the host today: Inkling (34.5 GB,
+    # small), qwen4 / qwen4ou (58 / 56 GB) and qwen4ou8 (68 GB, large).
+    ink, ou, ou8 = BY_KEY["inkling"], BY_KEY["qwen4ou"], BY_KEY["qwen4ou8"]
+
     # estimation is monotonic and caps at context
-    body = {"messages": [{"role": "user", "content": "x" * 320_000}], "max_tokens": 16384}
-    total, prompt, out = estimate_tokens(body, BY_KEY["27b"])
+    body = {"messages": [{"role": "user", "content": "x" * (ink.context * 5)}], "max_tokens": 16384}
+    total, prompt, out = estimate_tokens(body, ink)
     assert prompt > 100_000, prompt
-    assert total == BY_KEY["27b"].context, total
+    assert total == ink.context, total
     assert out == 16384, out
 
-    # kv_bytes follows the conf's measured KV_KIB: 76k tokens at 92 KiB/token
-    # (x1.1 plus the fixed per-request overhead) is just under 8.2 GB
-    kv = kv_bytes(76_000, BY_KEY["27b"])
-    expect = 76_000 * BY_KEY["27b"].kv_kib * 1024 * 1.10 + 256 * 1024 * 1024
-    assert abs(kv - expect) < 1e6 and 5e9 < kv < 12e9, kv
+    # kv_bytes follows the conf's measured KV_KIB (x1.1 plus the fixed
+    # per-request overhead)
+    kv = kv_bytes(76_000, ink)
+    expect = 76_000 * ink.kv_kib * 1024 * 1.10 + 256 * 1024 * 1024
+    assert abs(kv - expect) < 1e6 and 1e9 < kv < 12e9, kv
 
     # lookup paths
-    assert resolve_key({"model": "mtplx-qwen38-27b-optimized-speed"}, None) == "27b"
-    assert resolve_key({"model": "mtplx-27b/mtplx-qwen38-27b-optimized-speed"}, None) == "27b"
-    assert resolve_key({}, "mtplx-flashnext") == "flashnext"
+    assert resolve_key({"model": ink.model_id}, None) == "inkling"
+    assert resolve_key({"model": f"{ink.provider}/{ink.model_id}"}, None) == "inkling"
+    assert resolve_key({}, ou.provider) == "qwen4ou"
 
     # FIFO order is preserved by the queue
     r = Router(dry_run=True, adopt=False)
-    a = r.enqueue("9b", 1000, b"{}", "/v1/chat/completions", {},
-                  provider="mtplx", model_id="mtplx-qwen35-9b-optimized-speed")
-    b = r.enqueue("27b", 1000, b"{}", "/v1/chat/completions", {},
-                  provider="mtplx-27b", model_id="mtplx-qwen38-27b-optimized-speed")
+    a = r.enqueue("inkling", 1000, b"{}", "/v1/chat/completions", {},
+                  provider=ink.provider, model_id=ink.model_id)
+    b = r.enqueue("qwen4ou", 1000, b"{}", "/v1/chat/completions", {},
+                  provider=ou.provider, model_id=ou.model_id)
     assert [p.seq for p in r.pending] == [a.seq, b.seq]
-    assert r.pending[0].key == "9b"
-    assert a.provider == "mtplx"
-    assert b.model_id == "mtplx-qwen38-27b-optimized-speed"
+    assert r.pending[0].key == "inkling"
+    assert a.provider == ink.provider
+    assert b.model_id == ou.model_id
 
     # provider prefix parsing
-    assert split_provider("/mtplx-27b/v1/chat/completions") == (
-        "mtplx-27b", "/v1/chat/completions"
+    assert split_provider("/mtplx-qwen4ou/v1/chat/completions") == (
+        "mtplx-qwen4ou", "/v1/chat/completions"
     )
-    assert split_provider("/mtplx-27b/v1") == ("mtplx-27b", "/v1")
+    assert split_provider("/mtplx-qwen4ou/v1") == ("mtplx-qwen4ou", "/v1")
     assert split_provider("/v1/models") == (None, "/v1/models")
 
     # ledger math. Pin the OS probes so the test is deterministic on a busy box.
@@ -3555,30 +3554,30 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     pressure_level = lambda: 1
     try:
         r.used = 0
-        st = r.models["27b"]
+        st = r.models["inkling"]
         st.status = "ready"
-        st.base_bytes = BY_KEY["27b"].base_bytes
+        st.base_bytes = ink.base_bytes
         r.used = st.base_bytes
-        assert not r._fits(BY_KEY["flashnext"].base_bytes)  # 27b + flashnext > budget
+        assert not r._fits(ou8.base_bytes)              # inkling + qwen4ou8 > budget
         r.used = 0
-        assert r._fits(BY_KEY["flashnext"].base_bytes)      # flashnext alone fits
+        assert r._fits(ou8.base_bytes)                  # qwen4ou8 alone fits
         # system gates hold a request, but not forever when the router is idle
         pressure_level = lambda: 2
         r.pending.clear(); r.leases.clear()
         for m in r.models.values():
             m.active = 0
-        r.models["27b"].status = "stopped"; r.used = 0
-        assert not r._fits(BY_KEY["9b"].base_bytes)          # pressure 2 holds it
-        r.enqueue("9b", 1000, b"{}", "/v1/chat/completions", {},
-                  provider="mtplx", model_id="x")
-        assert not r._fits(BY_KEY["9b"].base_bytes)          # not waited long enough
+        r.models["inkling"].status = "stopped"; r.used = 0
+        assert not r._fits(ink.base_bytes)              # pressure 2 holds it
+        r.enqueue("inkling", 1000, b"{}", "/v1/chat/completions", {},
+                  provider=ink.provider, model_id="x")
+        assert not r._fits(ink.base_bytes)              # not waited long enough
         r.pending[0].created -= STARVE_OVERRIDE_S + 1
-        assert r._fits(BY_KEY["9b"].base_bytes)              # idle + starved: admit
-        r.models["9b"].active = 1
-        assert not r._fits(BY_KEY["9b"].base_bytes)          # busy router: still held
-        r.models["9b"].active = 0
+        assert r._fits(ink.base_bytes)                  # idle + starved: admit
+        r.models["inkling"].active = 1
+        assert not r._fits(ink.base_bytes)              # busy router: still held
+        r.models["inkling"].active = 0
         r.used = r.budget
-        assert not r._fits(BY_KEY["9b"].base_bytes)          # ledger always applies
+        assert not r._fits(ink.base_bytes)              # ledger always applies
         r.pending.clear(); r.used = 0
         pressure_level = lambda: 1
     finally:
@@ -3586,12 +3585,12 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
 
     # cancel/release are idempotent and return the slot exactly once
     r2 = Router(dry_run=True, adopt=False)
-    st2 = r2.models["27b"]
+    st2 = r2.models["inkling"]
     st2.status = "ready"
-    st2.base_bytes = BY_KEY["27b"].base_bytes
+    st2.base_bytes = ink.base_bytes
     r2.used = st2.base_bytes
-    p = r2.enqueue("27b", 1000, b"{}", "/v1/chat/completions", {},
-                   provider="mtplx-27b", model_id="mtplx-qwen38-27b-optimized-speed")
+    p = r2.enqueue("inkling", 1000, b"{}", "/v1/chat/completions", {},
+                   provider=ink.provider, model_id=ink.model_id)
     with r2.lock:
         r2.pending.popleft()
         p.admitted = True
@@ -3608,41 +3607,41 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
 
     # LRU victim choice skips busy models and the head's own model
     r3 = Router(dry_run=True, adopt=False, max_queue=1)
-    for k in ("9b", "27b", "35b"):
+    for k, used_at in (("inkling", 100.0), ("qwen4", 200.0), ("qwen4ou", 300.0)):
         s = r3.models[k]
         s.status = "ready"
         s.base_bytes = BY_KEY[k].base_bytes
-        s.last_used = 100.0 + BY_KEY[k].port
-    r3.models["27b"].active = 1
-    assert r3._victim(exclude="35b").spec.key == "9b"
-    r3.models["9b"].active = 1
-    assert r3._victim(exclude="35b") is None
-    r3.enqueue("35b", 1000, b"{}", "/v1/chat/completions", {},
-               provider="mtplx-35b", model_id="mtplx-qwen36-35b-a3b-optimized-balance")
+        s.last_used = used_at                      # inkling is the least recently used
+    r3.models["qwen4"].active = 1
+    assert r3._victim(exclude="qwen4ou").spec.key == "inkling"
+    r3.models["inkling"].active = 1
+    assert r3._victim(exclude="qwen4ou") is None
+    r3.enqueue("qwen4ou", 1000, b"{}", "/v1/chat/completions", {},
+               provider=ou.provider, model_id=ou.model_id)
     assert r3.queue_full()
 
     # head_blockers(): why the head of the queue cannot start (read by the
     # background chat job policy)
     rb = Router(dry_run=True, adopt=False)
     assert rb.head_blockers() is None
-    for k in ("9b", "27b"):
+    for k in ("inkling", "qwen4ou"):
         rb.models[k].status = "ready"
         rb.models[k].base_bytes = BY_KEY[k].base_bytes
         rb.models[k].last_used = 1.0
-    sp = BY_KEY["27b"]
-    rb.enqueue("27b", 1000, b"{}", "/v1/chat/completions", {},
+    sp = ou
+    rb.enqueue("qwen4ou", 1000, b"{}", "/v1/chat/completions", {},
                provider=sp.provider, model_id=sp.model_id)
-    rb.models["27b"].active = sp.parallel
+    rb.models["qwen4ou"].active = sp.parallel
     hb = rb.head_blockers()
-    assert hb["kind"] == "slots" and hb["models"] == ["27b"], hb
-    rb.models["27b"].active = 0
+    assert hb["kind"] == "slots" and hb["models"] == ["qwen4ou"], hb
+    rb.models["qwen4ou"].active = 0
     rb._fits = lambda need: False                  # no room, and...
-    rb.models["9b"].active = 1                     # ...the only other model is busy
+    rb.models["inkling"].active = 1                # ...the only other model is busy
     hb = rb.head_blockers()
-    assert hb["kind"] == "memory" and hb["models"] == ["9b"], hb
-    rb.models["9b"].active = 0                     # an idle model can be evicted
+    assert hb["kind"] == "memory" and hb["models"] == ["inkling"], hb
+    rb.models["inkling"].active = 0                # an idle model can be evicted
     assert rb.head_blockers()["kind"] == "ok"
-    rb.models["27b"].status = "starting"
+    rb.models["qwen4ou"].status = "starting"
     assert rb.head_blockers()["kind"] == "loading"
 
     # an unfinished download is rejected before anything is evicted
@@ -3662,40 +3661,40 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
 
     # model classes: models without an entry are unrestricted; a key's
     # class grant gates which models it can use; admin/no-auth see all
-    mc = ModelClassStore(loader=lambda: {"9b": "testing",
-                                          "flashnext": "restricted",
-                                          "sushi": "restricted"})
-    assert mc.class_of("9b") == "testing"
-    assert mc.class_of("27b") == "unrestricted"  # not in the mapping
+    mc = ModelClassStore(loader=lambda: {"inkling": "testing",
+                                          "qwen4ou": "restricted",
+                                          "qwen4ou8": "restricted"})
+    assert mc.class_of("inkling") == "testing"
+    assert mc.class_of("qwen4") == "unrestricted"  # not in the mapping
     ks2 = KeyStore("mtr_admin", mc, loader=lambda: {
         "brady": {"hash": "", "classes": ["unrestricted"]},
         "sean": {"hash": "", "classes": ["unrestricted", "testing", "restricted"]},
         "alice": {"hash": ""},  # default grant: unrestricted + testing
     })
     # Written against the mock's classes dynamically so a new model conf
-    # does not silently break the suite (only 9b/flashnext/sushi are
+    # does not silently break the suite (only inkling/qwen4ou/qwen4ou8 are
     # non-unrestricted in the mock mapping above).
-    assert ks2.allowed_models("brady") == set(BY_KEY) - {"9b", "flashnext", "sushi"}
+    assert ks2.allowed_models("brady") == set(BY_KEY) - {"inkling", "qwen4ou", "qwen4ou8"}
     assert ks2.allowed_models("sean") == set(BY_KEY)
-    assert ks2.allowed_models("alice") == set(BY_KEY) - {"flashnext", "sushi"}
+    assert ks2.allowed_models("alice") == set(BY_KEY) - {"qwen4ou", "qwen4ou8"}
     assert ks2.allowed_models("admin") is None
     assert ks2.allowed_models("no-auth") is None
 
     # deprecated models: admin only, even if a key's grant names the class
-    mc3 = ModelClassStore(loader=lambda: {"27b": "deprecated", "35b": "deprecated"})
+    mc3 = ModelClassStore(loader=lambda: {"qwen4": "deprecated", "qwen4ou8": "deprecated"})
     ks3 = KeyStore("mtr_admin", mc3, loader=lambda: {
         "plain": {"hash": ""},
         "everything": {"hash": "", "classes": list(MODEL_CLASSES)},
     })
-    assert ks3.allowed_models("plain") == set(BY_KEY) - {"27b", "35b"}
-    assert ks3.allowed_models("everything") == set(BY_KEY) - {"27b", "35b"}
+    assert ks3.allowed_models("plain") == set(BY_KEY) - {"qwen4", "qwen4ou8"}
+    assert ks3.allowed_models("everything") == set(BY_KEY) - {"qwen4", "qwen4ou8"}
     assert ks3.allowed_models("admin") is None
 
     # usage logger: basic round-trip
     ul = UsageLogger()
     ul.record(UsageEntry(
-        seq=999, key="testuser", provider="mtplx-27b",
-        model_id="mtplx-qwen38-27b-optimized-speed", status="done",
+        seq=999, key="testuser", provider=ink.provider,
+        model_id=ink.model_id, status="done",
         client="test", request_start=time.time() - 60,
         response_end=time.time(), output_tokens=100,
         total_tokens=1000, duration_s=5.0, throughput=20.0,
@@ -3749,9 +3748,9 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     pressure_level = lambda: 1  # noqa: E731
     try:
         r5 = Router(dry_run=True, adopt=False, fast_lane=False)
-        m = r5.models["flashnext"]
+        m = r5.models["qwen4ou8"]
         m.status = "ready"
-        m.base_bytes = BY_KEY["flashnext"].base_bytes
+        m.base_bytes = BY_KEY["qwen4ou8"].base_bytes
         r5.used = m.base_bytes
         r5.start()
         lease = r5.lease_request("video", 85.0, "admin")
@@ -3801,7 +3800,7 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
         {"type": "text", "text": "x"},
         {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}}]}]}
     assert count_images(img) == 1 and count_images({"messages": []}) == 0
-    assert BY_KEY["sushi"].vision
+    assert all(BY_KEY[k].vision for k in ("qwen4", "qwen4ou", "qwen4ou8"))
     assert queue_notice_wanted({}) and queue_notice_wanted({"x-mtplx-quiet": "0"})
     assert not queue_notice_wanted({"x-mtplx-quiet": "1"})
     if mtplx_chatjobs is not None:
@@ -3982,7 +3981,7 @@ def cmd_key(args: argparse.Namespace) -> int:
     ) + "\n")
     print("Remote OpenCode provider settings:\n")
     print(f'  "apiKey": "{key}"')
-    first = next((s for s in SPECS if s.key in allowed), BY_KEY["27b"])
+    first = next((s for s in SPECS if s.key in allowed), SPECS[0])
     print(f'  "baseURL": "https://YOUR-HOST/{first.provider}/v1"')
     print("\nThe key is stored only as a sha256 hash; revoke with:")
     print(f"  {Path(sys.argv[0]).name} key rm {args.name}")

@@ -109,7 +109,6 @@ CANCEL_RETENTION_S = 24 * 3600
 ROUTER_URL = "http://127.0.0.1:8100"
 # Vision models a review may use. Every one passed the vision check on this host on 2026-12-06
 # (colours of two halves, reading "HOTEL 42", a small yellow circle; benchmark/vision_check.py).
-# Retired models (Qwen4 Uncensored, Flash-Next Uncensored/Sushi, also tested) are left out.
 # Smallest first (BASE_GB from model-config), which is also the load preference; Qwen4
 # OpenUncensored is the default chat model, so it is usually already loaded.
 REVIEW_MODELS = (

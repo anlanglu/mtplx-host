@@ -81,9 +81,10 @@ def wait_for(pred, secs):
         time.sleep(0.2)
     return False
 def big_request():
-    """A chat request that cannot fit next to a 37 GB lease: flashnext needs ~87 GB."""
-    return router.enqueue("flashnext", 1000, b"{}", "/v1/chat/completions", {},
-                          provider="mtplx-flashnext", model_id="mtplx-flash-next-bare-speed")
+    """A chat request that cannot fit next to a 37 GB lease: qwen4ou8 needs ~68 GB."""
+    sp = R.BY_KEY["qwen4ou8"]
+    return router.enqueue("qwen4ou8", 1000, b"{}", "/v1/chat/completions", {},
+                          provider=sp.provider, model_id=sp.model_id)
 
 # 1. take the lease for a job, finish the job, lease goes idle at the router
 LEASE.acquire(37.0)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Benchmark one MTPLX/Sushi model: footprint, context ladder, throughput.
+"""Benchmark one MTPLX/oMLX model: footprint, context ladder, throughput.
 
 Runs on the host. Starts the model directly (bypassing the router, which is
 held off by a lease taken by the caller) from a scratch copy of the launcher

@@ -7,13 +7,6 @@
     "image": "restricted",
     "video": "restricted",
     "3d": "restricted",
-    "comfy": "restricted",
-    "9b": "deprecated",
-    "27b": "deprecated",
-    "35b": "deprecated",
-    "flashnext": "deprecated",
-    "sushi": "deprecated",
-    "qwen4u": "deprecated",
-    "qwen35u": "deprecated"
+    "comfy": "restricted"
   }
 }

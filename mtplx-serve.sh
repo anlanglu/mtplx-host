@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
 # Start/stop an MTPLX model daemon.
 #
-# All five model launchers (9B, 27B, 35B, Inkling, Flash-Next) used to be
-# near-identical scripts that differed only in configuration. They now share
-# this one script; the per-model settings live in model-config/<model>.conf.
+# Every model daemon is started by this one script; the per-model settings
+# live in model-config/<model>.conf.
 #
 # Usage: mtplx-serve.sh <model> [start|stop|status]
 #                       [session-cache=off|on|<GB>]
 #                       [parallel=off|agent|throughput]
 #
-#   <model>             9b | 27b | 35b | inkling | flashnext
+#   <model>             inkling | qwen4 | qwen4ou | qwen4ou8 (one per conf)
 #   session-cache=off   disable the on-disk KV prefix cache (default)
 #   session-cache=on    enable it with MTPLX's automatic disk budget
 #   session-cache=16    enable it capped at 16 GB (disk and RAM bank)
@@ -50,8 +49,7 @@ usage() {
 CHAT_TEMPLATE=""
 CHECK_FILES=""
 CHECK_DOWNLOAD=0
-#   ENGINE          mtplx (default), sushi (the beamivalice/sushi server,
-#                   needed by Sushi-native checkpoints mtplx cannot load), or
+#   ENGINE          mtplx (default) or
 #                   omlx (the jundot/oMLX server; the only MLX engine with
 #                   day-one support for new architectures, e.g. Qwen4 MoE)
 ENGINE=mtplx
@@ -103,7 +101,7 @@ done
 
 # Default org is the Youssofal MTPLX packs. A conf that points at a raw
 # checkpoint from another publisher sets MODEL_ORG to that org, so Repo and
-# the on-disk dir reflect it (e.g. yomie4343's Flash-Next Sushi build).
+# the on-disk dir reflect it (e.g. vanch007's Qwen4 OpenUncensored pack).
 MODEL_ORG="${MODEL_ORG:-Youssofal}"
 REPO="$MODEL_ORG/$PACK"
 MODEL_PATH="$HOME/.mtplx/models/$MODEL_ORG--$PACK"
@@ -203,9 +201,7 @@ show_cache() {
   fi
 }
 
-# Sushi lists its model on /v1/models while it is still loading weights, so
-# for that engine "up" means the model state is "ready". oMLX also lists
-# discovered models before their weights are resident, and it keeps a model
+# oMLX lists discovered models on /v1/models before their weights are resident, and it keeps a model
 # unloaded until the first request unless asked, so for that engine "up"
 # means the admin API reports the pack actually loaded.
 omlx_loaded() {
@@ -225,10 +221,7 @@ sys.exit(1)'
 }
 
 is_up() {
-  if [ "$ENGINE" = sushi ]; then
-    curl -fsS -m 2 "http://127.0.0.1:$PORT/v1/models" 2>/dev/null \
-      | grep -q '"state":"ready"'
-  elif [ "$ENGINE" = omlx ]; then
+  if [ "$ENGINE" = omlx ]; then
     omlx_loaded
   else
     curl -fsS -m 2 "http://127.0.0.1:$PORT/v1/models" >/dev/null 2>&1
@@ -363,14 +356,10 @@ case "$cmd" in
       echo "To change session-cache, stop it first: $(basename "${BASH_SOURCE[0]}") $MODEL stop"
       exit 0
     fi
-    if [ "$ENGINE" = sushi ]; then
-      export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
-      command -v sushi >/dev/null || { echo "sushi not found in PATH (brew install beamivalice/tap/sushi)" >&2; exit 1; }
-      # Something (e.g. a half-loaded earlier start) already owns the port.
-      [ -z "$(port_pid)" ] || { echo "Port $PORT is busy but $NAME is not ready (still loading?)" >&2; exit 1; }
-    elif [ "$ENGINE" = omlx ]; then
+    if [ "$ENGINE" = omlx ]; then
       export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
       command -v omlx >/dev/null || { echo "omlx not found in PATH (brew tap jundot/omlx https://github.com/jundot/omlx && brew install jundot/omlx/omlx --with-custom-kernel)" >&2; exit 1; }
+      # Something (e.g. a half-loaded earlier start) already owns the port.
       [ -z "$(port_pid)" ] || { echo "Port $PORT is busy but $NAME is not ready (still loading?)" >&2; exit 1; }
     else
       command -v mtplx >/dev/null || { echo "mtplx not found in PATH" >&2; exit 1; }
@@ -393,18 +382,7 @@ case "$cmd" in
     echo "Session cache: $(cache_label)"
     echo "Parallel: $PARALLEL concurrent"
     echo "$PARALLEL" > "$STATE_FILE"
-    if [ "$ENGINE" = sushi ]; then
-      # VISION=no in the conf serves text only (saves ~1 GB); otherwise load
-      # the vision tower (--vision is required on SSD-streamed loads).
-      case "${VISION:-yes}" in
-        no|false|0|off) SUSHI_VISION_FLAG=--no-vision ;;
-        *) SUSHI_VISION_FLAG=--vision ;;
-      esac
-      nohup sushi serve --model "$MODEL_PATH" --host 127.0.0.1 --port "$PORT" \
-        $SUSHI_VISION_FLAG --ctx-size "$CONTEXT_WINDOW" --kv-quant 8 \
-        --max-concurrent "$PARALLEL" >>"$LOG" 2>&1 &
-      wait_s=270   # loading ~60 GB of weights; stay under the router's 300 s
-    elif [ "$ENGINE" = omlx ]; then
+    if [ "$ENGINE" = omlx ]; then
       # oMLX scans a model *directory* and may host several models at once;
       # give it a scan dir holding exactly this pack, so one daemon == one
       # model and the router's per-model start/stop lifecycle still holds.
@@ -516,8 +494,8 @@ PY
         exit 1
       fi
       [ "$SECONDS" -lt "$deadline" ] || break
-      # Sushi and mtplx have no load call to wait on, so they are checked
-      # here; oMLX only gets here when its load answer was unclear.
+      # mtplx has no load call to wait on, so it is checked here; oMLX
+      # only gets here when its load answer was unclear.
       sleep 0.5
     done
     echo "Timed out waiting for $NAME. See $LOG" >&2
@@ -529,8 +507,8 @@ PY
     exit 1
     ;;
   stop)
-    if [ "$ENGINE" = sushi ] || [ "$ENGINE" = omlx ]; then
-      # These engines are plain daemons: kill whoever owns the port. The
+    if [ "$ENGINE" = omlx ]; then
+      # oMLX is a plain daemon: kill whoever owns the port. The
       # check is port-based so a daemon whose model got memory-evicted is
       # still stopped cleanly.
       pid=$(port_pid)
@@ -559,7 +537,7 @@ PY
         fp=$(footprint -p "$pid" 2>/dev/null | awk '/phys_footprint:/ {print $2" "$3; exit}')
         echo "  pid $pid, RSS $rss${fp:+, footprint $fp}"
       fi
-      [ "$ENGINE" = sushi ] || [ "$ENGINE" = omlx ] || show_cache
+      [ "$ENGINE" = omlx ] || show_cache
       echo "  Parallel: $(cat "$STATE_FILE" 2>/dev/null || echo "unknown (started outside this script)") concurrent"
       echo "  OpenCode: $OPENCODE_MODEL"
     else

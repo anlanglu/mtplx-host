@@ -8,8 +8,7 @@ a small yellow circle top-left. A model passes when it names both colours, reads
 finds the circle. Each model is loaded if needed (one at a time); a model is skipped while the
 host is busy. Requests carry x-mtplx-purpose: vision-test, so they stay out of the usage stats.
 Run it before adding a model to REVIEW_MODELS in mtplx-image-service.py.
-Results 2026-12-06 (all passed): qwen4u 1 s (loaded), qwen4ou 17 s, qwen4 25 s, qwen4ou8 15 s,
-sushi 28 s (cold loads included).
+Results 2026-12-06 (all passed): qwen4ou 17 s, qwen4 25 s, qwen4ou8 15 s (cold loads included).
 """
 import base64, json, os, sys, time, urllib.error, urllib.request
 

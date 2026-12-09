@@ -7,7 +7,7 @@
 set -euo pipefail
 
 WATCH=0
-PORTS=(8000 8001 8002 8003 8004)
+PORTS=(8003)   # mtplx-engine models only; inkling is the last one
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --watch|-w) WATCH=1; shift ;;
