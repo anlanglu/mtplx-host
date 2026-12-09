@@ -645,6 +645,81 @@ def dig(rec, path):
         rec = rec.get(k) if isinstance(rec, dict) else None
     return rec
 
+# ── what was using the memory and the GPU, per hour ──────────────────────────
+# Memory: at each hour's peak sample, the router's ledger in that sample says
+# which models were loaded (ready, starting or stopping) and which media jobs
+# held memory (granted leases). Their sizes (conf BASE_GB, lease GB) colour that
+# much of the bar, scaled down if they add up to more than was measured; the
+# rest is "other" (macOS, file cache, conversation memory, other programs).
+# GPU: each sample's busy % is shared equally among what was running at that
+# moment: chat requests per model (usage.jsonl, admitted to finished) and media
+# jobs (their logs, running to done). Nothing running counts as "other"
+# (a model loading, the system). Keys match the Usage tab's model keys.
+OTHER = "other"
+LEASE_KEYS = {"image": "media-image", "video": "media-video", "3d": "media-3d", "comfy": "media-comfy"}
+# BASE_GB of models since removed, for samples from before their removal
+RETIRED_BASE_GB = {"9b": 17, "27b": 37, "35b": 38.5, "flashnext": 87, "sushi": 71.5,
+                   "qwen4u": 38, "qwen35u": 9}
+KEY_PROVIDER, KEY_BASE_GB = {}, {}
+for _p in glob.glob(os.path.join(os.path.dirname(os.path.abspath(__file__)), "model-config", "*.conf")):
+    _t = open(_p).read()
+    _pr = _re.search(r'(?m)^PROVIDER="?([^"\n]+)"?', _t)
+    _b = _re.search(r'(?m)^BASE_GB="?([0-9.]+)"?', _t)
+    _k = os.path.basename(_p)[:-5]
+    if _pr:
+        KEY_PROVIDER[_k] = _pr.group(1)
+        KEY_BASE_GB[_k] = float(_b.group(1)) if _b else 0.0
+
+def host_parts(by_hour):
+    # chat requests and media jobs as (start, end, key) intervals
+    spans = []
+    for r in done_records:
+        rs, dur = safe_float(r, "request_start"), safe_float(r, "duration_s")
+        if rs > 0 and dur > 0:
+            w = _wait_of.get((r.get("seq"), rs)) or 0
+            spans.append((rs + min(w, dur), rs + dur, record_provider(r)))
+    for _entry, _name, _t, _secs in media_jobs:
+        spans.append((_t - _secs, _t, _entry))
+    events = sorted([(a, 1, k) for a, b, k in spans] + [(b, -1, k) for a, b, k in spans])
+    active, ei = defaultdict(int), 0
+    gpu_sum = defaultdict(lambda: defaultdict(float))
+    samples = sorted(((r["ts"], h, r) for h in by_hour for r in by_hour[h]), key=lambda x: x[0])
+    for ts, h, r in samples:
+        while ei < len(events) and events[ei][0] <= ts:
+            active[events[ei][2]] += events[ei][1]
+            ei += 1
+        busy = dig(r, "gpu.device")
+        if not isinstance(busy, (int, float)) or busy <= 0:
+            continue
+        now = [k for k, n in active.items() if n > 0]
+        for k in (now or [OTHER]):
+            gpu_sum[h][k] += busy / max(1, len(now))
+    mem_parts, gpu_parts = [], []
+    for h in sorted(by_hour):
+        rs = by_hour[h]
+        gpu_parts.append({k: round(v / len(rs), 1) for k, v in gpu_sum[h].items() if v / len(rs) >= 0.05})
+        peak = max(rs, key=lambda x: dig(x, "mem.used") or 0)
+        used = dig(peak, "mem.used") or 0
+        comp = defaultdict(float)
+        rt = peak.get("router") or {}
+        for k, st in (rt.get("models") or {}).items():
+            if st in ("ready", "starting", "stopping"):
+                if k in KEY_PROVIDER:
+                    comp[KEY_PROVIDER[k]] += KEY_BASE_GB.get(k, 0)
+                else:
+                    comp[RETIRED] += RETIRED_BASE_GB.get(k, 0)
+        for l in rt.get("leases") or []:
+            if l.get("status") == "granted":
+                comp[LEASE_KEYS.get(l.get("name"), OTHER)] += float(l.get("gb") or 0)
+        total = sum(comp.values())
+        scale = min(1.0, used / total) if total else 0
+        parts = {k: round(v * scale, 1) for k, v in comp.items() if v * scale >= 0.05}
+        rest = round(used - sum(parts.values()), 1)
+        if rest >= 0.05:
+            parts[OTHER] = round(parts.get(OTHER, 0) + rest, 1)
+        mem_parts.append(parts)
+    return {"memParts": mem_parts, "gpuParts": gpu_parts}
+
 host_samples, host_meta = load_host_samples(7)
 if host_samples:
     by_hour = defaultdict(list)
@@ -672,6 +747,7 @@ if host_samples:
         "gpuAvg": series("gpu.device", lambda x: sum(x) / len(x)), "gpuPeak": series("gpu.device", max),
         "cpuAvg": cpu_hour,
         "reservedPeak": series("router.used_gb", max),
+        **host_parts(by_hour),
         "summary": {
             "memUsedP95": round(percentile(allv("mem.used"), 95), 1),
             "memUsedMax": round(max(allv("mem.used") or [0]), 1),
