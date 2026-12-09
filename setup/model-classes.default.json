@@ -4,7 +4,6 @@
     "qwen4": "unrestricted",
     "qwen4ou": "restricted",
     "qwen4ou8": "restricted",
-    "qwen35u": "restricted",
     "image": "restricted",
     "video": "restricted",
     "3d": "restricted",
@@ -14,6 +13,7 @@
     "35b": "deprecated",
     "flashnext": "deprecated",
     "sushi": "deprecated",
-    "qwen4u": "deprecated"
+    "qwen4u": "deprecated",
+    "qwen35u": "deprecated"
   }
 }

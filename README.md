@@ -20,12 +20,20 @@ so only prompts and token streams cross the wire (~1.2 MB/s upload).
 | `mtplx-qwen4u` | Qwen4 35B-A3B Uncensored *(retired)* | 6 GB |
 | `mtplx-qwen4ou` | Qwen4 35B-A3B OpenUncensored *(restricted; the installer's default)* | 6 GB |
 | `mtplx-qwen4ou8` | Qwen4 35B-A3B OpenUncensored 8-bit *(restricted)* | 6 GB |
-| `mtplx-qwen35u` | Qwen3.5 9B Uncensored, the fast lane *(restricted; text only)* | none |
+| `mtplx-qwen35u` | Qwen3.5 9B Uncensored, was the fast lane *(retired)* | none |
 
-**Fast lane (`qwen35u`):** `lukey03/Qwen3.5-9B-abliterated-MLX-4bit` (5.0 GB,
-4-bit, text only, port 8013, conf `qwen35u.conf`, class `restricted`, engine
-oMLX, no `.py` files). Its conf sets `FAST_LANE=yes`, which changes how the
-router treats it:
+**Fast lane: retired with the 9B on 2026-12-08.** The owner found the 9B no
+faster in use than qwen4ou and much weaker. The benchmarks agree: qwen4ou
+decodes ~202 tok/s to the 9B's ~101 and prefills faster too; the 9B's only edge
+was that it never needed a load. `qwen35u` is now `deprecated` (admin key only)
+with `FAST_LANE=no`, so it loads on demand like any retired model. No conf sets
+`FAST_LANE=yes` any more; the mechanism below stays in the router for a future
+model, and `_fast_lane_selftest` tests it on a stand-in (the smallest model).
+
+**Fast lane (`qwen35u`, 2026-12-07 to 12-08):** `lukey03/Qwen3.5-9B-abliterated-MLX-4bit` (5.0 GB,
+4-bit, text only, port 8013, conf `qwen35u.conf`, engine
+oMLX, no `.py` files). A conf with `FAST_LANE=yes` changes how the
+router treats that model:
 - It is loaded whenever nothing big is waiting and it fits with 8 GB to spare,
   and it is never stopped for being idle.
 - Its requests may go ahead of the FIFO queue, but only into memory that the
@@ -56,8 +64,8 @@ plus reloading the 56 GB default model (~12 s).
 - The router log says `lease … lets chat go first: …` once per lease, and
   `lease … granted after N s`. Tests 3 and 9–11 in `_fast_lane_selftest`.
 
-**Idle timeout:** an idle chat model (other than the fast lane, which is never
-stopped for idling) is stopped after 2 hours (`--idle-timeout`,
+**Idle timeout:** an idle chat model (other than a fast-lane model, when there
+is one, which is never stopped for idling) is stopped after 2 hours (`--idle-timeout`,
 `MTPLX_ROUTER_IDLE_S`; 15 min until 2026-12-08). Memory is reclaimed on demand
 anyway: stopping an idle model when another needs the memory takes ~2 s, while
 reloading one takes ~11 s.
@@ -631,7 +639,20 @@ lower one on a single measurement:
   Currently all three are `restricted`.
 - API (admin key only): `POST /router/lease {name, gb}`,
   `GET|DELETE /router/lease/<id>`; active leases show in `/router/status`
-  under `leases`.
+  under `leases`. `GET /router/lease/<id>?wait=<s>` (max 30) holds the answer
+  until the lease is granted, released or expired, or until `<s>` pass.
+- **The job starts the moment its lease is granted (2026-12-08).** The router
+  answers the `POST` with `queued` and grants a few milliseconds later, but the
+  client used to sleep 3 s before asking again, so every media job sat ~3 s with
+  its memory granted. While queued, the client now polls with `?wait=25`, and
+  the router answers at the grant: 13–17 ms from the memory being freed to the
+  job starting, versus 0.7–2.4 s before (spare-port test with the real client
+  and router). Against a router without `wait`, the client falls back to one
+  poll every 3 s, so the router and the services can be restarted in any order.
+  Since a poll is now open for most of the wait, a router restart usually cuts
+  one; the client keeps asking (up to 30 s, `ROUTER_DOWN_S`), gets 404 for the
+  old lease from the new router and queues again. It used to run the job without
+  a lease as soon as the router failed to answer.
 
 **Idle leases are released on demand.** A holder between jobs may mark its lease *idle*
 (`POST /router/lease/<id>/idle {"idle": true}`; `GET /router/lease/<id>` then also returns `idle`
@@ -722,9 +743,9 @@ deprecated` is refused, and a hand-edited grant containing it is ignored).
 New models should be added to `testing` or `restricted` with `model set`. Key grants live
 in `~/.mtplx/router-keys.json` (`classes` per key entry; keys without a
 grant default to `unrestricted` + `testing`). The admin key and `--no-auth`
-bypass class gating. As of 2026-12-07: `qwen4`, `inkling` unrestricted; `qwen4ou`,
-`qwen4ou8`, `qwen35u`, image, video, 3D, comfy restricted; `9b`, `27b`, `35b`, `flashnext`, `sushi`,
-`qwen4u` deprecated (retired: admin key only). Run `./mtplx-router.sh model list` for the current
+bypass class gating. As of 2026-12-08: `qwen4`, `inkling` unrestricted; `qwen4ou`,
+`qwen4ou8`, image, video, 3D, comfy restricted; `9b`, `27b`, `35b`, `flashnext`, `sushi`,
+`qwen4u`, `qwen35u` deprecated (retired: admin key only). Run `./mtplx-router.sh model list` for the current
 assignment (the live `~/.mtplx/model-classes.json` is not in git).
 
 ### Model daemons

@@ -24,7 +24,10 @@ that cannot delay the head: the head fits beside it now, or the head is waiting
 for other work and fits beside the whole fast lane once that work ends. Whenever the head (a chat request
 or a media lease) is short of memory, the fast model takes no new requests, is
 the first model unloaded, and a busy fast model is waited for rather than
-unloading a bigger model. It is reloaded once nothing big is waiting.
+unloading a bigger model. It is reloaded once nothing big is waiting. No model
+uses it since 2026-12-08: the 9B fast lane (qwen35u) was retired, being no
+faster than qwen4ou once loaded and much weaker. The mechanism stays for a
+future model.
 
 Media leases (image, video, 3D, ComfyUI) let chat go first: queued chat
 requests are served before a lease, and a lease does not unload a chat model
@@ -83,7 +86,7 @@ import time
 import urllib.parse
 import urllib.request
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -608,6 +611,10 @@ FAST_RELOAD_COOLDOWN_S = 30.0
 FAST_RELOAD_CHECK_S = 5.0
 LEASE_TTL_S = 120.0
 MAX_LEASE_GB = 120.0
+# A lease poll may ask the router to hold its answer until the lease is granted,
+# for at most this long (GET /router/lease/<id>?wait=N). Before 2026-12-08 the
+# client asked every 3 s, so a media job sat ~3 s after its grant doing nothing.
+LEASE_POLL_MAX_WAIT_S = 30.0
 # Chat first (2026-12-08). A media lease (image, video, 3D, ComfyUI) lets chat
 # go ahead: while chat requests are queued they are served before it, and it
 # does not unload a chat model that finished a request less than CHAT_GRACE_S
@@ -1239,15 +1246,25 @@ class Router:
         self.leases[lease.id] = lease
         self.used += lease.need
 
-    def lease_poll(self, lease_id: str) -> dict | None:
-        """Report (and keep alive) a lease; None if unknown or expired."""
+    def lease_poll(self, lease_id: str, wait_s: float = 0.0) -> dict | None:
+        """Report (and keep alive) a lease; None if unknown or expired. With ``wait_s``
+        a queued lease answers as soon as it is granted (or released or expired), or
+        after at most ``wait_s`` (capped at LEASE_POLL_MAX_WAIT_S) if it is still queued.
+        The grant calls notify_all, which ends the wait."""
+        wait_s = min(wait_s, LEASE_POLL_MAX_WAIT_S) if wait_s > 0 else 0.0  # also drops NaN
+        deadline = time.monotonic() + wait_s
         with self.lock:
-            lease = self.leases.get(lease_id)
-            if lease is None:
-                lease = next((l for l in self.lease_queue if l.id == lease_id), None)
-            if lease is None:
-                return None
-            lease.last_seen = time.time()
+            while True:
+                lease = self.leases.get(lease_id)
+                if lease is None:
+                    lease = next((l for l in self.lease_queue if l.id == lease_id), None)
+                if lease is None:
+                    return None
+                lease.last_seen = time.time()
+                left = deadline - time.monotonic()
+                if lease.status == "granted" or left <= 0 or not self.running:
+                    break
+                self.lock.wait(left)
             out = {"lease_id": lease.id, "status": lease.status,
                    "gb": round(lease.need / 1e9, 1)}
             if lease.status == "queued":
@@ -1820,7 +1837,7 @@ DISPLAY_NAMES: dict[str, str] = {
     "mtplx-qwen4u":    "Qwen4 35B-A3B Uncensored",
     "mtplx-qwen4ou":   "Qwen4 35B-A3B OpenUncensored",
     "mtplx-qwen4ou8":  "Qwen4 35B-A3B OpenUncensored 8-bit",
-    "mtplx-qwen35u":   "Qwen3.5 9B Uncensored (fast lane)",
+    "mtplx-qwen35u":   "Qwen3.5 9B Uncensored",
 }
 
 
@@ -2147,7 +2164,12 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/router/lease/"):
             if not self._lease_authorized():
                 return
-            info = self.router.lease_poll(path.rsplit("/", 1)[-1])
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            try:
+                wait_s = float(qs.get("wait", ["0"])[0])
+            except ValueError:
+                wait_s = 0.0
+            info = self.router.lease_poll(path.rsplit("/", 1)[-1], wait_s)
             if info is None:
                 self._error(404, "unknown or expired lease", "not_found")
             else:
@@ -3240,7 +3262,23 @@ def cmd_estimate(args: argparse.Namespace) -> int:
 
 def _fast_lane_selftest() -> int:
     """The fast lane's rules, on dry-run routers with a real scheduler thread.
-    The caller pins the OS memory probes. Returns the number of checks."""
+    The caller pins the OS memory probes. Returns the number of checks. No conf
+    sets FAST_LANE=yes since the 9B fast lane was retired (2026-12-08), so the
+    smallest model stands in for one here: the rules, and the chat-first checks
+    that use them, keep being tested."""
+    global SPECS, BY_KEY
+    saved = SPECS, BY_KEY
+    if not any(sp.fast_lane for sp in SPECS) and SPECS:
+        stand_in = replace(min(SPECS, key=lambda sp: sp.base_bytes), fast_lane=True)
+        SPECS = tuple(stand_in if sp.key == stand_in.key else sp for sp in SPECS)
+        BY_KEY = {sp.key: sp for sp in SPECS}
+    try:
+        return _fast_lane_checks()
+    finally:
+        SPECS, BY_KEY = saved
+
+
+def _fast_lane_checks() -> int:
     fast = next((sp for sp in SPECS if sp.fast_lane), None)
     if fast is None or "qwen4ou" not in BY_KEY or "inkling" not in BY_KEY:
         return 0
@@ -3737,6 +3775,22 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
             raise AssertionError("oversized lease accepted")
         except ValueError:
             pass
+        # a waiting poll answers at the grant, not at the end of its wait
+        held = r5.lease_request("image", 46.0, "admin", held=True)
+        queued = r5.lease_request("video", 85.0, "admin")
+        t0 = time.monotonic()
+        assert r5.lease_poll(queued.id, 0.3)["status"] == "queued"
+        assert 0.25 <= time.monotonic() - t0 < 2, "a queued poll did not wait"
+        threading.Timer(0.5, r5.lease_release, args=(held.id,)).start()
+        t0 = time.monotonic()
+        assert r5.lease_poll(queued.id, 20.0)["status"] == "granted"
+        assert time.monotonic() - t0 < 3, "a waiting poll missed the grant"
+        r5.lease_release(queued.id)
+        t0 = time.monotonic()
+        assert r5.lease_poll(queued.id, 20.0) is None
+        assert r5.lease_poll(queued.id, float("nan")) is None
+        assert time.monotonic() - t0 < 1, "an unknown lease waited"
+        assert r5.used == 0
         r5.shutdown()
         n_fast = _fast_lane_selftest()
         print(f"fast lane: {n_fast} checks")

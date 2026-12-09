@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -32,7 +33,16 @@ log = logging.getLogger("mtplx-lease")
 
 ROUTER_URL = "http://127.0.0.1:8100"
 ADMIN_KEY_FILE = Path.home() / ".mtplx" / "router.key"
+# While queued, each poll asks the router to answer as soon as the lease is
+# granted, or after WAIT_S if it is still queued (GET ...?wait=WAIT_S), so the job
+# starts within milliseconds of the grant. Before 2026-12-08 the client slept 3 s
+# between polls and each job sat ~3 s after its grant. A router that predates the
+# wait answers at once; then the client goes back to one poll every POLL_S.
+WAIT_S = 25.0
 POLL_S = 3.0
+# A queued lease whose router stops answering keeps retrying this long (a router
+# restart takes a few seconds) before the job runs without a lease.
+ROUTER_DOWN_S = 30.0
 HEARTBEAT_S = 20.0
 
 
@@ -54,7 +64,8 @@ class MemoryLease:
 
     # -- router calls ------------------------------------------------------
 
-    def _call(self, method: str, path: str, body: dict | None = None) -> dict:
+    def _call(self, method: str, path: str, body: dict | None = None,
+              timeout: float = 10.0) -> dict:
         try:
             key = ADMIN_KEY_FILE.read_text().strip()
         except OSError:
@@ -65,7 +76,7 @@ class MemoryLease:
             headers={"Authorization": f"Bearer {key}",
                      "Content-Type": "application/json"},
         )
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read() or b"{}")
 
     # -- public ------------------------------------------------------------
@@ -81,24 +92,35 @@ class MemoryLease:
                         self.name, exc)
             return True
         self.lease_id = info.get("lease_id")
-        waited = 0.0
+        start = time.monotonic()
+        down_since = None
         while info.get("status") != "granted":
-            if waited >= self.wait_timeout_s:
+            asked = time.monotonic()
+            if asked - start >= self.wait_timeout_s:
                 self.release()
                 return False
-            self._stop.wait(POLL_S)
-            waited += POLL_S
             try:
-                info = self._call("GET", f"/router/lease/{self.lease_id}")
+                info = self._call("GET", f"/router/lease/{self.lease_id}?wait={WAIT_S:g}",
+                                  timeout=WAIT_S + 10)
+                down_since = None
             except urllib.error.HTTPError as exc:
                 if exc.code == 404:      # router restarted while we queued
                     return self.acquire()
                 log.warning("%s: lease poll failed: %s", self.name, exc)
             except (urllib.error.URLError, OSError) as exc:
-                log.warning("%s: router unreachable (%s); running without",
-                            self.name, exc)
-                self.lease_id = None
-                return True
+                # A poll is now open for most of the wait, so a router restart usually
+                # cuts one. Keep asking: once the router is back it answers 404 for the
+                # old lease and we queue again. Run without only if it stays away.
+                down_since = down_since or asked
+                if time.monotonic() - down_since >= ROUTER_DOWN_S:
+                    log.warning("%s: router unreachable for %.0f s (%s); running without",
+                                self.name, time.monotonic() - down_since, exc)
+                    self.lease_id = None
+                    return True
+                log.warning("%s: router unreachable (%s); retrying", self.name, exc)
+            if info.get("status") != "granted":
+                # An old router (or an error) answered at once: wait out the rest of POLL_S.
+                self._stop.wait(max(0.0, POLL_S - (time.monotonic() - asked)))
         log.info("%s: memory lease granted (%.0f GB)", self.name, self.gb)
         self._beat = threading.Thread(target=self._heartbeat, daemon=True,
                                       name=f"lease-{self.name}")
