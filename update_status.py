@@ -62,8 +62,8 @@ def fetch_jobs(port: int) -> list[dict]:
     """Running + queued jobs of a media service, owners shown as initials.
 
     Uses the admin key (the services only name job owners to the admin), and
-    publishes initials only, like the chat queue. Services without owners
-    (comfy) publish a workflow name in "workflow" instead.
+    publishes initials only, like the chat queue. Workflow names (ComfyUI)
+    are not published: the page shows "ComfyUI workflow" as the model.
     """
     try:
         key = KEY_FILE.read_text().strip()
@@ -74,7 +74,7 @@ def fetch_jobs(port: int) -> list[dict]:
     except Exception:  # noqa: BLE001 — older service or offline: no job list
         return []
     return [{"status": j.get("status"), "client": abbreviate(j.get("key") or ""),
-             "age_s": j.get("age_s", 0), "workflow": j.get("workflow"),
+             "age_s": j.get("age_s", 0),
              "wait_s": j.get("wait_s"), "run_s": j.get("run_s")}
             for j in jobs][:20]
 

@@ -74,8 +74,10 @@ if ts is not None:
 ACTIVE = server.ACTIVE  # ("queued", "starting_comfyui", "submitted", "running")
 
 
-def _active_jobs() -> list[dict]:
+def _active_jobs(with_owner: bool = False) -> list[dict]:
     """The kit's in-flight jobs, in submission order, in /v1/queue shape.
+    ``with_owner`` adds each job's owner (key name) as "key", like the image,
+    video and 3D services do for the admin key; the status page shows initials.
 
     A job is *waiting* from submission until ComfyUI actually starts it (behind other
     jobs, for the memory lease, while ComfyUI starts up) and *running* from then on:
@@ -94,6 +96,8 @@ def _active_jobs() -> list[dict]:
         row = {"status": "running" if running else "queued",
                "workflow": j.get("workflow"),
                "age_s": int(now - t0)}
+        if with_owner:
+            row["key"] = j.get("_owner") or ""
         if running:
             row["wait_s"] = int(max(0.0, (t_run or now) - t0))
             row["run_s"] = int(max(0.0, now - t_run)) if t_run else 0
@@ -124,8 +128,13 @@ async def health_endpoint(_request):
                          "queue": sum(1 for j in jobs if j["status"] != "running")})
 
 
-async def queue_endpoint(_request):
-    return JSONResponse({"jobs": _active_jobs()[:20]})
+async def queue_endpoint(request):
+    # Open route (the status page polls it), but owners are named only to the
+    # admin key: the status job asks with it and publishes initials.
+    auth = request.headers.get("authorization", "")
+    presented = auth[7:].strip() if auth[:7].lower() == "bearer " else ""
+    is_admin = bool(presented) and secure.KEYS.lookup(presented) == "admin"
+    return JSONResponse({"jobs": _active_jobs(with_owner=is_admin)[:20]})
 
 
 def build_app():
