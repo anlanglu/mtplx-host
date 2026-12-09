@@ -146,9 +146,11 @@ usage_records = [r for r in usage_records if not r.get("purpose")]
 
 # One person, several key names: the owner's laptop key ("Anlang"), his Mac
 # Mini key ("Anlang (Mac Mini)"), and that key renamed on 2026-12-09
-# ("Anlang Key") are the same person. Merged here so the website shows one
-# bar; the router's key names stay as they are. Add future aliases here.
-MERGE_KEYS = {"Anlang (Mac Mini)": "Anlang", "Anlang Key": "Anlang"}
+# ("Anlang Key") are the same person; "Linda" was renamed "Yumeng" on
+# 2026-12-07. Merged here so the website shows one bar; the router's key
+# names stay as they are. Add future aliases here.
+MERGE_KEYS = {"Anlang (Mac Mini)": "Anlang", "Anlang Key": "Anlang",
+              "Linda": "Yumeng"}
 
 def merge_key(name):
     return MERGE_KEYS.get(name, name)
