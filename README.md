@@ -72,7 +72,11 @@ budget), about 3 days of conversations. oMLX trims the least recently used
 blocks as it saves new ones; it was down to 1 TB within an hour, and the scan
 now takes 1.65 s. It does not save the read time of KV blocks to disk, so after
 a restart a conversation started more than ~3 days ago can miss once and
-re-read its prompt in full.
+re-read its prompt in full. Since 2026-12-09 `mtplx-bank-prune.py` (hourly) also deletes every file in
+`~/.omlx/cache` saved more than 48 hours ago, the limit the Privacy page and
+`SECURITY.md` promise; the first run removed 425 GB, leaving 632 GB. A deleted
+file is a cache miss to oMLX, so a conversation older than 48 hours re-reads
+its start once.
 
 **Launcher waits (2026-12-08):** `mtplx-serve.sh` waits for events instead of
 re-checking on a timer wherever there is an event to wait for:
@@ -703,6 +707,7 @@ cd ~/repos/mtplx-host
 ./mtplx-router.sh key classes <name> --classes ...  # regrant an
                                  # existing key without re-issuing it
 ./mtplx-router.sh key rm <name>    # revoke a user's key
+./mtplx-router.sh key disable <name>  # keep the key but reject it
 ./mtplx-router.sh key list           # list all users (with class grants)
 ./mtplx-router.sh key show <name>    # show a key (shown once at creation)
 ./mtplx-router.sh model list         # per-model access class
@@ -876,6 +881,14 @@ Keys are stored as SHA-256 hashes in `~/.mtplx/router-keys.json`. They are shown
 **once** at creation time — not re-readable later. To re-issue a key, use
 `key rm` then `key add --force`.
 
+A key can also be switched off without deleting it: `key disable NAME` sets
+`"disabled": true` on its entry and the router then rejects its requests like
+an unknown key's; `key enable NAME` brings it back — the key value never
+changes. `key list` marks disabled keys. On 2026-12-09 the owner's laptop key
+**Anlang** was disabled and **Anlang (Mac Mini)** renamed **Anlang Key**; the
+website merges all three names into one person (`MERGE_KEYS` in
+`generate_dashboard.py`).
+
 Each key entry may carry a `"classes"` grant listing the model access
 classes it may use (entries without one default to `unrestricted` and
 `testing`). The router rejects chat requests for models whose class the
@@ -989,6 +1002,10 @@ What the Usage tab counts (2026-12-08):
 - **Who is using it** splits each person's bar by model in the Models chart's
   colours, from `users.<alias>.byModel`. A bar's length is chat requests plus
   media jobs.
+- **One person, several key names** are merged before any of the counting:
+  `MERGE_KEYS` in `generate_dashboard.py` maps "Anlang (Mac Mini)" and
+  "Anlang Key" to "Anlang", so the owner is one bar across chat, media jobs
+  and ComfyUI jobs. Add future alias names there.
 - **Colours** are the dataviz reference palette's dark slots in its tested
   order, given out in one fixed stacking order: qwen4ou blue, qwen4 orange,
   qwen4ou8 aqua, inkling yellow, images magenta, video green, 3D violet,
