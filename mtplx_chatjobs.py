@@ -367,6 +367,11 @@ class ChatJobs:
             view["error"] = data["error"]
         if data.get("usage"):
             view["usage"] = data["usage"]
+        # The owner's own labels, so another of their devices can find a reply that is
+        # still being written and follow it (the chat page's home base sync).
+        for k in ("resume", "session"):
+            if data.get(k):
+                view[k] = data[k]
         if live is not None and data["status"] in ACTIVE:
             view["output_chars"] = live.get("chars", 0)
             view["phase"] = live.get("phase", "queued")
@@ -1551,6 +1556,8 @@ def selftest() -> None:
         assert j2.find_resumable("alice", "k1") is None              # delivered: a new ask regenerates
         meta = json.loads((tmp / "jobs2" / rid / "job.json").read_text())
         assert meta["resume"] == "k1" and "consumed" in meta and "w9" not in json.dumps(meta)
+        assert next(v for v in j2.list_jobs("alice") if v["id"] == rid)["resume"] == "k1"  # owner can find it
+        assert j2.list_jobs("bob") == [] or all(v["id"] != rid for v in j2.list_jobs("bob"))
         t0 = meta["consumed"]
         assert j2.prune(t0 + 14 * 60) == 0 and (tmp / "jobs2" / rid).exists()
         assert j2.prune(t0 + 16 * 60) >= 1 and not (tmp / "jobs2" / rid).exists()
