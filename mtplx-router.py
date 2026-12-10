@@ -550,6 +550,54 @@ def queue_notice_wanted(headers) -> bool:
     return (headers.get("x-mtplx-quiet") or "").strip() not in ("1", "true", "yes")
 
 
+# The "[mtplx] Queued for ..." line (_wait_streaming) can only reach OpenCode inside the
+# assistant's text, so clients send it back as part of the conversation. Take it out of
+# earlier assistant messages before the model sees them: a model copied it as its whole
+# reply (2026-12-10, after a turn that held only the notice), and long chats carried
+# hundreds of copies. Deterministic, so the prompt cache still matches turn to turn.
+QUEUE_NOTICE_RE = re.compile(r"\[mtplx\] Queued for [^\n]*?once it is admitted\.[ \t]*(?:\n\n?)?")
+
+
+def _no_notice(text: str) -> str:
+    return QUEUE_NOTICE_RE.sub("", text) if "[mtplx] Queued for" in text else text
+
+
+def strip_queue_notices(body: dict) -> bool:
+    """Remove the router's queue notice from assistant messages in a chat request.
+    An assistant message left with no text and no tool calls is dropped. True if changed."""
+    msgs = body.get("messages") if isinstance(body, dict) else None
+    if not isinstance(msgs, list) or not any(
+            isinstance(m, dict) and m.get("role") == "assistant"
+            and "[mtplx] Queued for" in json.dumps(m.get("content"), ensure_ascii=False)
+            for m in msgs):
+        return False
+    out = []
+    for m in msgs:
+        if isinstance(m, dict) and m.get("role") == "assistant":
+            c = m.get("content")
+            if isinstance(c, str):
+                m = dict(m, content=_no_notice(c))
+                empty = not m["content"].strip()
+            elif isinstance(c, list):
+                parts = []
+                for part in c:
+                    if isinstance(part, dict) and isinstance(part.get("text"), str):
+                        t = _no_notice(part["text"])
+                        if t.strip() or t == part["text"]:
+                            parts.append(dict(part, text=t))
+                    else:
+                        parts.append(part)
+                m = dict(m, content=parts)
+                empty = not parts
+            else:
+                empty = False
+            if empty and not m.get("tool_calls"):
+                continue
+        out.append(m)
+    body["messages"] = out
+    return True
+
+
 def usage_extra(req: "Pending", *names: str) -> dict:
     """Subset of req.meta that UsageEntry knows, for **-expansion."""
     return {n: req.meta[n] for n in names if n in req.meta}
@@ -2443,6 +2491,8 @@ class Handler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             self._error(400, "request body is not valid JSON", "invalid_request_error")
             return
+        if strip_queue_notices(parsed):     # see QUEUE_NOTICE_RE; every path below gets the clean copy
+            body = json.dumps(parsed, ensure_ascii=False).encode("utf-8")
 
         if path == "/v1/chat/jobs":
             self._chat_jobs_submit(parsed)
@@ -3845,6 +3895,25 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     assert all(BY_KEY[k].vision for k in ("qwen4", "qwen4ou", "qwen4ou8"))
     assert queue_notice_wanted({}) and queue_notice_wanted({"x-mtplx-quiet": "0"})
     assert not queue_notice_wanted({"x-mtplx-quiet": "1"})
+    _n = ("[mtplx] Queued for mtplx-qwen4-35b-a3b-openuncensored (position 2 in queue). The model may "
+          "still be loading while another model holds memory; this reply will continue once it is admitted.\n\n")
+    _b = {"messages": [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "/mempry on"},
+        {"role": "assistant", "content": _n},                                    # only the notice: dropped
+        {"role": "user", "content": "what do you know about me"},
+        {"role": "assistant", "content": _n + "Here is what I know."},           # notice + reply: reply kept
+        {"role": "assistant", "content": _n, "tool_calls": [{"id": "t1"}]},     # tool step: kept, empty text
+        {"role": "tool", "content": "ok", "tool_call_id": "t1"},
+        {"role": "assistant", "content": [{"type": "text", "text": _n}, {"type": "text", "text": "Done."}]},
+        {"role": "user", "content": _n + "user text is never touched"}]}
+    assert strip_queue_notices(_b)
+    _m = _b["messages"]
+    assert [x["role"] for x in _m] == ["system", "user", "user", "assistant", "assistant", "tool", "assistant", "user"]
+    assert _m[3]["content"] == "Here is what I know." and _m[4]["content"] == "" and _m[4]["tool_calls"]
+    assert _m[6]["content"] == [{"type": "text", "text": "Done."}] and _m[7]["content"].startswith("[mtplx] Queued")
+    assert not strip_queue_notices({"messages": [{"role": "assistant", "content": "plain"}]})
+    assert not strip_queue_notices({"prompt": "x"}) and not strip_queue_notices([])
     if mtplx_chatjobs is not None:
         mtplx_chatjobs.selftest()
     # CORS: the website's origin passes the preflight and gets its header back; others don't
