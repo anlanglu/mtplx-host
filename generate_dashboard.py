@@ -149,9 +149,11 @@ usage_records = [r for r in usage_records if not r.get("purpose")]
 #   Anlang: the owner — "Anlang" (laptop, disabled 2026-12-09),
 #   "Anlang (Mac Mini)" renamed "Anlang Key" then "Anlang Lu" (2026-12-09).
 #   Yumeng: "Linda" until 2026-12-07, and "Grace" is her too.
+#   admin: the removed "test"/"testuser" keys were the owner's own tests.
 MERGE_KEYS = {"Anlang": "Anlang Lu", "Anlang (Mac Mini)": "Anlang Lu",
               "Anlang Key": "Anlang Lu",
-              "Linda": "Yumeng", "Grace": "Yumeng"}
+              "Linda": "Yumeng", "Grace": "Yumeng",
+              "test": "admin", "testuser": "admin"}
 
 def merge_key(name):
     return MERGE_KEYS.get(name, name)

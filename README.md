@@ -1004,9 +1004,10 @@ What the Usage tab counts (2026-12-08):
   media jobs.
 - **One person, several key names** are merged before any of the counting:
   `MERGE_KEYS` in `generate_dashboard.py` folds the owner's three key names
-  ("Anlang", "Anlang (Mac Mini)", "Anlang Key") into "Anlang Lu", and
-  "Linda" and "Grace" into "Yumeng", so those people are one bar each across
-  chat, media jobs and ComfyUI jobs. Add future alias names there.
+  ("Anlang", "Anlang (Mac Mini)", "Anlang Key") into "Anlang Lu", "Linda" and
+  "Grace" into "Yumeng", and his removed "test"/"testuser" keys into Admin,
+  so those people are one bar each across chat, media jobs and ComfyUI jobs.
+  Add future alias names there.
 - **Colours** are the dataviz reference palette's dark slots in its tested
   order, given out in one fixed stacking order: qwen4ou blue, qwen4 orange,
   qwen4ou8 aqua, inkling yellow, images magenta, video green, 3D violet,
