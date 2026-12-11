@@ -103,11 +103,20 @@ class ConnectError(Exception):
 
 # ---------------------------------------------------------------- public-internet-only HTTP
 
+# A person's own MTPLX home base can be on the host's tailnet (its Funnel name resolves to its
+# tailnet address from here). Such a name is allowed only after it proved to be the connecting
+# key's own home base (home_base_proof); only those names are ever added here, and only tailnet
+# addresses (never loopback or the LAN) are allowed for them.
+TAILNET = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
+HOME_BASE_HOSTS: set = set()
+
+
 def public_ip(host: str) -> str:
     try:
         infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
     except (OSError, UnicodeError):
         raise ConnectError(400, f"could not find {host}")
+    home = str(host or "").lower().rstrip(".") in HOME_BASE_HOSTS
     for _f, _t, _p, _c, sa in infos:
         try:
             ip = ipaddress.ip_address(str(sa[0]).split("%", 1)[0])
@@ -117,7 +126,43 @@ def public_ip(host: str) -> str:
             ip = ip.ipv4_mapped
         if ALLOW_PRIVATE or (ip.is_global and not ip.is_multicast):
             return str(ip)
+        if home and any(ip in n for n in TAILNET):
+            return str(ip)
     raise ConnectError(400, f"{host} is not a public internet address")
+
+
+def home_base_proof(host: str, key: str) -> bool:
+    """True if https://host is the MTPLX home base of this key's owner: on the tailnet, and it
+    answers /api/info to the key's home base code, SHA-256("mtplx-home:" + key), which only that
+    person's own home base accepts. The key itself is never sent."""
+    host = str(host or "").lower().rstrip(".")
+    if not host.endswith(".ts.net"):
+        return False
+    try:
+        infos = socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
+    except (OSError, UnicodeError):
+        return False
+    ips = []
+    for *_x, sa in infos:
+        try:
+            ip = ipaddress.ip_address(str(sa[0]).split("%", 1)[0])
+        except ValueError:
+            continue
+        if any(ip in n for n in TAILNET):
+            ips.append(str(ip))
+    if not ips:
+        return False
+    code = hashlib.sha256(("mtplx-home:" + key).encode()).hexdigest()
+    conn = _Pinned(host, ips[0], 443, 10)
+    try:
+        conn.request("GET", "/api/info", headers={"Authorization": "Bearer " + code, "User-Agent": USER_AGENT})
+        r = conn.getresponse()
+        d = json.loads(r.read(65536) or b"{}")
+        return r.status == 200 and isinstance(d, dict) and d.get("app") == "mtplx-home"
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
+    finally:
+        conn.close()
 
 
 def check_url(url: str):
@@ -431,7 +476,14 @@ class ConnectService:
             raise ConnectError(429, f"at most {MAX_CONNECTIONS} connections per key")
         url = str(args.get("url") or "").strip()
         u = check_url(url)
-        public_ip(u.hostname)
+        home_base = False
+        try:
+            public_ip(u.hostname)
+        except ConnectError:
+            if not HOME_PROOF(u.hostname, key):
+                raise
+            home_base = True                # the key's own home base, on the tailnet
+            HOME_BASE_HOSTS.add(u.hostname.lower().rstrip("."))
         host_word = u.hostname.split(".")[-2] if u.hostname.count(".") else u.hostname
         base = _slug(args.get("name") or host_word)
         cid, n = base, 2
@@ -446,7 +498,7 @@ class ConnectService:
                 raise ConnectError(400, "give a header name and a value (for example Authorization: Bearer …)")
             headers[hname] = hval
         rec = {"id": cid, "name": str(args.get("name") or "").strip()[:60] or u.hostname,
-               "url": url, "auth": "none", "headers": headers,
+               "url": url, "auth": "none", "headers": headers, "home_base": home_base,
                "access": "full" if args.get("access") == "full" else "read",
                "created": int(time.time()), "tools": None}
         probe = mcp_probe(url, headers)
@@ -653,6 +705,8 @@ class ConnectService:
             lk = self.key_locks.setdefault((owner, cid), threading.Lock())
         with lk:
             rec = self._load(key, cid)
+            if rec.get("home_base"):        # proved when it was added; remembered after a restart
+                HOME_BASE_HOSTS.add(str(urllib.parse.urlsplit(rec["url"]).hostname or "").lower())
             access = effective_access(rec, model) if model else rec.get("access", "read")
             if access == "none":
                 raise ConnectError(403, f"{rec.get('name') or cid} is switched off for this model "
@@ -678,6 +732,9 @@ class ConnectService:
                 rec["tokens"] = tok = new
                 self._save(vault.pub_for(key), owner, rec)
             return rec["url"], {"Authorization": "Bearer " + tok["access_token"]}, access
+
+
+HOME_PROOF = home_base_proof              # the selftest swaps in a stand-in
 
 
 MODEL_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,99}$")

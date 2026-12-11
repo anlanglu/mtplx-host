@@ -2298,6 +2298,50 @@ def selftest() -> None:  # noqa: C901 - one linear script
         ok(st == 400 and "https" in r["error"]["message"] and st2 == 400
            and "public" in r2["error"]["message"],
            "connect: only https on the public internet (never the host's own services or the LAN)")
+        # a tailnet name opens only as the connecting key's own home base
+        real_gai = mtplx_connect.socket.getaddrinfo
+        fake_ips = {"hb.tail-test.ts.net": "100.101.102.103", "other.tail-test.ts.net": "100.101.102.104",
+                    "lan.tail-test.ts.net": "192.168.1.5", "lo.tail-test.ts.net": "127.0.0.1"}
+
+        def fake_gai(host, *a, **k):
+            if str(host) in fake_ips:
+                return [(mtplx_connect.socket.AF_INET, mtplx_connect.socket.SOCK_STREAM, 6, "", (fake_ips[str(host)], 443))]
+            return real_gai(host, *a, **k)
+        real_proof, real_probe = mtplx_connect.HOME_PROOF, mtplx_connect.mcp_probe
+        mtplx_connect.socket.getaddrinfo = fake_gai
+        mtplx_connect.ALLOW_PRIVATE = False
+        try:
+            proofs = []
+            mtplx_connect.HOME_PROOF = lambda h, k: proofs.append((h, k)) or False
+            st, _, r = req("POST", CU, {"url": "https://other.tail-test.ts.net/browser/mcp"}, headers=H)
+            ok(st == 400 and "public" in r["error"]["message"] and proofs == [("other.tail-test.ts.net", good)],
+               "connect: a tailnet name that is not the key's own home base is refused")
+            ok(not mtplx_connect.home_base_proof("example.com", good)
+               and not mtplx_connect.home_base_proof("lan.tail-test.ts.net", good),
+               "connect: the home base proof needs a ts.net name on a tailnet address")
+            mtplx_connect.HOME_PROOF = lambda h, k: True
+            mtplx_connect.mcp_probe = lambda url, headers: {"status": 200, "www": "", "tools": [{"name": "x"}], "error": ""}
+            st, _, r = req("POST", CU, {"url": "https://hb.tail-test.ts.net/browser/mcp", "name": "Home browser",
+                                        "auth": "header", "header_value": "Bearer mtb_x", "access": "full"}, headers=H)
+            ok(st == 200 and r["connected"] and "hb.tail-test.ts.net" in mtplx_connect.HOME_BASE_HOSTS,
+               "connect: the key's own home base on the tailnet is added")
+            mtplx_connect.HOME_BASE_HOSTS.clear()
+            url, _, _ = srv.RequestHandlerClass.app.connect.forward_info(good, r["id"])
+            ok(mtplx_connect.public_ip("hb.tail-test.ts.net") == "100.101.102.103",
+               "connect: after a restart its name is allowed again when it is used")
+            for bad in ("other.tail-test.ts.net", "lan.tail-test.ts.net", "lo.tail-test.ts.net"):
+                mtplx_connect.HOME_BASE_HOSTS.add(bad) if bad != "other.tail-test.ts.net" else None
+                try:
+                    mtplx_connect.public_ip(bad)
+                    ok(False, "connect: %s stays refused" % bad)
+                except mtplx_connect.ConnectError:
+                    ok(True, "connect: %s stays refused (only tailnet addresses, only proved names)" % bad)
+            req("DELETE", CU + "/" + r["id"], headers=H)
+        finally:
+            mtplx_connect.socket.getaddrinfo = real_gai
+            mtplx_connect.HOME_PROOF, mtplx_connect.mcp_probe = real_proof, real_probe
+            mtplx_connect.HOME_BASE_HOSTS.clear()
+            mtplx_connect.ALLOW_PRIVATE = True
         st, _, r = req("POST", CU, {"url": fb + "/open/mcp", "name": "Open Tools"}, headers=H)
         ok(st == 200 and r["connected"] and r["tools"] == 2 and r["id"] == "open-tools",
            "connect: an open server is added with its tool count")
