@@ -721,7 +721,8 @@ class Tools:
                                       inherit=inherit, session=str(args.get("session") or ""),
                                       audience=audience,
                                       connections=self.app.connect.connected(key, model),
-                                      vision=cat.get("vision", True))
+                                      vision=cat.get("vision", True),
+                                      sched=args.get("schedules") if audience == "person" else None)
         except mtplx_agent.AgentError as exc:
             raise ToolError("The host did not start the agent task: " + exc.message, exc.status)
         log.info("agent task %s submitted by %s (%s, %s, %d files, %d inherited)", t.id, who(key),
@@ -1315,7 +1316,10 @@ class Handler(BaseHTTPRequestHandler):
                                         "connections": list(conns),
                                         "tools": agent_tools_text(comfy, conns),
                                         "default_minutes": mtplx_agent.DEFAULT_MINUTES,
-                                        "max_minutes": mtplx_agent.MAX_MINUTES})
+                                        "max_minutes": mtplx_agent.MAX_MINUTES,
+                                        # the page may send `schedules` (its home base): the agent
+                                        # gets the schedules tools (mtplx_agent.SCHED_RULES)
+                                        "schedules": True})
             if rest == ["tasks"] and method == "POST":
                 try:
                     args = json.loads(self._body() or b"{}")
@@ -1739,8 +1743,27 @@ reply = json.loads(urllib.request.urlopen(req, timeout=30).read())["choices"][0]
 open("out.txt", "w").write("made by the agent\n")
 ev("tool_use", messageID="m1", tool="write", state={"status": "completed", "input": {"filePath": "out.txt"}})
 ev("step_finish", messageID="m1", reason="tool-calls", tokens={"input": 10, "output": 5, "cache": {"read": 0}})
-servers = {k: v for k, v in (((cfg.get("mcp") or {}).get("servers")) or {}).items() if k != "comfyui"}
+servers = {k: v for k, v in (((cfg.get("mcp") or {}).get("servers")) or {}).items() if k not in ("comfyui", "schedules")}
 rules_txt = open(os.environ["HOME"] + "/.config/opencode/AGENTS.md").read()
+sch = ((cfg.get("mcp") or {}).get("servers") or {}).get("schedules")
+snote = ""
+if sch:
+    def srpc(method, params, i):
+        r = urllib.request.Request(sch["url"], data=json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params}).encode(),
+                                   headers=dict(sch["headers"], **{"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}))
+        return json.loads(urllib.request.urlopen(r, timeout=30).read())
+    init = srpc("initialize", {"protocolVersion": "2025-06-18"}, 1)["result"]["serverInfo"]["name"]
+    tl = ",".join(t["name"] for t in srpc("tools/list", {}, 2)["result"]["tools"])
+    def call(name, a, i):
+        r = srpc("tools/call", {"name": name, "arguments": a}, i)["result"]
+        return ("ERR:" if r["isError"] else "OK:") + r["content"][0]["text"][:200]
+    calls = [call("schedule_add", {"when": "daily 12:30", "name": "Lunch check-in", "task": "Ask what I had for lunch."}, 3),
+             call("schedule_add", {"when": "at noonish", "name": "Bad", "task": "x"}, 4),
+             call("schedule_add", {"when": "every 5m", "name": "Too often", "task": "x"}, 5),
+             call("schedule_add", {"when": "mon,wed 7pm", "name": "Gym", "task": "Remind me.", "tools": False, "chat": "new"}, 6),
+             call("schedule_remove", {"name": "Old one"}, 7),
+             call("schedule_list", {}, 8)]
+    snote = " SCHED %s tools=%s calls=%s rules=%s" % (init, tl, "|".join(calls), "Only schedule_add schedules" in rules_txt)
 bnote = "" if servers else " NO BROKER"
 for sid in sorted(servers):
     sv = servers[sid]
@@ -1767,7 +1790,7 @@ else:
 if "SLEEP" in msg:
     time.sleep(120)
 ev("text", messageID="m2", text="AGENT DONE: " + reply + note + " websearch="
-   + str((cfg.get("websearch") or {}).get("provider")) + inh + aud + bnote)
+   + str((cfg.get("websearch") or {}).get("provider")) + inh + aud + bnote + snote)
 ev("step_finish", messageID="m2", reason="stop", tokens={"input": 3, "output": 4, "cache": {"read": 0}})
 '''
 
@@ -2276,6 +2299,31 @@ def selftest() -> None:  # noqa: C901 - one linear script
         st, _, _ = req("GET", f"/tasks/v1/agent/tasks/{rid}/result",
                        headers={"Authorization": "Bearer " + other})
         ok(st == 404, "web API: another key cannot read it")
+        ok(info.get("schedules") is True, "web API: the host offers the schedules tools")
+        sched = {"tz": "America/Los_Angeles", "utc": "UTC-08:00", "chats": True,
+                 "list": [{"name": "Old one", "when": "daily 06:00", "tools": True, "here": True}]}
+        st, _, v3 = req("POST", "/tasks/v1/agent/tasks", {"task": "add a lunch check-in", "schedules": sched},
+                        headers=H)
+        for _ in range(30):
+            st, _, v3 = req("GET", f"/tasks/v1/agent/tasks/{v3['id']}?wait=5", headers=H)
+            if v3.get("status") not in ("starting", "running"):
+                break
+        st, _, res3 = req("GET", f"/tasks/v1/agent/tasks/{v3['id']}/result", headers=H)
+        a3 = res3.get("answer", "")
+        ok("SCHED schedules tools=schedule_add,schedule_remove,schedule_list" in a3 and "rules=True" in a3,
+           "schedules: a person with a home base gets the tools and the rules: " + a3[-300:])
+        ok("OK:Added \"Lunch check-in\"" in a3 and "ERR:Not added: could not read" in a3
+           and "ERR:Not added: schedules run at most every 15" in a3 and "OK:\"Old one\" will be removed" in a3
+           and "Lunch check-in (daily 12:30)" in a3,
+           "schedules: adds are checked as the home base would, removes and the list work")
+        ops = res3.get("schedules") or []
+        ok([o["op"] for o in ops] == ["add", "add", "remove"] and ops[0]["tools"] is True and ops[0]["chat"] == "this"
+           and ops[1]["name"] == "Gym" and ops[1]["tools"] is False and ops[1]["chat"] == "new"
+           and ops[0]["task"] == "Ask what I had for lunch.",
+           "schedules: the result carries what to set up: %s" % ops)
+        ok(res.get("schedules") == [] and "SCHED" not in res["answer"], "schedules: none without a home base")
+        text, err = tool(good, "delegate_task", {"task": "an MCP caller", "schedules": sched, "wait_seconds": 60})
+        ok(not err and "SCHED" not in text, "schedules: never for an MCP caller")
         st, _, _ = req("GET", "/tasks/v1/agent/info")
         ok(st == 401, "web API: needs a key")
         st, h, _ = req("OPTIONS", "/tasks/v1/agent/tasks")

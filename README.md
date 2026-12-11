@@ -582,6 +582,13 @@ MCP clients hand tasks to an agent on the host's models at
   lets through only ports 80/443 of public addresses. The final answer and
   the folder's files are sealed to the caller's key in `~/.mtplx/agent-tasks/`
   and deleted after 48 h.
+  In the web chat, when the person has a home base, the page sends its time zone and
+  schedules (`schedules` in the task request) and the agent also gets a `schedules` MCP
+  server on the gateway (`/sched/mcp`, answered in `mtplx_agent.sched_rpc`):
+  `schedule_add`, `schedule_remove`, `schedule_list`. The host cannot reach the home base,
+  so these only record what to set up (checked as the home base would, at most 5 adds and 5
+  removals); the result's `schedules` carries them, and the chat page shows each with Add
+  or Skip. Never offered to MCP callers (`delegate_task`).
 - **Text mode.** One background chat job (above).
 
 Callers sign in with `Authorization: Bearer <key>` or with OAuth 2.1 (DCR +
@@ -592,7 +599,7 @@ behind three Funnel routes: `/tasks` and the two OAuth `/.well-known/` paths at
 the root, because `/` is the router's.
 
 Tests:
-- `/usr/bin/python3 mtplx-tasks-mcp.py selftest` (107 checks, fake router, fake
+- `/usr/bin/python3 mtplx-tasks-mcp.py selftest` (120 checks, fake router, fake
   ComfyUI and fake OpenCode in the real sandbox).
 - `/usr/bin/python3 mtplx_agent.py sandbox-check` (33 escape and refusal checks
   on the live machine; re-run after macOS or OpenCode updates).

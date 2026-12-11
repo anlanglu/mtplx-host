@@ -299,6 +299,10 @@ cancelled and discarded (nothing partial is stored); "stop" cancels at once.
   `files_from`, API `inherit`). Their sealed files are opened with the caller's key and
   copied into the new task's folder, which is plain while it runs, like any input. Only
   the caller's own tasks qualify; an expired or foreign one is skipped.
+* **Schedules from the agent.** In the web chat with a home base, the agent's schedules tools
+  only record suggestions; the host never reaches the home base. The chat page shows each
+  suggestion with its full task text and sets it up only when the person presses Add, so a web
+  page the agent reads cannot quietly add a recurring task.
 * **Connected MCP servers** (`mtplx_connect.py`).
   - **Who.** Any key except the admin key may connect its own outside MCP servers from the
     web chat (`~/.mtplx/connections.json` can narrow this).
