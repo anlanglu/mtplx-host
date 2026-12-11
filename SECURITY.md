@@ -78,7 +78,30 @@ Not protected, and we say so plainly:
 * **Metadata** (above), and the usage log kept for the website: key name, model,
   token counts, timings. No prompt or answer text.
 * If you lose or rotate your key, sealed jobs from the old key cannot be opened
-  (they would be deleted within 48 h anyway).
+  (they would be deleted within 48 h anyway). Replacing a key in the chat page moves
+  your connected MCP servers to the new key; nothing else is moved.
+
+## Who sees a key when it is made (2026-12-11)
+
+Keys used to be made on the host (`mtplx-router.sh key add`) and handed on by whoever
+made them, so they had seen them. Now a key can be made in the person's own browser:
+
+* **Requesting a key.** The chat page makes the key (24 random bytes) in the browser and
+  sends `POST /v1/key-requests` with only its SHA-256, a name and a note; no key is needed
+  to ask. An **approver** (a key marked `"approver": true` in `router-keys.json`, set with
+  `mtplx-router.sh key approver NAME on`; the admin key too) sees the request in the chat
+  page, compares a check code derived from the hash with the one on the person's screen,
+  and approves or declines it. Approving adds the hash to `router-keys.json`, the way every
+  key is stored. No one but the person ever holds the key. Requests live in
+  `~/.mtplx/key-requests.json` (mode 0600; names, notes, hashes), at most 20 wait at once,
+  one address may send 3 a day, undecided ones go after 7 days, decided ones 7 days later.
+* **Replacing a key.** `POST /v1/keys/replace`, sent with the current key, swaps the
+  stored hash for a new key's, keeping the name, access and history. The raw new key
+  reaches the host in that request (as every key does on every request) so the host can
+  seal the key's connected MCP servers to it; it is not stored. The old hash is kept, so a
+  device still using the old key gets `401 key_replaced` instead of a plain refusal.
+* **Not changed:** the host still reads each key when it is used (above). This removes the
+  copy the people who run the host used to see, not the need to trust the running host.
 
 ## ComfyUI kit
 

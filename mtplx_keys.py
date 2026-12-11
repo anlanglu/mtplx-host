@@ -1,0 +1,316 @@
+"""Keys made in the person's own browser: key requests and key replacement.
+
+Until 2026-12-11 every key was made on the host (`mtplx-router.sh key add`) and handed on by
+whoever made it, so they had seen it. Now a key can be made where it will be used:
+
+* Request. The chat page makes a key in the person's browser and sends the host only its
+  SHA-256 hash, with a name and a note (POST /v1/key-requests, no key needed). An approver (a
+  key whose router-keys.json entry has "approver": true; the admin key too) sees the request in
+  the chat page and approves or declines it (/v1/key-requests/<id>/approve|decline). Approving
+  adds the hash to router-keys.json, which is how every key is stored, so nobody but the person
+  ever holds the key. Both screens show a check code derived from the hash: the approver asks the
+  person for theirs, so a request made in someone else's name is not approved by mistake. The
+  requesting page polls GET /v1/key-requests/<id> with the new key as its bearer (the key is not
+  valid yet: the host compares its hash) until it is approved, then signs in.
+* Replace. A signed-in key sends a new key (POST /v1/keys/replace): the host swaps the hash in
+  place (same name, access and history), seals the key's connected MCP servers to the new key
+  (mtplx_connect.rekey), and keeps the old hash, so a device still using the old key is told it
+  was replaced (401 key_replaced) and the page can move that device's local data across (GET
+  /v1/key?prev=<sha256 of the old key>). The raw new key reaches the host here, as every key does
+  on every request; it is not stored.
+
+The public request endpoint is limited: at most MAX_PENDING requests wait at once, a client (the
+address Tailscale Funnel names) may send PER_CLIENT_DAY a day, names and notes are short and a
+name already in use is refused. A request that is not decided in PENDING_DAYS is dropped, and a
+decided one is forgotten KEEP_DECIDED_DAYS later. Requests live in ~/.mtplx/key-requests.json
+(mode 0600: names, notes, hashes; never a key). Edits to router-keys.json and the requests take a
+file lock (the router and `mtplx-router.sh key` both write).
+"""
+
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import threading
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+CHECK_PREFIX = "mtplx-check:"
+NAME_RE = re.compile(r"^[^\x00-\x1f\x7f<>\"\\/`]{1,40}$")
+KEY_RE = re.compile(r"^mtr_[A-Za-z0-9_-]{32,64}$")
+HASH_RE = re.compile(r"^[0-9a-f]{64}$")
+ID_RE = re.compile(r"^kr_[A-Za-z0-9_-]{8,24}$")
+RESERVED = {"admin", "no-auth", "local"}
+MAX_PENDING = 20
+PER_CLIENT_DAY = 3
+PENDING_DAYS = 7
+KEEP_DECIDED_DAYS = 7
+KEEP_REPLACED = 5                       # old hashes kept per key (for the "replaced" answer)
+GRANTABLE = ("unrestricted", "testing", "restricted")
+DEFAULT_GRANT = list(GRANTABLE)         # what every key had when requests began
+
+
+class KeysError(Exception):
+    def __init__(self, status: int, message: str, kind: str = "invalid_request_error"):
+        super().__init__(message)
+        self.status, self.message, self.kind = status, message, kind
+
+
+def hash_key(key: str) -> str:
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+def check_code(h: str) -> str:
+    """Six hex characters from the key's hash, shown on both screens (the page computes the same)."""
+    d = hashlib.sha256((CHECK_PREFIX + h).encode()).hexdigest()[:6].upper()
+    return d[:3] + "-" + d[3:]
+
+
+def clean_name(name) -> str:
+    return re.sub(r"\s+", " ", str(name or "")).strip()
+
+
+def clean_note(note) -> str:
+    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", str(note or "")).strip()[:300]
+
+
+class Keys:
+    def __init__(self, keys_file: Path, requests_file: Path | None = None, rekey=None):
+        """rekey(old_key, new_key) -> (written, old): seals a key's connections to its new key
+        (mtplx_connect.rekey); None when connections are not available."""
+        self.keys_file = Path(keys_file)
+        self.requests_file = Path(requests_file or self.keys_file.with_name("key-requests.json"))
+        self.lock_file = self.keys_file.with_name("router-keys.lock")
+        self.rekey = rekey
+        self.recent: dict = {}              # client -> times it sent a request (today)
+        self.mem = threading.Lock()
+
+    # -- files ---------------------------------------------------------------------------
+
+    @contextmanager
+    def locked(self):
+        self.lock_file.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(self.lock_file), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+
+    def _read(self, path: Path, field: str, empty):
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            return empty
+        v = data.get(field) if isinstance(data, dict) else None
+        return v if isinstance(v, type(empty)) else empty
+
+    def _write(self, path: Path, obj) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".%d.tmp" % os.getpid())
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(json.dumps(obj, indent=2, sort_keys=True) + "\n")
+        os.chmod(tmp, 0o600)
+        tmp.replace(path)
+
+    def load_keys(self) -> dict:
+        return self._read(self.keys_file, "keys", {})
+
+    def save_keys(self, keys: dict) -> None:
+        self._write(self.keys_file, {"keys": keys})
+
+    def load_requests(self) -> list:
+        """Caller holds the lock. Drops what has expired."""
+        t = time.time()
+        reqs = [r for r in self._read(self.requests_file, "requests", [])
+                if isinstance(r, dict) and r.get("id")
+                and (r.get("status") != "pending" or t - r.get("created", 0) < PENDING_DAYS * 86400)
+                and (r.get("status") == "pending" or t - r.get("decided", 0) < KEEP_DECIDED_DAYS * 86400)]
+        return reqs
+
+    def save_requests(self, reqs: list) -> None:
+        self._write(self.requests_file, {"requests": reqs})
+
+    # -- who may do what -------------------------------------------------------------------
+
+    def is_approver(self, name: str) -> bool:
+        if name == "admin":
+            return True
+        meta = self.load_keys().get(name)
+        return bool(isinstance(meta, dict) and meta.get("approver") and not meta.get("disabled"))
+
+    def set_approver(self, name: str, on: bool) -> None:
+        with self.locked():
+            keys = self.load_keys()
+            if name not in keys:
+                raise KeysError(404, "no such key: %s" % name, "not_found")
+            if on:
+                keys[name]["approver"] = True
+            else:
+                keys[name].pop("approver", None)
+            self.save_keys(keys)
+
+    def replaced_name(self, raw_key: str) -> str:
+        """The name of the key this one was replaced by, or ""."""
+        if not raw_key:
+            return ""
+        h = hash_key(raw_key)
+        for name, meta in self.load_keys().items():
+            if isinstance(meta, dict) and any(hmac.compare_digest(h, str(x)) for x in meta.get("replaced") or []):
+                return name
+        return ""
+
+    def _taken(self, keys: dict, reqs: list, name: str = "", h: str = "", skip: str = "") -> str:
+        """Why a name or hash cannot be used, or ""."""
+        if name:
+            low = name.lower()
+            if low in RESERVED or any(low == n.lower() for n in keys):
+                return "that name is already used: pick another"
+            if any(r["status"] == "pending" and r["id"] != skip and r["name"].lower() == low for r in reqs):
+                return "someone has already asked for a key with that name: pick another"
+        if h:
+            for meta in keys.values():
+                if isinstance(meta, dict) and (meta.get("hash") == h or h in (meta.get("replaced") or [])):
+                    return "that key is already in use"
+            if any(r["status"] == "pending" and r["id"] != skip and r["hash"] == h for r in reqs):
+                return "that key has already been asked for"
+        return ""
+
+    # -- requests ----------------------------------------------------------------------------
+
+    def submit(self, name, note, h, client: str = "") -> dict:
+        name, note, h = clean_name(name), clean_note(note), str(h or "").lower()
+        if not NAME_RE.match(name):
+            raise KeysError(400, "a name of 1 to 40 characters, please (no < > \" / \\ or `)")
+        if not HASH_RE.match(h):
+            raise KeysError(400, "send the SHA-256 of the new key (64 hex characters)")
+        t = time.time()
+        with self.mem:
+            sent = [x for x in self.recent.get(client, []) if x > t - 86400]
+            if len(sent) >= PER_CLIENT_DAY:
+                raise KeysError(429, "too many requests from here today: try again tomorrow", "rate_limited")
+        with self.locked():
+            reqs = self.load_requests()
+            if sum(1 for r in reqs if r["status"] == "pending") >= MAX_PENDING:
+                raise KeysError(429, "too many requests are waiting: try again later", "rate_limited")
+            why = self._taken(self.load_keys(), reqs, name, h)
+            if why:
+                raise KeysError(409, why, "conflict")
+            req = {"id": "kr_" + secrets.token_urlsafe(9), "name": name, "note": note, "hash": h,
+                   "created": round(t, 3), "status": "pending"}
+            reqs.append(req)
+            self.save_requests(reqs)
+        with self.mem:
+            self.recent[client] = sent + [t]
+            if len(self.recent) > 10000:
+                self.recent.clear()
+        return {"id": req["id"], "status": "pending", "check": check_code(h), "name": name}
+
+    def _find(self, reqs: list, rid: str) -> dict:
+        r = next((r for r in reqs if r["id"] == rid), None) if ID_RE.match(rid or "") else None
+        if r is None:
+            raise KeysError(404, "no such request (a request is kept 7 days)", "not_found")
+        return r
+
+    def status(self, rid: str, raw_key: str) -> dict:
+        """For the person who asked: their request's state, proven by the key itself."""
+        with self.locked():
+            r = self._find(self.load_requests(), rid)
+        if not raw_key or not hmac.compare_digest(hash_key(raw_key), r["hash"]):
+            raise KeysError(404, "no such request (a request is kept 7 days)", "not_found")
+        return {"id": r["id"], "status": r["status"], "name": r.get("final") or r["name"],
+                "check": check_code(r["hash"])}
+
+    def withdraw(self, rid: str, raw_key: str) -> None:
+        with self.locked():
+            reqs = self.load_requests()
+            r = self._find(reqs, rid)
+            if not raw_key or not hmac.compare_digest(hash_key(raw_key), r["hash"]):
+                raise KeysError(404, "no such request (a request is kept 7 days)", "not_found")
+            if r["status"] == "pending":
+                reqs.remove(r)
+                self.save_requests(reqs)
+
+    def listing(self) -> list:
+        """For approvers: waiting requests first, then the recently decided; no hashes."""
+        with self.locked():
+            reqs = self.load_requests()
+        out = [{"id": r["id"], "name": r["name"], "note": r.get("note", ""), "created": r["created"],
+                "status": r["status"], "check": check_code(r["hash"]), "final": r.get("final"),
+                "decided": r.get("decided"), "by": r.get("by"), "classes": r.get("classes")}
+               for r in reqs]
+        out.sort(key=lambda r: (r["status"] != "pending", -(r.get("decided") or r["created"])))
+        return out
+
+    def decide(self, rid: str, approve: bool, by: str, name=None, classes=None) -> dict:
+        with self.locked():
+            reqs = self.load_requests()
+            r = self._find(reqs, rid)
+            if r["status"] != "pending":
+                raise KeysError(409, "that request was already %s" % r["status"], "conflict")
+            if approve:
+                final = clean_name(name) or r["name"]
+                if not NAME_RE.match(final):
+                    raise KeysError(400, "a name of 1 to 40 characters, please (no < > \" / \\ or `)")
+                grant = DEFAULT_GRANT if classes is None else [c for c in GRANTABLE if c in (classes or [])]
+                if not grant:
+                    raise KeysError(400, "give the key access to at least one group of models")
+                keys = self.load_keys()
+                why = self._taken(keys, reqs, final, r["hash"], skip=r["id"])
+                if why:
+                    raise KeysError(409, why, "conflict")
+                keys[final] = {"hash": r["hash"], "created": time.strftime("%Y-%m-%d"),
+                               "label": ("asked: " + r.get("note", ""))[:80].rstrip(": "),
+                               "classes": grant, "requested": r["id"], "approved_by": by}
+                self.save_keys(keys)
+                r.update(final=final, classes=grant)
+            r.update(status="approved" if approve else "declined", decided=round(time.time(), 3), by=by)
+            self.save_requests(reqs)
+        return {k: r.get(k) for k in ("id", "name", "status", "final", "classes", "by", "decided")}
+
+    # -- replacing a key -----------------------------------------------------------------------
+
+    def replace(self, name: str, old_key: str, new_key: str) -> dict:
+        new_key = str(new_key or "")
+        if not KEY_RE.match(new_key):
+            raise KeysError(400, "the new key must look like mtr_ followed by at least 32 letters, "
+                                 "digits, - or _")
+        if name in RESERVED:
+            raise KeysError(403, "this key cannot be replaced here", "forbidden")
+        old_h, new_h = hash_key(old_key), hash_key(new_key)
+        with self.locked():
+            keys = self.load_keys()
+            meta = keys.get(name)
+            if not isinstance(meta, dict) or not hmac.compare_digest(str(meta.get("hash", "")), old_h):
+                raise KeysError(403, "send this request with the key you are replacing", "forbidden")
+            why = self._taken(keys, self.load_requests(), h=new_h)
+            if why:
+                raise KeysError(409, why, "conflict")
+            written, old = self.rekey(old_key, new_key) if self.rekey else ([], [])
+            try:
+                meta["replaced"] = ((meta.get("replaced") or []) + [old_h])[-KEEP_REPLACED:]
+                meta["hash"] = new_h
+                meta["replaced_at"] = time.strftime("%Y-%m-%d %H:%M")
+                self.save_keys(keys)
+            except Exception:
+                for p in written:
+                    _unlink(p)
+                raise
+        for p in old:
+            _unlink(p)
+        return {"name": name, "connections": len(written)}
+
+
+def _unlink(p) -> None:
+    try:
+        Path(p).unlink()
+    except OSError:
+        pass

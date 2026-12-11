@@ -106,6 +106,7 @@ try:  # background chat jobs (mtplx_chatjobs.py); the router runs without them
     import mtplx_chatjobs
 except Exception:  # noqa: BLE001
     mtplx_chatjobs = None
+import mtplx_keys  # key requests and key replacement (keys made in the person's browser)
 # One launcher for every model; per-model settings live in model-config/.
 LAUNCHER = SCRIPTS / "mtplx-serve.sh"
 MODEL_CONFIG_DIR = SCRIPTS / "model-config"
@@ -1968,6 +1969,12 @@ def new_key() -> str:
     return KEY_PREFIX + secrets.token_urlsafe(24)
 
 
+def connections_rekey(old_key: str, new_key: str) -> tuple:
+    """A key is being replaced: its connected MCP servers move to the new key (mtplx_connect)."""
+    import mtplx_connect
+    return mtplx_connect.rekey(old_key, new_key)
+
+
 def hash_key(key: str) -> str:
     return hashlib.sha256(key.encode()).hexdigest()
 
@@ -2141,6 +2148,7 @@ class Handler(BaseHTTPRequestHandler):
     require_auth: bool = True
     max_body: int = 16 * 1024 * 1024
     chat_jobs = None            # mtplx_chatjobs.ChatJobs, set by cmd_serve
+    keys = None                 # mtplx_keys.Keys (key requests, replacement), set by cmd_serve
 
     def log_message(self, fmt: str, *args) -> None:  # noqa: A003
         log.debug("%s - %s", self.address_string(), fmt % args)
@@ -2208,6 +2216,10 @@ class Handler(BaseHTTPRequestHandler):
             return True
         name = self.key_store.lookup(self._bearer())
         if name is None:
+            if self.keys is not None and self.keys.replaced_name(self._bearer()):
+                self._error(401, "this key was replaced with a new one: use the new key",
+                            "key_replaced")
+                return False
             self._error(
                 401,
                 "missing or invalid API key; send Authorization: Bearer <key>",
@@ -2236,6 +2248,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         path = urllib.parse.urlparse(self.path).path
+        if self._keys_route("GET", path):
+            return
         if path in ("/health", "/router/health"):
             self._json(200, {"status": "ok"})
             return
@@ -2309,6 +2323,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self) -> None:  # noqa: N802
         path = urllib.parse.urlparse(self.path).path
+        if self._keys_route("DELETE", path):
+            return
         if not self._authorize():
             return
         if path.startswith("/router/lease/"):
@@ -2323,6 +2339,111 @@ class Handler(BaseHTTPRequestHandler):
             self._chat_jobs_delete(path)
             return
         self._error(404, "unknown path", "not_found")
+
+    # -- keys made in the person's browser (see mtplx_keys.py) ------------------
+
+    def _client_addr(self) -> str:
+        """Who sent a request, for the request limits: Tailscale Funnel connects from loopback
+        and names the real client in X-Forwarded-For."""
+        peer = self.client_address[0] if self.client_address else ""
+        fwd = (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+        return fwd[:64] if fwd and peer in ("127.0.0.1", "::1") else peer
+
+    def _small_body(self):
+        """A small JSON object body (key requests), or None after answering an error."""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length > 4096:
+            self._error(413, "request body too large", "payload_too_large")
+            return None
+        raw = self.rfile.read(length) if length else b""
+        try:
+            obj = json.loads(raw) if raw else {}
+        except json.JSONDecodeError:
+            obj = None
+        if not isinstance(obj, dict):
+            self._error(400, "request body is not a JSON object", "invalid_request_error")
+            return None
+        return obj
+
+    def _keys_route(self, method: str, path: str) -> bool:
+        """/v1/key, /v1/key-requests[...] and /v1/keys/replace. True when answered."""
+        if not (path in ("/v1/key", "/v1/keys/replace") or path == "/v1/key-requests"
+                or path.startswith("/v1/key-requests/")):
+            return False
+        keys = self.keys
+        if keys is None:
+            self._error(503, "key requests are not enabled on this host", "unavailable")
+            return True
+        parts = path.strip("/").split("/")
+        try:
+            # without a valid key: asking for one, and following the request with the new key
+            if path == "/v1/key-requests" and method == "POST":
+                b = self._small_body()
+                if b is None:
+                    return True
+                res = keys.submit(b.get("name"), b.get("note"), b.get("hash"), self._client_addr())
+                log.info("key request %s from %r", res["id"], res["name"])
+                self._json(202, res)
+                return True
+            if len(parts) == 3 and parts[1] == "key-requests" and method in ("GET", "DELETE"):
+                if method == "GET":
+                    self._json(200, keys.status(parts[2], self._bearer()))
+                else:
+                    keys.withdraw(parts[2], self._bearer())
+                    self._json(200, {"withdrawn": True})
+                return True
+            # with one
+            if not self._authorize():
+                return True
+            name = self.client_key
+            if path == "/v1/key" and method == "GET":
+                meta = self.key_store.names().get(name) or {}
+                out = {"name": name, "approver": keys.is_approver(name),
+                       "classes": None if name in ("admin", "no-auth")
+                       else (meta.get("classes") or list(DEFAULT_KEY_CLASSES)),
+                       "replaced_at": meta.get("replaced_at")}
+                prev = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("prev", [""])[0]
+                if prev:
+                    out["prev_replaced"] = prev.lower() in (meta.get("replaced") or [])
+                self._json(200, out)
+                return True
+            if path == "/v1/keys/replace" and method == "POST":
+                b = self._small_body()
+                if b is None:
+                    return True
+                if name in ("admin", "no-auth"):
+                    self._error(403, "this key cannot be replaced here", "forbidden")
+                    return True
+                res = keys.replace(name, self._bearer(), b.get("key"))
+                log.info("key %s replaced by its holder (%d connections moved to the new key)",
+                         name, res["connections"])
+                self._json(200, res)
+                return True
+            if not keys.is_approver(name):
+                self._error(403, "only an approver can see key requests", "forbidden")
+                return True
+            if path == "/v1/key-requests" and method == "GET":
+                self._json(200, {"requests": keys.listing(), "classes": list(mtplx_keys.GRANTABLE),
+                                 "default": list(mtplx_keys.DEFAULT_GRANT)})
+                return True
+            if (len(parts) == 4 and parts[1] == "key-requests" and parts[3] in ("approve", "decline")
+                    and method == "POST"):
+                b = self._small_body()
+                if b is None:
+                    return True
+                res = keys.decide(parts[2], parts[3] == "approve", name, b.get("name"), b.get("classes"))
+                log.info("key request %s %s by %s%s", parts[2], res["status"], name,
+                         " as %r" % res["final"] if res.get("final") else "")
+                self._json(200, res)
+                return True
+            self._error(404, "unknown path", "not_found")
+            return True
+        except mtplx_keys.KeysError as e:
+            self._error(e.status, e.message, e.kind)
+            return True
 
     # -- background chat jobs (see mtplx_chatjobs.py) --------------------------
 
@@ -2515,6 +2636,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         path = urllib.parse.urlparse(self.path).path
+        if self._keys_route("POST", path):
+            return
         provider, backend = split_provider(path)
         if not self._authorize():
             return
@@ -3158,6 +3281,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
     admin = ensure_admin_key()
     Handler.key_store = KeyStore(admin)
+    Handler.keys = mtplx_keys.Keys(KEYS_FILE, rekey=connections_rekey)
     Handler.require_auth = not args.no_auth
     Handler.max_body = int(args.max_body_mb * 1024 * 1024)
 
@@ -4069,8 +4193,163 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     assert st == 200 and "access-control-allow-origin" not in h, (st, h)
     _srv.shutdown()
 
+    print(f"keys made in browsers: {_keys_selftest()} checks")
     print("selftest ok")
     return 0
+
+
+def _keys_selftest() -> int:
+    """Key requests and key replacement over HTTP: a temp router-keys.json, the real Handler and
+    KeyStore, mtplx_keys, and (with cryptography) a real sealed connection moved to a new key."""
+    global KEYS_FILE
+    import http.client as _hc
+    import tempfile
+    import mtplx_connect
+    tmp = Path(tempfile.mkdtemp(prefix="mtplx-keys-test-"))
+    saved = KEYS_FILE, mtplx_connect.STORE, mtplx_connect.KEYS_FILE, mtplx_keys.MAX_PENDING
+    KEYS_FILE = tmp / "router-keys.json"
+    mtplx_connect.STORE, mtplx_connect.KEYS_FILE = tmp / "connections", KEYS_FILE
+    OWNER, FRIEND, ADMIN = new_key(), new_key(), new_key()
+    save_keys({"Owner": {"hash": hash_key(OWNER), "classes": list(mtplx_keys.GRANTABLE), "approver": True},
+               "Friend": {"hash": hash_key(FRIEND), "classes": ["unrestricted", "testing"]}})
+    kr = mtplx_keys.Keys(KEYS_FILE, rekey=connections_rekey)
+    H = type("KeysTestHandler", (Handler,), {"require_auth": True, "key_store": KeyStore(ADMIN), "keys": kr})
+    srv = RouterHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    n = 0
+
+    def http(method, path, key="", body=None, client=""):
+        c = _hc.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=10)
+        h = {"Content-Type": "application/json"}
+        if key:
+            h["Authorization"] = "Bearer " + key
+        if client:
+            h["X-Forwarded-For"] = client
+        c.request(method, path, body=json.dumps(body).encode() if body is not None else None, headers=h)
+        r = c.getresponse()
+        raw = r.read()
+        c.close()
+        return r.status, (json.loads(raw) if raw else {})
+
+    def ok(cond, what):
+        nonlocal n
+        assert cond, what
+        n += 1
+
+    try:
+        # asking for a key: only the hash leaves the browser
+        GRACE = new_key()
+        gh = hash_key(GRACE)
+        ok(http("POST", "/v1/key-requests", body={"name": "Grace", "hash": "abc"})[0] == 400, "a bad hash is refused")
+        ok(http("POST", "/v1/key-requests", body={"name": "<b>x</b>", "hash": gh})[0] == 400, "a bad name is refused")
+        ok(http("POST", "/v1/key-requests", body={"name": "friend", "hash": gh})[0] == 409, "a name in use is refused")
+        ok(http("POST", "/v1/key-requests", body={"name": "x", "hash": hash_key(OWNER)})[0] == 409,
+           "a hash in use is refused")
+        st, r = http("POST", "/v1/key-requests", body={"name": "  Grace   B ", "note": "Phil's sister\x07", "hash": gh},
+                     client="203.0.113.5")
+        ok(st == 202 and r["id"].startswith("kr_") and r["check"] == mtplx_keys.check_code(gh)
+           and r["name"] == "Grace B" and r["status"] == "pending", "a request is accepted: %s" % r)
+        rid = r["id"]
+        ok(http("POST", "/v1/key-requests", body={"name": "Grace B", "hash": hash_key(new_key())})[0] == 409,
+           "the same name cannot be asked for twice")
+        ok(http("GET", "/v1/key-requests/" + rid, FRIEND)[0] == 404, "another key cannot follow the request")
+        st, r = http("GET", "/v1/key-requests/" + rid, GRACE)
+        ok(st == 200 and r["status"] == "pending" and r["check"] == mtplx_keys.check_code(gh), "its own key can")
+        ok(http("GET", "/v1/key", GRACE)[0] == 401, "the new key does not work before it is approved")
+        # approvers only
+        ok(http("GET", "/v1/key-requests")[0] == 401, "the list needs a key")
+        ok(http("GET", "/v1/key-requests", FRIEND)[0] == 403, "and an approver's")
+        st, r = http("GET", "/v1/key-requests", OWNER)
+        row = next((x for x in r.get("requests", []) if x["id"] == rid), {})
+        ok(st == 200 and row.get("check") == mtplx_keys.check_code(gh) and row.get("note") == "Phil's sister"
+           and "hash" not in row and r["default"] == list(mtplx_keys.GRANTABLE),
+           "an approver sees the request with its check code, never the hash")
+        st, me = http("GET", "/v1/key", OWNER)
+        ok(st == 200 and me["name"] == "Owner" and me["approver"], "the page learns it is an approver")
+        ok(http("GET", "/v1/key", FRIEND)[1]["approver"] is False, "others are not")
+        ok(http("POST", "/v1/key-requests/%s/approve" % rid, FRIEND, {})[0] == 403, "a non-approver cannot approve")
+        ok(http("POST", "/v1/key-requests/%s/approve" % rid, OWNER, {"classes": []})[0] == 400,
+           "approving with no access is refused")
+        st, r = http("POST", "/v1/key-requests/%s/approve" % rid, OWNER, {"name": "Grace", "classes": ["unrestricted"]})
+        ok(st == 200 and r["status"] == "approved" and r["final"] == "Grace", "approved, renamed: %s" % r)
+        e = load_keys().get("Grace") or {}
+        ok(e.get("hash") == gh and e.get("classes") == ["unrestricted"] and e.get("approved_by") == "Owner"
+           and not e.get("approver"), "the key is stored as its hash, with the access chosen")
+        everything = KEYS_FILE.read_text() + kr.requests_file.read_text()
+        ok(GRACE not in everything and OWNER not in everything, "no key is written anywhere")
+        ok(oct(kr.requests_file.stat().st_mode & 0o777) == "0o600", "the requests file is private")
+        st, me = http("GET", "/v1/key", GRACE)
+        ok(st == 200 and me["name"] == "Grace" and me["classes"] == ["unrestricted"], "the new key works now")
+        ok(http("GET", "/v1/key-requests/" + rid, GRACE)[1]["status"] == "approved", "and the page sees it approved")
+        ok(http("POST", "/v1/key-requests/%s/approve" % rid, OWNER, {})[0] == 409, "it cannot be approved twice")
+        # declined, withdrawn
+        D = new_key()
+        rid2 = http("POST", "/v1/key-requests", body={"name": "Dana", "hash": hash_key(D)}, client="203.0.113.6")[1]["id"]
+        st, r = http("POST", "/v1/key-requests/%s/decline" % rid2, OWNER, {})
+        ok(st == 200 and r["status"] == "declined" and "Dana" not in load_keys()
+           and http("GET", "/v1/key-requests/" + rid2, D)[1]["status"] == "declined", "declined: no key")
+        W = new_key()
+        rid3 = http("POST", "/v1/key-requests", body={"name": "Wes", "hash": hash_key(W)}, client="203.0.113.7")[1]["id"]
+        ok(http("DELETE", "/v1/key-requests/" + rid3, FRIEND)[0] == 404, "only its own key withdraws a request")
+        ok(http("DELETE", "/v1/key-requests/" + rid3, W)[0] == 200
+           and not any(x["id"] == rid3 for x in kr.listing()), "withdrawn")
+        # limits
+        for i in range(3):
+            st, _ = http("POST", "/v1/key-requests", body={"name": "Spam %d" % i, "hash": hash_key(new_key())},
+                         client="198.51.100.9")
+        ok(st == 202 and http("POST", "/v1/key-requests", body={"name": "Spam 9", "hash": hash_key(new_key())},
+                              client="198.51.100.9")[0] == 429, "3 requests a day from one place")
+        mtplx_keys.MAX_PENDING = 3
+        ok(http("POST", "/v1/key-requests", body={"name": "Late", "hash": hash_key(new_key())},
+                client="198.51.100.10")[0] == 429, "and a cap on waiting requests")
+        mtplx_keys.MAX_PENDING = saved[3]
+        with kr.locked():
+            reqs = kr.load_requests()
+            reqs[-1]["created"] -= 8 * 86400
+            kr.save_requests(reqs)
+            ok(len(kr.load_requests()) == len(reqs) - 1, "an undecided request is dropped after 7 days")
+        # replacing a key, with its connection moved to the new key
+        vault_ok = bool(getattr(mtplx_connect.vault, "AVAILABLE", False))
+        svc = mtplx_connect.ConnectService("http://localhost/tasks")
+        if vault_ok:
+            svc._save(mtplx_connect.vault.pub_for(FRIEND), mtplx_connect.owner_of(FRIEND),
+                      {"id": "home-browser", "name": "Home browser", "url": "https://hb.example/browser/mcp"})
+        NEW = new_key()
+        ok(http("POST", "/v1/keys/replace", FRIEND, {"key": "mtr_short"})[0] == 400, "a malformed new key is refused")
+        ok(http("POST", "/v1/keys/replace", FRIEND, {"key": OWNER})[0] == 409, "a key already in use is refused")
+        ok(http("POST", "/v1/keys/replace", ADMIN, {"key": NEW})[0] == 403, "the admin key is not replaced here")
+        st, r = http("POST", "/v1/keys/replace", FRIEND, {"key": NEW})
+        ok(st == 200 and r["name"] == "Friend" and r["connections"] == (1 if vault_ok else 0), "replaced: %s" % r)
+        st, r = http("GET", "/v1/key", FRIEND)
+        ok(st == 401 and r["error"]["type"] == "key_replaced", "the old key is told it was replaced")
+        st, me = http("GET", "/v1/key?prev=" + hash_key(FRIEND), NEW)
+        ok(st == 200 and me["name"] == "Friend" and me["prev_replaced"] and me["classes"] == ["unrestricted", "testing"],
+           "the new key keeps the name and access, and confirms the old one")
+        ok(http("GET", "/v1/key?prev=" + hash_key(OWNER), NEW)[1]["prev_replaced"] is False,
+           "but not someone else's")
+        ok(NEW not in KEYS_FILE.read_text() and FRIEND not in KEYS_FILE.read_text(), "no key written")
+        if vault_ok:
+            ok(svc._load(NEW, "home-browser")["name"] == "Home browser"
+               and not list((tmp / "connections").glob(mtplx_connect.owner_of(FRIEND) + ".*")),
+               "its connection opens with the new key, and the old file is gone")
+        ok(http("POST", "/v1/key-requests", body={"name": "Reuse", "hash": hash_key(FRIEND)},
+                client="203.0.113.8")[0] == 409, "a replaced key cannot be asked for again")
+        # the host's own commands
+        kr.set_approver("Friend", True)
+        ok(kr.is_approver("Friend") and kr.is_approver("admin"), "key approver NAME on")
+        kr.set_approver("Friend", False)
+        ok(not kr.is_approver("Friend"), "and off")
+        try:
+            kr.set_approver("Nobody", True)
+            ok(False, "an unknown name")
+        except mtplx_keys.KeysError as e:
+            ok(e.status == 404, "an unknown name is refused")
+    finally:
+        srv.shutdown()
+        KEYS_FILE, mtplx_connect.STORE, mtplx_connect.KEYS_FILE, mtplx_keys.MAX_PENDING = saved
+        import shutil
+        shutil.rmtree(tmp, ignore_errors=True)
+    return n
 
 
 def cmd_usage(args: argparse.Namespace) -> int:
@@ -4123,6 +4402,49 @@ def cmd_usage(args: argparse.Namespace) -> int:
 
 
 def cmd_key(args: argparse.Namespace) -> int:
+    if args.action in ("requests", "approve", "decline", "approver"):
+        try:
+            return _cmd_requests(args)              # these take the lock themselves
+        except mtplx_keys.KeysError as e:
+            print(e.message, file=sys.stderr)
+            return 1
+    with mtplx_keys.Keys(KEYS_FILE).locked():      # the router edits the same file
+        return _cmd_key(args)
+
+
+def _cmd_requests(args: argparse.Namespace) -> int:
+    """key requests / approve ID / decline ID / approver NAME on|off (keys made in browsers)."""
+    kr = mtplx_keys.Keys(KEYS_FILE)
+    if args.action == "requests":
+        rows = kr.listing()
+        if not rows:
+            print("no key requests (a request is kept 7 days)")
+        for r in rows:
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(r["created"]))
+            extra = r["status"] + (" as %s by %s" % (r["final"], r["by"]) if r.get("final") else
+                                   " by %s" % r["by"] if r.get("by") else "")
+            print(f"{r['id']:16s} {when}  {r['name']:20s} check {r['check']}  {extra}")
+            if r.get("note"):
+                print(f"{'':18s}{r['note']}")
+        return 0
+    if args.action == "approver":
+        if not args.name or args.value not in ("on", "off"):
+            print("key approver NAME on|off", file=sys.stderr)
+            return 2
+        kr.set_approver(args.name, args.value == "on")
+        print(f"{args.name}: {'can' if args.value == 'on' else 'cannot'} approve key requests")
+        return 0
+    if not args.name:
+        print(f"key {args.action} needs the request id (see: key requests)", file=sys.stderr)
+        return 2
+    grant = [c.strip() for c in args.classes.split(",") if c.strip()] if args.classes else None
+    r = kr.decide(args.name, args.action == "approve", "admin", args.new_name or None, grant)
+    print(f"request {r['id']} {r['status']}" + (f": key {r['final']} ({', '.join(r['classes'])})"
+                                                 if r.get("final") else ""))
+    return 0
+
+
+def _cmd_key(args: argparse.Namespace) -> int:
     action = args.action
     admin = ensure_admin_key()
 
@@ -4318,8 +4640,11 @@ def main(argv: list[str] | None = None) -> int:
 
     s = sub.add_parser("key", help="manage remote API keys")
     s.add_argument("action", choices=("add", "rm", "list", "show", "classes",
-                                      "disable", "enable"), nargs="?", default="list")
-    s.add_argument("name", nargs="?")
+                                      "disable", "enable", "approver", "requests",
+                                      "approve", "decline"), nargs="?", default="list")
+    s.add_argument("name", nargs="?", help="key name (for approve / decline: the request id)")
+    s.add_argument("value", nargs="?", help="for approver: on or off")
+    s.add_argument("--name", dest="new_name", default="", help="approve: the key's name, if not the asked one")
     s.add_argument("--label", default="")
     s.add_argument("--classes", default="",
                    help="comma-separated model classes this key may use "

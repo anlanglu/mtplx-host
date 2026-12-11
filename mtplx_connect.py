@@ -95,6 +95,35 @@ def b64u(b: bytes) -> str:
     return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
 
 
+def rekey(old_key: str, new_key: str) -> tuple:
+    """A key is being replaced (mtplx_keys.Keys.replace): seal its connections to the new key.
+    Writes the new files and returns (written, old): the caller deletes the old files once the new
+    key is saved, or the written ones if saving it fails. Raises if one cannot be opened."""
+    if vault is None or not getattr(vault, "AVAILABLE", False):
+        return [], []
+    svc = ConnectService("http://localhost/tasks")
+    svc._migrate(old_key)                   # a legacy (single-provider) file becomes a current one
+    old_owner, new_owner = owner_of(old_key), owner_of(new_key)
+    pub = vault.pub_for(new_key)
+    written, old = [], []
+    try:
+        for cid in svc._ids(old_owner):
+            path = svc._file(old_owner, cid)
+            rec = json.loads(vault.open_blob(old_key, path.read_bytes(), svc._aad(old_owner, cid)))
+            target = svc._file(new_owner, cid)
+            svc._write(target, vault.seal(pub, json.dumps(rec).encode(), svc._aad(new_owner, cid)))
+            written.append(target)
+            old.append(path)
+    except Exception:
+        for p in written:
+            try:
+                p.unlink()
+            except OSError:
+                pass
+        raise
+    return written, old
+
+
 class ConnectError(Exception):
     def __init__(self, status: int, message: str):
         super().__init__(message)

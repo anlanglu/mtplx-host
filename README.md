@@ -908,6 +908,32 @@ key does not hold with HTTP 403 `model_not_allowed`, and `/v1/models`
 only lists the allowed models. The admin key can use every model
 regardless of class.
 
+**Keys made in the person's browser (2026-12-11; `mtplx_keys.py`).** Friends no longer
+need a key made here: on the chat page they press *Request one*, their browser makes the key,
+and the host receives only its SHA-256, a name and a note. An approver approves or declines it
+in the chat page (Settings → Key), after comparing the check code on both screens, and never
+sees the key. A signed-in key can also replace itself with one made in the browser. Commands:
+
+```bash
+./mtplx-router.sh key approver "NAME" on|off      # who may approve requests (the admin key always may)
+./mtplx-router.sh key requests                     # waiting and recently decided requests, with check codes
+./mtplx-router.sh key approve kr_… [--name N] [--classes unrestricted,testing,restricted]
+./mtplx-router.sh key decline kr_…
+```
+
+Endpoints: `POST /v1/key-requests` (no key; `{name, note, hash}`), `GET|DELETE
+/v1/key-requests/<id>` (bearer = the requested key, not yet valid; the host compares hashes),
+`GET /v1/key-requests` and `POST /v1/key-requests/<id>/approve|decline` (approvers),
+`GET /v1/key[?prev=<sha256 of an old key>]` (name, access, approver; whether that old key was
+this key's before it was replaced), `POST /v1/keys/replace` (`{key}`, sent with the current
+key: the hash is swapped in place, connected MCP servers are re-sealed to the new key
+(`mtplx_connect.rekey`), and the old hash is kept so the old key gets `401 key_replaced`).
+Approving gives the access chosen in the page (default: unrestricted, testing, restricted,
+which every key had when requests began). Limits and storage: `SECURITY.md`, "Who sees a key
+when it is made". `router-keys.json` edits by the router and by `key …` take a file lock
+(`router-keys.lock`). An approver's home base sends a phone notification for each new request
+(every 5 min, if notifications are on).
+
 Current users: *(see `mtplx-router.sh key list` on the host)*
 
 ### Usage tracking
@@ -1062,4 +1088,4 @@ get nothing until someone logs in after a reboot.
 Client installation (macOS and Windows installer scripts, usage, and
 troubleshooting) lives in the **`mtplx-client`** repo
 (`~/repos/mtplx-client/README.md`). Remote users should copy the installer
-scripts from there and get a key from the host admin.
+scripts from there and request a key on the chat page (or get one from the host admin).
