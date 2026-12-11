@@ -36,6 +36,8 @@ Files (in ~/.mtplx, outside the repos and the agent sandbox's reach)
 from __future__ import annotations
 
 import base64
+import contextlib
+import fcntl
 import hashlib
 import html
 import http.client
@@ -95,33 +97,80 @@ def b64u(b: bytes) -> str:
     return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
 
 
-def rekey(old_key: str, new_key: str) -> tuple:
+CID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+
+
+@contextlib.contextmanager
+def file_lock(owner: str, cid: str):
+    """One connection's lock, shared by the processes that write it: the task server (token
+    refresh, settings) and the router (a key replaced, see rekey)."""
+    if not (re.match(r"^[0-9a-f]{64}$", owner or "") and CID_RE.match(cid or "")):
+        raise ConnectError(404, "unknown connection")
+    d = STORE / ".locks"
+    d.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(d / f"{owner}.{cid}"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def _unlink(p) -> None:
+    try:
+        Path(p).unlink()
+    except OSError:
+        pass
+
+
+def rekey(old_key: str, new_key: str, commit=None) -> dict:
     """A key is being replaced (mtplx_keys.Keys.replace): seal its connections to the new key.
-    Writes the new files and returns (written, old): the caller deletes the old files once the new
-    key is saved, or the written ones if saving it fails. Raises if one cannot be opened."""
+    Holding every one of its connections' locks (so a token refresh cannot write an old copy in
+    between), it writes the new files, calls commit() (which saves the new key), then deletes the
+    old files. If commit() raises, the new files are deleted and nothing has changed. A connection
+    that does not open with the old key (a damaged file) is left as it is and named in "skipped":
+    it could not be used before either, and it must not stop the key being replaced.
+    Returns {"moved": [ids], "skipped": [ids]}."""
     if vault is None or not getattr(vault, "AVAILABLE", False):
-        return [], []
+        if commit:
+            commit()
+        return {"moved": [], "skipped": []}
     svc = ConnectService("http://localhost/tasks")
     svc._migrate(old_key)                   # a legacy (single-provider) file becomes a current one
     old_owner, new_owner = owner_of(old_key), owner_of(new_key)
     pub = vault.pub_for(new_key)
-    written, old = [], []
-    try:
-        for cid in svc._ids(old_owner):
-            path = svc._file(old_owner, cid)
-            rec = json.loads(vault.open_blob(old_key, path.read_bytes(), svc._aad(old_owner, cid)))
-            target = svc._file(new_owner, cid)
-            svc._write(target, vault.seal(pub, json.dumps(rec).encode(), svc._aad(new_owner, cid)))
-            written.append(target)
-            old.append(path)
-    except Exception:
-        for p in written:
-            try:
-                p.unlink()
-            except OSError:
-                pass
-        raise
-    return written, old
+    ids = svc._ids(old_owner)
+    written, old, moved, skipped = [], [], [], []
+    with contextlib.ExitStack() as held:
+        for cid in ids:
+            held.enter_context(file_lock(old_owner, cid))
+        try:
+            for cid in ids:
+                path = svc._file(old_owner, cid)
+                try:
+                    rec = json.loads(vault.open_blob(old_key, path.read_bytes(), svc._aad(old_owner, cid)))
+                except Exception as e:
+                    log.warning("connection %s does not open with the key being replaced (%s): left as it is",
+                                cid, e)
+                    skipped.append(cid)
+                    continue
+                target = svc._file(new_owner, cid)
+                svc._write(target, vault.seal(pub, json.dumps(rec).encode(), svc._aad(new_owner, cid)))
+                written.append(target)
+                old.append(path)
+                moved.append(cid)
+            if commit:
+                commit()
+        except Exception:
+            for p in written:
+                _unlink(p)
+            raise
+        for p in old:
+            _unlink(p)
+    for cid in moved:
+        _unlink(STORE / ".locks" / f"{old_owner}.{cid}")
+    return {"moved": moved, "skipped": skipped}
 
 
 class ConnectError(Exception):
@@ -678,8 +727,20 @@ class ConnectService:
 
     # -- changing and removing -----------------------------------------------------------
 
+    @contextlib.contextmanager
+    def _conn_lock(self, owner: str, cid: str):
+        """This process's lock and the cross-process one (file_lock) for one connection."""
+        with self.lock:
+            lk = self.key_locks.setdefault((owner, cid), threading.Lock())
+        with lk, file_lock(owner, cid):
+            yield
+
     def update(self, key: str, cid: str, args: dict) -> dict:
         owner = self._need(key)
+        with self._conn_lock(owner, cid):
+            return self._update_locked(key, owner, cid, args)
+
+    def _update_locked(self, key: str, owner: str, cid: str, args: dict) -> dict:
         rec = self._load(key, cid)
         if args.get("access") in ("read", "full"):
             rec["access"] = args["access"]
@@ -730,9 +791,7 @@ class ConnectService:
         access is that model's level; a server switched off for it is refused (checked on every
         call, so a change applies to tasks already running)."""
         owner = self._need(key)
-        with self.lock:
-            lk = self.key_locks.setdefault((owner, cid), threading.Lock())
-        with lk:
+        with self._conn_lock(owner, cid):
             rec = self._load(key, cid)
             if rec.get("home_base"):        # proved when it was added; remembered after a restart
                 HOME_BASE_HOSTS.add(str(urllib.parse.urlsplit(rec["url"]).hostname or "").lower())

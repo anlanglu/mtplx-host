@@ -931,8 +931,26 @@ key: the hash is swapped in place, connected MCP servers are re-sealed to the ne
 Approving gives the access chosen in the page (default: unrestricted, testing, restricted,
 which every key had when requests began). Limits and storage: `SECURITY.md`, "Who sees a key
 when it is made". `router-keys.json` edits by the router and by `key …` take a file lock
-(`router-keys.lock`). An approver's home base sends a phone notification for each new request
-(every 5 min, if notifications are on).
+(`router-keys.lock`), and nothing saves over a `router-keys.json` that cannot be read (the
+request is refused with a 500 instead). An approver's home base sends a phone notification for
+each new request (every 5 min, if notifications are on).
+
+Details that matter:
+
+- The check code is 12 hex characters (`ABCD-EF12-3456`, 48 bits of the hash). People should
+  send it privately: anyone who sees it could try to make a key with the same code, and the
+  approver list flags requests that share a code (`same_code`).
+- Names are compared without case, spaces or punctuation (`Sam.` is `sam`), and names with
+  invisible characters or no letter or digit are refused. Old names that the usage page counts
+  as someone else's (`MERGED_NAMES` in `mtplx_keys.py`, which `generate_dashboard.py` reads)
+  are never given to a new key.
+- Sending the same request again (same name and key, its answer lost) gets the same answer, so
+  a page can resend safely. The limit of 3 requests a day per address counts only requests
+  saved, and holds when requests arrive together.
+- Replacing a key moves each connection while holding that connection's lock (shared with the
+  task server's token refresh, `mtplx_connect.file_lock`). A connection that does not open with
+  the old key (a damaged file) is left as it is and named in `not_moved`, instead of stopping
+  the replacement.
 
 Current users: *(see `mtplx-router.sh key list` on the host)*
 

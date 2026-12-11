@@ -145,15 +145,13 @@ enhancer_done = [r for r in enhancer_records if r.get("status") == "done"]
 usage_records = [r for r in usage_records if not r.get("purpose")]
 
 # One person, several key names, merged here so the website shows one bar;
-# the router's key names stay as they are. Add future aliases here.
+# the router's key names stay as they are. Add future aliases to MERGED_NAMES in
+# mtplx_keys.py, which also never hands those names to a new key (key requests).
 #   Anlang: the owner — "Anlang" (laptop, disabled 2026-12-09),
 #   "Anlang (Mac Mini)" renamed "Anlang Key" then "Anlang Lu" (2026-12-09).
 #   Yumeng: "Linda" until 2026-12-07, and "Grace" is her too.
 #   admin: the removed "test"/"testuser" keys were the owner's own tests.
-MERGE_KEYS = {"Anlang": "Anlang Lu", "Anlang (Mac Mini)": "Anlang Lu",
-              "Anlang Key": "Anlang Lu",
-              "Linda": "Yumeng", "Grace": "Yumeng",
-              "test": "admin", "testuser": "admin"}
+from mtplx_keys import MERGED_NAMES as MERGE_KEYS
 
 def merge_key(name):
     return MERGE_KEYS.get(name, name)

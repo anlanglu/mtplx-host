@@ -1969,10 +1969,10 @@ def new_key() -> str:
     return KEY_PREFIX + secrets.token_urlsafe(24)
 
 
-def connections_rekey(old_key: str, new_key: str) -> tuple:
+def connections_rekey(old_key: str, new_key: str, commit=None) -> dict:
     """A key is being replaced: its connected MCP servers move to the new key (mtplx_connect)."""
     import mtplx_connect
-    return mtplx_connect.rekey(old_key, new_key)
+    return mtplx_connect.rekey(old_key, new_key, commit)
 
 
 def hash_key(key: str) -> str:
@@ -2418,8 +2418,9 @@ class Handler(BaseHTTPRequestHandler):
                     self._error(403, "this key cannot be replaced here", "forbidden")
                     return True
                 res = keys.replace(name, self._bearer(), b.get("key"))
-                log.info("key %s replaced by its holder (%d connections moved to the new key)",
-                         name, res["connections"])
+                log.info("key %s replaced by its holder (%d connections moved to the new key%s)",
+                         name, res["connections"],
+                         ", %d damaged ones left" % len(res["not_moved"]) if res["not_moved"] else "")
                 self._json(200, res)
                 return True
             if not keys.is_approver(name):
@@ -2443,6 +2444,11 @@ class Handler(BaseHTTPRequestHandler):
             return True
         except mtplx_keys.KeysError as e:
             self._error(e.status, e.message, e.kind)
+            return True
+        except Exception as e:              # always an answer, never a dropped connection
+            log.exception("key route %s %s failed", method, path)
+            self._error(500, "the host could not do that (%s)"
+                        % type(e).__name__, "server_error")
             return True
 
     # -- background chat jobs (see mtplx_chatjobs.py) --------------------------
@@ -4238,30 +4244,41 @@ def _keys_selftest() -> int:
 
     try:
         # asking for a key: only the hash leaves the browser
-        GRACE = new_key()
-        gh = hash_key(GRACE)
-        ok(http("POST", "/v1/key-requests", body={"name": "Grace", "hash": "abc"})[0] == 400, "a bad hash is refused")
+        GINA = new_key()
+        gh = hash_key(GINA)
+        ok(http("POST", "/v1/key-requests", body={"name": "Gina", "hash": "abc"})[0] == 400, "a bad hash is refused")
         ok(http("POST", "/v1/key-requests", body={"name": "<b>x</b>", "hash": gh})[0] == 400, "a bad name is refused")
         ok(http("POST", "/v1/key-requests", body={"name": "friend", "hash": gh})[0] == 409, "a name in use is refused")
+        ok(http("POST", "/v1/key-requests", body={"name": "F.riend ", "hash": gh})[0] == 409,
+           "and a lookalike of it (case, spaces and punctuation do not count)")
+        ok(http("POST", "/v1/key-requests", body={"name": "linda", "hash": gh})[0] == 409,
+           "an old name the usage page counts as someone else's is never handed out")
+        ok(http("POST", "/v1/key-requests", body={"name": "Gina\u202e", "hash": gh})[0] == 400
+           and http("POST", "/v1/key-requests", body={"name": "!!!", "hash": gh})[0] == 400,
+           "names with invisible characters, or no letter or digit, are refused")
         ok(http("POST", "/v1/key-requests", body={"name": "x", "hash": hash_key(OWNER)})[0] == 409,
            "a hash in use is refused")
-        st, r = http("POST", "/v1/key-requests", body={"name": "  Grace   B ", "note": "Phil's sister\x07", "hash": gh},
+        st, r = http("POST", "/v1/key-requests", body={"name": "  Gina   B ", "note": "a friend's sister\x07", "hash": gh},
                      client="203.0.113.5")
         ok(st == 202 and r["id"].startswith("kr_") and r["check"] == mtplx_keys.check_code(gh)
-           and r["name"] == "Grace B" and r["status"] == "pending", "a request is accepted: %s" % r)
+           and r["name"] == "Gina B" and r["status"] == "pending", "a request is accepted: %s" % r)
         rid = r["id"]
-        ok(http("POST", "/v1/key-requests", body={"name": "Grace B", "hash": hash_key(new_key())})[0] == 409,
+        st, r2 = http("POST", "/v1/key-requests", body={"name": "Gina B", "note": "again", "hash": gh},
+                      client="203.0.113.5")
+        ok(st == 202 and r2["id"] == rid, "the same request sent again (its answer lost) gets the same answer")
+        ok(len(r["check"]) == 14 and r["check"].count("-") == 2, "a 12-character check code: %s" % r["check"])
+        ok(http("POST", "/v1/key-requests", body={"name": "Gina B", "hash": hash_key(new_key())})[0] == 409,
            "the same name cannot be asked for twice")
         ok(http("GET", "/v1/key-requests/" + rid, FRIEND)[0] == 404, "another key cannot follow the request")
-        st, r = http("GET", "/v1/key-requests/" + rid, GRACE)
+        st, r = http("GET", "/v1/key-requests/" + rid, GINA)
         ok(st == 200 and r["status"] == "pending" and r["check"] == mtplx_keys.check_code(gh), "its own key can")
-        ok(http("GET", "/v1/key", GRACE)[0] == 401, "the new key does not work before it is approved")
+        ok(http("GET", "/v1/key", GINA)[0] == 401, "the new key does not work before it is approved")
         # approvers only
         ok(http("GET", "/v1/key-requests")[0] == 401, "the list needs a key")
         ok(http("GET", "/v1/key-requests", FRIEND)[0] == 403, "and an approver's")
         st, r = http("GET", "/v1/key-requests", OWNER)
         row = next((x for x in r.get("requests", []) if x["id"] == rid), {})
-        ok(st == 200 and row.get("check") == mtplx_keys.check_code(gh) and row.get("note") == "Phil's sister"
+        ok(st == 200 and row.get("check") == mtplx_keys.check_code(gh) and row.get("note") == "a friend's sister"
            and "hash" not in row and r["default"] == list(mtplx_keys.GRANTABLE),
            "an approver sees the request with its check code, never the hash")
         st, me = http("GET", "/v1/key", OWNER)
@@ -4270,17 +4287,30 @@ def _keys_selftest() -> int:
         ok(http("POST", "/v1/key-requests/%s/approve" % rid, FRIEND, {})[0] == 403, "a non-approver cannot approve")
         ok(http("POST", "/v1/key-requests/%s/approve" % rid, OWNER, {"classes": []})[0] == 400,
            "approving with no access is refused")
-        st, r = http("POST", "/v1/key-requests/%s/approve" % rid, OWNER, {"name": "Grace", "classes": ["unrestricted"]})
-        ok(st == 200 and r["status"] == "approved" and r["final"] == "Grace", "approved, renamed: %s" % r)
-        e = load_keys().get("Grace") or {}
+        ok(http("POST", "/v1/key-requests/%s/approve" % rid, OWNER, {"classes": "unrestricted"})[0] == 400,
+           "access given as a word, not a list, is refused (it used to grant more)")
+        good = KEYS_FILE.read_text()
+        KEYS_FILE.write_text(good[:-20])        # half-edited by hand
+        st, r = http("POST", "/v1/key-requests/%s/approve" % rid, OWNER, {})
+        ok(st in (401, 500) and KEYS_FILE.read_text() == good[:-20],
+           "with router-keys.json unreadable, approving saves nothing over it: %s" % st)
+        try:
+            kr.decide(rid, True, "admin")
+            ok(False, "the CLI path too")
+        except mtplx_keys.KeysError as e:
+            ok(e.status == 500 and KEYS_FILE.read_text() == good[:-20], "the CLI path too")
+        KEYS_FILE.write_text(good)
+        st, r = http("POST", "/v1/key-requests/%s/approve" % rid, OWNER, {"name": "Gina", "classes": ["unrestricted"]})
+        ok(st == 200 and r["status"] == "approved" and r["final"] == "Gina", "approved, renamed: %s" % r)
+        e = load_keys().get("Gina") or {}
         ok(e.get("hash") == gh and e.get("classes") == ["unrestricted"] and e.get("approved_by") == "Owner"
            and not e.get("approver"), "the key is stored as its hash, with the access chosen")
         everything = KEYS_FILE.read_text() + kr.requests_file.read_text()
-        ok(GRACE not in everything and OWNER not in everything, "no key is written anywhere")
+        ok(GINA not in everything and OWNER not in everything, "no key is written anywhere")
         ok(oct(kr.requests_file.stat().st_mode & 0o777) == "0o600", "the requests file is private")
-        st, me = http("GET", "/v1/key", GRACE)
-        ok(st == 200 and me["name"] == "Grace" and me["classes"] == ["unrestricted"], "the new key works now")
-        ok(http("GET", "/v1/key-requests/" + rid, GRACE)[1]["status"] == "approved", "and the page sees it approved")
+        st, me = http("GET", "/v1/key", GINA)
+        ok(st == 200 and me["name"] == "Gina" and me["classes"] == ["unrestricted"], "the new key works now")
+        ok(http("GET", "/v1/key-requests/" + rid, GINA)[1]["status"] == "approved", "and the page sees it approved")
         ok(http("POST", "/v1/key-requests/%s/approve" % rid, OWNER, {})[0] == 409, "it cannot be approved twice")
         # declined, withdrawn
         D = new_key()
@@ -4294,11 +4324,28 @@ def _keys_selftest() -> int:
         ok(http("DELETE", "/v1/key-requests/" + rid3, W)[0] == 200
            and not any(x["id"] == rid3 for x in kr.listing()), "withdrawn")
         # limits
-        for i in range(3):
-            st, _ = http("POST", "/v1/key-requests", body={"name": "Spam %d" % i, "hash": hash_key(new_key())},
-                         client="198.51.100.9")
-        ok(st == 202 and http("POST", "/v1/key-requests", body={"name": "Spam 9", "hash": hash_key(new_key())},
-                              client="198.51.100.9")[0] == 429, "3 requests a day from one place")
+        got = []
+        burst = [threading.Thread(target=lambda i=i: got.append(http(
+            "POST", "/v1/key-requests", body={"name": "Spam %d" % i, "hash": hash_key(new_key())},
+            client="198.51.100.9")[0])) for i in range(8)]
+        [t.start() for t in burst]
+        [t.join() for t in burst]
+        ok(sorted(got) == [202] * 3 + [429] * 5, "3 requests a day from one place, even all at once: %s" % got)
+        real_code = mtplx_keys.check_code
+        mtplx_keys.check_code = lambda h: "AAAA-BBBB-CCCC"
+        try:
+            rows = [x for x in kr.listing() if x["status"] == "pending"]
+            ok(len(rows) > 1 and all(x["same_code"] for x in rows), "requests showing the same code are flagged")
+        finally:
+            mtplx_keys.check_code = real_code
+        ok(not any(x["same_code"] for x in kr.listing()), "and others are not")
+        real_listing = kr.listing
+        kr.listing = lambda: 1 / 0
+        try:
+            st, r = http("GET", "/v1/key-requests", OWNER)
+            ok(st == 500 and r["error"]["type"] == "server_error", "an unexpected error is still answered")
+        finally:
+            kr.listing = real_listing
         mtplx_keys.MAX_PENDING = 3
         ok(http("POST", "/v1/key-requests", body={"name": "Late", "hash": hash_key(new_key())},
                 client="198.51.100.10")[0] == 429, "and a cap on waiting requests")
@@ -4314,12 +4361,15 @@ def _keys_selftest() -> int:
         if vault_ok:
             svc._save(mtplx_connect.vault.pub_for(FRIEND), mtplx_connect.owner_of(FRIEND),
                       {"id": "home-browser", "name": "Home browser", "url": "https://hb.example/browser/mcp"})
+            (tmp / "connections" / (mtplx_connect.owner_of(FRIEND) + ".broken.sealed")).write_bytes(b"damaged")
         NEW = new_key()
         ok(http("POST", "/v1/keys/replace", FRIEND, {"key": "mtr_short"})[0] == 400, "a malformed new key is refused")
         ok(http("POST", "/v1/keys/replace", FRIEND, {"key": OWNER})[0] == 409, "a key already in use is refused")
         ok(http("POST", "/v1/keys/replace", ADMIN, {"key": NEW})[0] == 403, "the admin key is not replaced here")
         st, r = http("POST", "/v1/keys/replace", FRIEND, {"key": NEW})
-        ok(st == 200 and r["name"] == "Friend" and r["connections"] == (1 if vault_ok else 0), "replaced: %s" % r)
+        ok(st == 200 and r["name"] == "Friend" and r["connections"] == (1 if vault_ok else 0)
+           and r["not_moved"] == (["broken"] if vault_ok else []),
+           "replaced, a damaged connection left behind instead of stopping it: %s" % r)
         st, r = http("GET", "/v1/key", FRIEND)
         ok(st == 401 and r["error"]["type"] == "key_replaced", "the old key is told it was replaced")
         st, me = http("GET", "/v1/key?prev=" + hash_key(FRIEND), NEW)
@@ -4330,8 +4380,20 @@ def _keys_selftest() -> int:
         ok(NEW not in KEYS_FILE.read_text() and FRIEND not in KEYS_FILE.read_text(), "no key written")
         if vault_ok:
             ok(svc._load(NEW, "home-browser")["name"] == "Home browser"
-               and not list((tmp / "connections").glob(mtplx_connect.owner_of(FRIEND) + ".*")),
+               and not (tmp / "connections" / (mtplx_connect.owner_of(FRIEND) + ".home-browser.sealed")).exists(),
                "its connection opens with the new key, and the old file is gone")
+            # a token refresh in another process holds the connection: the replace waits for it
+            NEW2 = new_key()
+            done = []
+            with mtplx_connect.file_lock(mtplx_connect.owner_of(NEW), "home-browser"):
+                t = threading.Thread(target=lambda: done.append(http("POST", "/v1/keys/replace", NEW, {"key": NEW2})))
+                t.start()
+                time.sleep(0.5)
+                ok(not done, "a replace waits while the connection is being written elsewhere")
+            t.join(10)
+            ok(done and done[0][0] == 200 and svc._load(NEW2, "home-browser")["name"] == "Home browser",
+               "and finishes after it")
+            NEW = NEW2
         ok(http("POST", "/v1/key-requests", body={"name": "Reuse", "hash": hash_key(FRIEND)},
                 client="203.0.113.8")[0] == 409, "a replaced key cannot be asked for again")
         # the host's own commands
@@ -4409,6 +4471,11 @@ def cmd_key(args: argparse.Namespace) -> int:
             print(e.message, file=sys.stderr)
             return 1
     with mtplx_keys.Keys(KEYS_FILE).locked():      # the router edits the same file
+        try:
+            mtplx_keys.Keys(KEYS_FILE).load_keys(strict=True)
+        except mtplx_keys.KeysError as e:           # never save over a file that cannot be read
+            print(e.message, file=sys.stderr)
+            return 1
         return _cmd_key(args)
 
 
@@ -4578,7 +4645,7 @@ def main(argv: list[str] | None = None) -> int:
                    default=float(os.environ.get("MTPLX_CHAT_JOB_RETENTION_H", "48")),
                    help="delete finished background chat jobs this long after they finish")
     s.add_argument("--chat-job-grace", type=float,
-                   default=float(os.environ.get("MTPLX_CHAT_JOB_GRACE_S", "60")),
+                   default=float(os.environ.get("MTPLX_CHAT_JOB_GINA_S", "60")),
                    help="a real chat waits this long behind background chat jobs before they yield")
     s.add_argument("--chat-job-reconnect", type=float,
                    default=float(os.environ.get("MTPLX_CHAT_JOB_RECONNECT_S", "120")),

@@ -90,8 +90,11 @@ made them, so they had seen them. Now a key can be made in the person's own brow
   sends `POST /v1/key-requests` with only its SHA-256, a name and a note; no key is needed
   to ask. An **approver** (a key marked `"approver": true` in `router-keys.json`, set with
   `mtplx-router.sh key approver NAME on`; the admin key too) sees the request in the chat
-  page, compares a check code derived from the hash with the one on the person's screen,
-  and approves or declines it. Approving adds the hash to `router-keys.json`, the way every
+  page, compares a check code derived from the hash (12 hex characters, 48 bits; six were
+  too few, a key with a copied code took a second to find) with the one the person sends
+  privately, and approves or declines it. Requests showing the same code are flagged, and a
+  name cannot be a lookalike of another key's (case, spaces, punctuation and invisible
+  characters do not count). Approving adds the hash to `router-keys.json`, the way every
   key is stored. No one but the person ever holds the key. Requests live in
   `~/.mtplx/key-requests.json` (mode 0600; names, notes, hashes), at most 20 wait at once,
   one address may send 3 a day, undecided ones go after 7 days, decided ones 7 days later.
@@ -99,7 +102,10 @@ made them, so they had seen them. Now a key can be made in the person's own brow
   stored hash for a new key's, keeping the name, access and history. The raw new key
   reaches the host in that request (as every key does on every request) so the host can
   seal the key's connected MCP servers to it; it is not stored. The old hash is kept, so a
-  device still using the old key gets `401 key_replaced` instead of a plain refusal.
+  device still using the old key gets `401 key_replaced` instead of a plain refusal. A home
+  base follows a replacement only if the host confirms the new key replaced the home base's
+  own key (`GET /v1/key?prev=<sha256 of the old key>`), so someone else's valid key cannot
+  take a home base over.
 * **Not changed:** the host still reads each key when it is used (above). This removes the
   copy the people who run the host used to see, not the need to trust the running host.
 
