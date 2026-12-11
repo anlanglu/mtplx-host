@@ -1756,14 +1756,16 @@ if sch:
     tl = ",".join(t["name"] for t in srpc("tools/list", {}, 2)["result"]["tools"])
     def call(name, a, i):
         r = srpc("tools/call", {"name": name, "arguments": a}, i)["result"]
-        return ("ERR:" if r["isError"] else "OK:") + r["content"][0]["text"][:200]
+        return ("ERR:" if r["isError"] else "OK:") + r["content"][0]["text"][:600]
     calls = [call("schedule_add", {"when": "daily 12:30", "name": "Lunch check-in", "task": "Ask what I had for lunch."}, 3),
              call("schedule_add", {"when": "at noonish", "name": "Bad", "task": "x"}, 4),
              call("schedule_add", {"when": "every 5m", "name": "Too often", "task": "x"}, 5),
              call("schedule_add", {"when": "mon,wed 7pm", "name": "Gym", "task": "Remind me.", "tools": False, "chat": "new"}, 6),
              call("schedule_remove", {"name": "Old one"}, 7),
              call("schedule_list", {}, 8)]
-    snote = " SCHED %s tools=%s calls=%s rules=%s" % (init, tl, "|".join(calls), "Only schedule_add schedules" in rules_txt)
+    snote = " SCHED %s tools=%s calls=%s rules=%s dupe=%s" % (init, tl, "|".join(calls), "Only schedule_add schedules" in rules_txt,
+        "- Old one (daily 06:00, tools, results come to this chat): Ask what I had for breakfast and log it. xxx" in rules_txt
+        and "x" * 140 not in rules_txt)
 bnote = "" if servers else " NO BROKER"
 for sid in sorted(servers):
     sv = servers[sid]
@@ -2301,7 +2303,8 @@ def selftest() -> None:  # noqa: C901 - one linear script
         ok(st == 404, "web API: another key cannot read it")
         ok(info.get("schedules") is True, "web API: the host offers the schedules tools")
         sched = {"tz": "America/Los_Angeles", "utc": "UTC-08:00", "chats": True,
-                 "list": [{"name": "Old one", "when": "daily 06:00", "tools": True, "here": True}]}
+                 "list": [{"name": "Old one", "when": "daily 06:00", "tools": True, "here": True,
+                           "task": "Ask what I had for breakfast and log it. " + "x" * 300}]}
         st, _, v3 = req("POST", "/tasks/v1/agent/tasks", {"task": "add a lunch check-in", "schedules": sched},
                         headers=H)
         for _ in range(30):
@@ -2310,11 +2313,12 @@ def selftest() -> None:  # noqa: C901 - one linear script
                 break
         st, _, res3 = req("GET", f"/tasks/v1/agent/tasks/{v3['id']}/result", headers=H)
         a3 = res3.get("answer", "")
-        ok("SCHED schedules tools=schedule_add,schedule_remove,schedule_list" in a3 and "rules=True" in a3,
+        ok("SCHED schedules tools=schedule_add,schedule_remove,schedule_list" in a3 and "rules=True" in a3
+           and "dupe=True" in a3,
            "schedules: a person with a home base gets the tools and the rules: " + a3[-300:])
         ok("OK:Added \"Lunch check-in\"" in a3 and "ERR:Not added: could not read" in a3
            and "ERR:Not added: schedules run at most every 15" in a3 and "OK:\"Old one\" will be removed" in a3
-           and "Lunch check-in (daily 12:30)" in a3,
+           and "Lunch check-in (daily 12:30)" in a3 and "Old one (daily 06:00): Ask what I had for breakfast" in a3,
            "schedules: adds are checked as the home base would, removes and the list work")
         ops = res3.get("schedules") or []
         ok([o["op"] for o in ops] == ["add", "add", "remove"] and ops[0]["tools"] is True and ops[0]["chat"] == "this"

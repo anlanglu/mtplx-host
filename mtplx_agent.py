@@ -242,7 +242,9 @@ these up with the `schedules` tools: schedule_add, schedule_remove and schedule_
   weekdays 07:30, weekends 10:00, mon,wed,fri 18:00, monthly 5 19:00, hourly, hourly :15,
   every 30m, every 2h (at least 15 minutes apart). There are no one-time runs: for a one-time
   request ("tomorrow at 3pm") say so, and add nothing unless they want it to repeat.
-- Adding a schedule with the name of one they have replaces it; schedule_remove removes one.
+- Check their schedules below (or schedule_list) before adding: if one already does the same
+  thing, even under another name, say so instead of adding a duplicate. To change one, add it
+  again with the same name (that replaces it); schedule_remove removes one.
 - Write `task` so it stands on its own: each run sees their saved profile and the notes its
   task is about, but not this chat, so name any notes or rules it must follow.
 - {where}
@@ -326,13 +328,15 @@ def sched_conf(v) -> Optional[dict]:
     return {"tz": _line(v.get("tz"), 64) or "UTC", "utc": _line(v.get("utc"), 16),
             "here": _line(v.get("here"), 64), "chats": bool(v.get("chats")),
             "list": [{"name": _line(x.get("name"), 60), "when": _line(x.get("when"), 60),
-                      "tools": bool(x.get("tools")), "here": bool(x.get("here"))} for x in items]}
+                      "tools": bool(x.get("tools")), "here": bool(x.get("here")),
+                      "task": _line(x.get("task"), 150)} for x in items]}
 
 
 def sched_rules(c: dict) -> str:
-    have = "; ".join("%s (%s%s%s)" % (x["name"], x["when"], ", tools" if x["tools"] else "",
-                                       ", results come to this chat" if x["here"] else "")
-                     for x in c["list"]) or "none yet."
+    have = "".join("\n- %s (%s%s%s)%s" % (x["name"], x["when"], ", tools" if x["tools"] else "",
+                                         ", results come to this chat" if x["here"] else "",
+                                         ": " + x["task"] if x["task"] else "")
+                   for x in c["list"]) or "none yet."
     where = ("Each result arrives in this chat as a new message at the end, so they can ask about it "
              "here; chat=\"new\" gives each result a chat of its own instead." if c["chats"]
              else "Each result arrives as a new chat named after the schedule.")
@@ -349,7 +353,8 @@ def sched_call(t, name: str, args: dict) -> tuple:
     with t.lock:
         ops = t.sched_ops
         if name == "schedule_list":
-            have = [x["name"] + " (" + x["when"] + ")" for x in t.sched["list"]]
+            have = [x["name"] + " (" + x["when"] + ")" + (": " + x["task"] if x["task"] else "")
+                    for x in t.sched["list"]]
             new = ["add " + o["name"] + " (" + o["when"] + ")" if o["op"] == "add" else "remove " + o["name"]
                    for o in ops]
             return ("Their schedules: " + ("; ".join(have) or "none") +
