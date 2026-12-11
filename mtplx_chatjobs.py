@@ -469,15 +469,21 @@ class ChatJobs:
     def _foreground(live: dict) -> bool:
         return bool(live["promoted"] or live["attached"] > 0)
 
+    def is_background(self, job_id: Optional[str], jobclass: str = "") -> bool:
+        """For the router: is the request tagged with this job id background work (a job
+        nobody is watching and that was not promoted)? Media leases wait behind chats but
+        not behind these: they are background work too. Takes no lock (the router calls it
+        while holding its own)."""
+        if not job_id:
+            return False
+        live = self.live.get(job_id)
+        if live is not None:
+            return not self._foreground(live)
+        return jobclass == "background"
+
     def _is_fg_pending(self, p) -> bool:
         """Is this queued router request a real chat (or a watched job)?"""
-        jid = p.meta.get("job")
-        if jid:
-            live = self.live.get(jid)
-            if live is not None:
-                return self._foreground(live)
-            return p.meta.get("jobclass") != "background"
-        return True
+        return not self.is_background(p.meta.get("job"), p.meta.get("jobclass") or "")
 
     def _fg_waiting(self, own_job: str) -> bool:
         r = self.router

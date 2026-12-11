@@ -9,7 +9,9 @@ is faked. Run with the kit's venv python and a SCRATCH home (the router writes u
 Checks: (1) an idle lease is NOT asked to release while nobody waits; (2) a request that does
 not fit makes the router ask, and the wrapper unloads ComfyUI and releases within seconds;
 (3) a busy lease ignores the request and keeps working; (4) a job arriving mid-release waits
-and re-leases instead of running without memory.
+and re-leases instead of running without memory. Media is background work (2026-12-10): (5) a
+new job waits while a chat is going and starts once it is quiet; (6) an idle lease is asked back
+when a chat starts even if the chat fits beside it.
 """
 import http.server, importlib.util, json, os, socketserver, sys, tempfile, threading, time
 from pathlib import Path
@@ -80,6 +82,20 @@ def wait_for(pred, secs):
         if pred(): return True
         time.sleep(0.2)
     return False
+def chat_done(req):
+    """The chat ends and its grace runs out (no next turn): chat is quiet again."""
+    router.cancel(req)
+    with router.lock:
+        router.pending.clear()
+        router.last_chat = 0.0
+        router.lock.notify_all()
+def acquire_in_thread(gb):
+    done = threading.Event()
+    threading.Thread(target=lambda: (LEASE.acquire(gb), done.set()), daemon=True).start()
+    return done
+def queued_lease():
+    with router.lock:
+        return next(iter(router.lease_queue), None)
 def big_request():
     """A chat request that cannot fit next to a 37 GB lease: qwen4ou8 needs ~68 GB."""
     sp = R.BY_KEY["qwen4ou8"]
@@ -115,12 +131,17 @@ check("idle lease released for the waiting request", ok, f"waited {time.time() -
 check("it took only seconds", ok and time.time() - t0 < 10, f"{time.time() - t0:.1f}s")
 check("ComfyUI's models were unloaded first", len(unloads) == 1, unloads)
 check("wrapper dropped its lease", LEASE.lease is None)
-with router.lock:
-    router.pending.clear()
+check("the waiting chat got the memory", wait_for(lambda: req.admitted, 5))
 
-# 5. a new job re-leases cleanly afterwards
-LEASE.acquire(32.0)
-check("next job gets a fresh lease", lease_on_router() is not None and abs(lease_on_router().need / 1e9 - 32) < 0.01)
+# 5. a new job while that chat runs waits in the background; it starts once chat is quiet
+done = acquire_in_thread(32.0)
+check("a new job waits while a chat runs", wait_for(lambda: queued_lease() is not None, 5)
+      and not done.wait(2) and LEASE.lease is None)
+router.release(req)
+check("and still waits right after the chat answered (grace)", not done.wait(2))
+chat_done(req)
+check("next job gets a fresh lease once chat is quiet", done.wait(8) and lease_on_router() is not None
+      and abs(lease_on_router().need / 1e9 - 32) < 0.01)
 
 # 6. race: a job arrives while the early release is unloading
 LEASE.sync_idle()
@@ -132,10 +153,28 @@ wrapper._unload_comfy = slow_unload
 req = big_request()
 check("release started (unload running)", slow.wait(8))
 t0 = time.time()
-LEASE.acquire(32.0)                                  # the next job arrives mid-unload
-waited = time.time() - t0
-check("the arriving job waited for the release and then re-leased", waited > 1.0 and LEASE.lease is not None, f"waited {waited:.1f}s lease={LEASE.lease}")
+done = acquire_in_thread(32.0)                       # the next job arrives mid-unload
+check("the arriving job waited for the release", not done.wait(1.0))
+check("its new lease then waits behind the chat", wait_for(lambda: queued_lease() is not None, 8)
+      and LEASE.lease is None)
+chat_done(req)
+check("and is granted once chat is quiet", done.wait(8) and LEASE.lease is not None,
+      f"lease={LEASE.lease}")
 check("router shows exactly one lease for it", len(router.leases) == 1)
+
+# 7. idle, and a chat that fits beside it starts: the lease is asked back anyway (the next job
+#    should wait for the chat, not start beside it)
+wrapper._unload_comfy = lambda: (unloads.append(time.time()) or True)
+LEASE.sync_idle()
+check("lease idle again", wait_for(lambda: lease_on_router() is not None and lease_on_router().idle, 3))
+n = len(unloads)
+sp = R.BY_KEY["inkling"]
+small = router.enqueue("inkling", 1000, b"{}", "/v1/chat/completions", {},
+                       provider=sp.provider, model_id=sp.model_id)
+check("a chat that fits makes the idle lease go", wait_for(lambda: lease_on_router() is None, 15)
+      and len(unloads) == n + 1 and LEASE.lease is None)
+check("the chat ran", wait_for(lambda: small.admitted, 5))
+chat_done(small)
 
 print("\nFAILED: " + ", ".join(fails) if fails else "\nALL PASS")
 sys.exit(1 if fails else 0)

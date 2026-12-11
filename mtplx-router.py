@@ -29,10 +29,15 @@ uses it since 2026-12-08: the 9B fast lane (qwen35u) was retired and removed,
 being no faster than qwen4ou once loaded and much weaker. The mechanism stays
 for a future model.
 
-Media leases (image, video, 3D, ComfyUI) let chat go first: queued chat
-requests are served before a lease, and a lease does not unload a chat model
-that answered in the last CHAT_GRACE_S (30 s), until the lease has waited
-LEASE_YIELD_S (3 min). After that it is FIFO by arrival again.
+Media leases (image, video, 3D, ComfyUI) are background work, like background
+chat jobs (2026-12-10, the owner's request): a lease waits while a chat is
+going, meaning a chat (not a background chat job) is queued or running, or one
+answered in the last CHAT_GRACE_S (2 min). It joins the regular queue in
+arrival order once it has waited lease_promote_s (15 min, the same as
+--chat-job-promote), so it always runs. Background chat jobs and leases go in
+arrival order among themselves. An idle lease (ComfyUI between jobs) is asked
+to hand its memory back while a chat is going. A running media job is never
+stopped.
 Model loads and unloads run on a worker thread, one at a time, so requests to
 models that are already loaded keep being admitted while another one loads.
 
@@ -666,17 +671,20 @@ MAX_LEASE_GB = 120.0
 # for at most this long (GET /router/lease/<id>?wait=N). Before 2026-12-08 the
 # client asked every 3 s, so a media job sat ~3 s after its grant doing nothing.
 LEASE_POLL_MAX_WAIT_S = 30.0
-# Chat first (2026-12-08). A media lease (image, video, 3D, ComfyUI) lets chat
-# go ahead: while chat requests are queued they are served before it, and it
-# does not unload a chat model that finished a request less than CHAT_GRACE_S
-# ago, because an agent's next turn usually follows within seconds (96% of the
-# pauses on qwen4ou were under 30 s, 2026-12-05..08). Before this, an image job
-# took the memory in the gap between two turns and the next turn waited ~31 s
-# (the image plus a reload). Both rules end once the lease has waited
-# LEASE_YIELD_S: from then on it is FIFO by arrival, as before, so a chat never
-# waits longer than it did. The fast lane gets no grace: it reloads in ~8 s.
-CHAT_GRACE_S = 30.0
-LEASE_YIELD_S = 180.0
+# Media is background work (2026-12-10). A media lease (image, video, 3D,
+# ComfyUI) waits while a chat is going: a chat request (not a background chat
+# job) is queued or running, or one finished less than CHAT_GRACE_S ago, since
+# the person's next turn usually follows (95% of the pauses between turns were
+# under 2 min, 91% under 30 s, 2026-12-03..10). An image job takes 52 GB, so it
+# unloads the chat model: on 2026-12-10, with an image batch running all day,
+# the chats that overlapped an image job waited a median 27 s and 83 of 92
+# reloaded their model, against 0 s for the rest. The first version
+# (2026-12-08) let chat go first for only 3 min and protected a chat model for
+# only 30 s after it answered. A lease that has waited lease_promote_s
+# (LEASE_PROMOTE_S, set from --chat-job-promote, like background chat jobs)
+# joins the regular queue in arrival order, so it always runs.
+CHAT_GRACE_S = 120.0
+LEASE_PROMOTE_S = 900.0
 
 
 @dataclass
@@ -872,6 +880,13 @@ class Router:
         self.used = 0
         self.leases: dict[str, Lease] = {}
         self.lease_queue: deque[Lease] = deque()
+        # Media is background work (see CHAT_GRACE_S): when a chat last finished, how long a
+        # lease waits before it joins the regular queue, and the background chat jobs'
+        # classifier (job id, class header) -> True for a job nobody is watching (set by
+        # cmd_serve; without it the x-mtplx-class header decides).
+        self.last_chat = 0.0
+        self.lease_promote_s = LEASE_PROMOTE_S
+        self.job_is_background = None
         self.running = True
         self._thread: threading.Thread | None = None
         # One model load or unload at a time, on a worker thread (_launch).
@@ -1216,14 +1231,16 @@ class Router:
     def enqueue(
         self, key: str, tokens: int, body: bytes,
         backend_path: str, headers: dict[str, str], client: str = "local",
-        provider: str = "", model_id: str = "",
+        provider: str = "", model_id: str = "", meta: dict | None = None,
     ) -> Pending:
+        """``meta`` is in place before the scheduler sees the request (a background chat
+        job's ``job`` / ``jobclass`` decide whether it counts as a chat; see _chat_going)."""
         with self.lock:
             self.seq += 1
             req = Pending(
                 seq=self.seq, key=key, tokens=tokens, body=body,
                 backend_path=backend_path, headers=headers, client=client,
-                provider=provider, model_id=model_id,
+                provider=provider, model_id=model_id, meta=dict(meta or {}),
             )
             self.pending.append(req)
             self.lock.notify_all()
@@ -1251,6 +1268,8 @@ class Router:
                 if st:
                     st.active = max(0, st.active - 1)
                     st.last_used = time.time()
+                if not self._background(req.meta):
+                    self.last_chat = time.time()
                 self.used = max(0, self.used - req.cost)
                 req.cost = 0
             self.lock.notify_all()
@@ -1265,6 +1284,8 @@ class Router:
             if st:
                 st.active = max(0, st.active - 1)
                 st.last_used = time.time()
+            if not self._background(req.meta):
+                self.last_chat = time.time()
             self.used = max(0, self.used - req.cost)
             req.cost = 0
             self.lock.notify_all()
@@ -1336,16 +1357,17 @@ class Router:
                 lease.reclaim = False       # it is busy again: withdraw the request
             return True
 
-    def _request_idle_lease_release(self) -> bool:
-        """Caller holds self.lock and has nothing left to evict. Ask every idle lease holder to
+    def _request_idle_lease_release(self, why: str = "a request is waiting") -> bool:
+        """Caller holds self.lock and has nothing left to evict, or a chat is going (an idle
+        lease would let the holder's next job start beside it). Ask every idle lease holder to
         hand its memory back. True if a release is pending (asked now or earlier)."""
         pending = False
         for lease in self.leases.values():
             if lease.idle:
                 if not lease.reclaim:
                     lease.reclaim = True
-                    log.info("asking idle lease %s %s (%.1f GB) to release: a request is waiting",
-                             lease.id, lease.name, lease.need / 1e9)
+                    log.info("asking idle lease %s %s (%.1f GB) to release: %s",
+                             lease.id, lease.name, lease.need / 1e9, why)
                 pending = True
         return pending
 
@@ -1377,38 +1399,61 @@ class Router:
             self.lease_queue.remove(lease)
             log.warning("queued lease %s %s abandoned", lease.id, lease.name)
 
-    def _lease_due(self) -> Lease | None:
-        """Head lease if it should go before the head chat request. Chat first:
-        any queued chat request goes before a lease that has waited less than
-        LEASE_YIELD_S; after that, FIFO by arrival."""
+    def _lease_due(self, now: float | None = None) -> Lease | None:
+        """Caller holds self.lock. The head lease if it should go before the head
+        of the chat queue. Media is background work: while a chat is going
+        (_chat_going) a lease waits, until it has waited lease_promote_s; then it
+        is in arrival order with the chat queue. With no chat going, the queue
+        holds only background chat jobs, and they and the lease go in arrival
+        order."""
         if not self.lease_queue:
             return None
+        now = time.time() if now is None else now
         head = self.lease_queue[0]
-        if self.pending:
-            if not self._lease_overdue(head, time.time()):
+        if not self._lease_overdue(head, now):
+            why = self._chat_going(now)
+            if why:
+                self._note_yield(head, why)
                 return None
-            if self.pending[0].created < head.created:
-                return None
+        if self.pending and self.pending[0].created < head.created:
+            return None
         return head
 
-    @staticmethod
-    def _lease_overdue(lease: Lease, now: float) -> bool:
-        """True once ``lease`` has waited LEASE_YIELD_S: chat no longer goes first."""
-        return now - lease.created >= LEASE_YIELD_S
+    def _lease_overdue(self, lease: Lease, now: float) -> bool:
+        """True once ``lease`` has waited lease_promote_s: chat no longer goes first."""
+        return now - lease.created >= self.lease_promote_s
 
-    def _in_chat_grace(self, st: ModelState, lease: Lease, now: float) -> bool:
-        """Caller holds self.lock. True when ``lease`` must not unload ``st`` yet:
-        a chat model other than the fast lane that finished a request less than
-        CHAT_GRACE_S ago, while the lease has not waited LEASE_YIELD_S."""
-        return (not self._is_fast(st)
-                and now - (st.last_used or 0.0) < CHAT_GRACE_S
-                and not self._lease_overdue(lease, now))
+    def _background(self, info: dict) -> bool:
+        """Caller holds self.lock. Is this request (a Pending's meta, or an
+        inflight entry) background work, a chat job nobody is watching, rather
+        than a chat? A job that is watched or was promoted counts as a chat."""
+        jid = info.get("job")
+        if not jid:
+            return False
+        if self.job_is_background is not None:
+            try:
+                return bool(self.job_is_background(jid, info.get("jobclass") or ""))
+            except Exception:  # noqa: BLE001
+                pass
+        return info.get("jobclass") == "background"
+
+    def _chat_going(self, now: float) -> str:
+        """Caller holds self.lock. Why media has to wait, or "" when chat is
+        quiet: a chat (not a background chat job) is queued or running, or one
+        finished less than CHAT_GRACE_S ago (the next turn usually follows)."""
+        if any(not self._background(p.meta) for p in self.pending):
+            return "chat requests are queued"
+        if any(not self._background(e) for e in self.inflight.values()):
+            return "a chat is running"
+        if now - self.last_chat < CHAT_GRACE_S:
+            return "a chat answered %.0f s ago" % (now - self.last_chat)
+        return ""
 
     def _note_yield(self, lease: Lease, why: str) -> None:
         """Caller holds self.lock. Log, once per lease, that it let chat go first."""
         if not lease.yielded:
             lease.yielded = True
-            log.info("lease %s %s lets chat go first: %s", lease.id, lease.name, why)
+            log.info("lease %s %s waits in the background: %s", lease.id, lease.name, why)
 
     # -- per-session serialization ---------------------------------------
 
@@ -1498,6 +1543,13 @@ class Router:
                                 break
 
                     self._reap_leases(now)
+                    # Media is background work: a holder between jobs (ComfyUI keeps its lease
+                    # for 10 min) hands the memory back while a chat is going, so its next job
+                    # queues for a new lease and waits like any other.
+                    if any(l.idle and not l.reclaim for l in self.leases.values()):
+                        why = self._chat_going(now)
+                        if why:
+                            self._request_idle_lease_release(why)
                     # A fast-lane request may go ahead of the queue, whether its
                     # head is a chat request or a media lease (see _fast_jump).
                     if stop_model is None:
@@ -1507,11 +1559,7 @@ class Router:
                             self._admit(jump[0], jump[1], now)
                             continue
                     if stop_model is None:
-                        due = self._lease_due()
-                        if (due is None and self.lease_queue and self.pending
-                                and self.pending[-1].created > self.lease_queue[0].created
-                                and not self._lease_overdue(self.lease_queue[0], now)):
-                            self._note_yield(self.lease_queue[0], "chat requests are queued")
+                        due = self._lease_due(now)
                         if due is not None:
                             if self._fits(due.need):
                                 self.lease_queue.popleft()
@@ -1525,12 +1573,6 @@ class Router:
                                 self.lock.wait(0.5)
                                 continue
                             stop_model = self._victim(exclude="", need=due.need)
-                            if stop_model is not None and self._in_chat_grace(
-                                    stop_model, due, now):
-                                self._note_yield(due, "%s answered %.0f s ago" % (
-                                    stop_model.spec.key, now - stop_model.last_used))
-                                self.lock.wait(0.5)
-                                continue
                             if stop_model is None:
                                 if not self._fast_draining("", due.need):
                                     self._request_idle_lease_release()
@@ -1637,6 +1679,7 @@ class Router:
             "started": now,
             "created": req.created,
             "job": req.meta.get("job"),
+            "jobclass": req.meta.get("jobclass"),
             "cost": need,
             "fast_lane": bool(req.meta.get("fast_lane")),
         }
@@ -1760,7 +1803,9 @@ class Router:
                 "pressure_level": pressure_level(),
                 "idle_timeout_s": self.idle_s,
                 "chat_grace_s": CHAT_GRACE_S,
-                "lease_yield_s": LEASE_YIELD_S,
+                "lease_promote_s": self.lease_promote_s,
+                # why a queued media lease is waiting ("" = it is not held back for chat)
+                "media_waits_for": self._chat_going(now),
                 "max_queue": self.max_queue,
                 "queue": queue,
                 "sessions": sessions,
@@ -2647,19 +2692,15 @@ class Handler(BaseHTTPRequestHandler):
                     self._error(429, message, "queue_full")
                 return
 
+            tags = {k: v for k, v in (("purpose", purpose), ("job", job_hdr),
+                                      ("jobclass", jobclass_hdr)) if v}
             req = self.router.enqueue(key, tokens, body, backend, headers, client,
-                                      provider=provider, model_id=spec.model_id)
+                                      provider=provider, model_id=spec.model_id, meta=tags)
             req.meta.update(
                 est_prompt=prompt, est_output=output, ctx_limit=spec.context,
                 images=count_images(parsed),
                 queue_depth=max(0, self.router.queue_len() - 1),
             )
-            if purpose:
-                req.meta["purpose"] = purpose
-            if job_hdr:
-                req.meta["job"] = job_hdr
-            if jobclass_hdr:
-                req.meta["jobclass"] = jobclass_hdr
 
             # -- usage tracking: queued -------------------------------------
             self.router.usage.record(UsageEntry(
@@ -3133,6 +3174,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     router.start()
 
     Handler.router = router
+    router.lease_promote_s = args.chat_job_promote   # media waits like background chat jobs
     if mtplx_chatjobs is not None:
         jobs = mtplx_chatjobs.ChatJobs(
             HOME / ".mtplx" / "chat-jobs", f"http://127.0.0.1:{args.port}",
@@ -3143,6 +3185,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         jobs.adopt()
         jobs.start()
         Handler.chat_jobs = jobs
+        router.job_is_background = jobs.is_background
         log.info(
             "background chat jobs %s (kept %.0f h after finishing; yield to a "
             "waiting chat after %.0f s; join the regular queue after %.0f s)",
@@ -3400,7 +3443,7 @@ def _fast_lane_checks() -> int:
 
     # 3) The fast model is busy: wait for it rather than unload the big model.
     #    A new fast request goes ahead of a young job (chat first), but not of
-    #    one that has waited LEASE_YIELD_S, so a steady stream of fast requests
+    #    one that has waited lease_promote_s, so a steady stream of fast requests
     #    cannot hold the job off for good.
     r = router(gb)
     ready(r, fast.key, big.key)
@@ -3416,7 +3459,7 @@ def _fast_lane_checks() -> int:
     assert until(lambda: f2.admitted), "a chat did not go ahead of a young job"
     r.release(f2)
     with r.lock:
-        lease.created -= LEASE_YIELD_S  # the job has now waited its turn
+        lease.created -= r.lease_promote_s  # the job has now waited its turn
     f3 = ask(r, fast)                   # it waits for the fast lane: no going ahead
     time.sleep(1.0)
     assert not f3.admitted, "a fast request went ahead of a job waiting for the fast lane"
@@ -3502,7 +3545,7 @@ def _fast_lane_checks() -> int:
     ready(r, fast.key, big.key)
     r.models[big.key].active = 1
     lease = r.lease_request("3d", gb - 4.0, "admin")
-    lease.created -= LEASE_YIELD_S
+    lease.created -= r.lease_promote_s
     f = ask(r, fast)
     r.start()
     time.sleep(1.0)
@@ -3515,51 +3558,135 @@ def _fast_lane_checks() -> int:
     r.shutdown()
     checks += 1
 
-    # 10) Chat first: a chat that arrives after a young media job still goes
-    #     first, and the job then leaves the chat model alone for CHAT_GRACE_S
-    #     after its last answer (an agent's next turn is usually seconds away).
+    # 10) Media is background work: a chat that arrives after a young media job
+    #     goes first, and the job waits while the chat runs and for CHAT_GRACE_S
+    #     after its answer (the person's next turn usually follows), then runs.
     #     The job needs the big model's memory; the fast lane alone is not enough.
     r = router(gb)
     ready(r, fast.key, big.key)
-    r.models[big.key].active = 1                 # an earlier turn is running
     lease = r.lease_request("image", big.base_gb, "admin")
     h = ask(r, big)                              # arrives after the job
     r.start()
     assert until(lambda: h.admitted), "a chat did not go ahead of a young media job"
-    with r.lock:
-        r.models[big.key].active -= 1            # the earlier turn ends
-        r.lock.notify_all()
+    time.sleep(0.5)
+    assert r.lease_poll(lease.id)["status"] == "queued", "a media job started during a chat"
+    assert r.status()["media_waits_for"] == "a chat is running"
     r.release(h)                                 # answered just now: grace
     time.sleep(1.0)
     assert r.lease_poll(lease.id)["status"] == "queued", \
         "a media job unloaded a chat model that had just answered"
     assert r.models[big.key].status == "ready"
+    assert r.status()["media_waits_for"].startswith("a chat answered")
     with r.lock:
-        r.models[big.key].last_used -= CHAT_GRACE_S   # no next turn came
+        r.last_chat -= CHAT_GRACE_S              # no next turn came
         r.lock.notify_all()
     assert until(lambda: r.lease_poll(lease.id)["status"] == "granted")
     assert r.models[big.key].status == "stopped" and r.models[fast.key].status == "ready"
+    assert r.status()["media_waits_for"] == ""
     r.shutdown()
     checks += 1
 
-    # 11) Once the job has waited LEASE_YIELD_S it is served in arrival order,
-    #     as before chat first, grace or not: a chat never waits longer than it
-    #     used to.
+    # 11) Once the job has waited lease_promote_s it is served in arrival order,
+    #     grace or not, so it always runs (like a promoted background chat job).
     r = router(gb)
     ready(r, fast.key, big.key)
     r.models[big.key].active = 1
     lease = r.lease_request("image", big.base_gb, "admin")
-    lease.created -= LEASE_YIELD_S
+    lease.created -= r.lease_promote_s
     h = ask(r, big)
     r.start()
     time.sleep(1.0)
     assert not h.admitted, "a chat went ahead of a media job that had waited its turn"
     with r.lock:
         r.models[big.key].active -= 1
-        r.models[big.key].last_used = time.time()  # it just answered
+        r.models[big.key].last_used = r.last_chat = time.time()  # it just answered
         r.lock.notify_all()
     assert until(lambda: r.lease_poll(lease.id)["status"] == "granted")
     assert r.models[big.key].status == "stopped" and not h.admitted
+    r.shutdown()
+    checks += 1
+
+    # 12) A media job that fits beside a running chat still waits for it (it
+    #     would share the GPU): it starts once the chat is quiet, and nothing is
+    #     unloaded for it.
+    r = router()
+    ready(r, big.key)
+    h = ask(r, big)
+    r.start()
+    assert until(lambda: h.admitted)
+    lease = r.lease_request("3d", 10.0, "admin")
+    time.sleep(1.0)
+    assert r.lease_poll(lease.id)["status"] == "queued", "a media job started beside a running chat"
+    r.release(h)
+    with r.lock:
+        r.last_chat -= CHAT_GRACE_S
+        r.lock.notify_all()
+    assert until(lambda: r.lease_poll(lease.id)["status"] == "granted")
+    assert r.models[big.key].status == "ready"
+    r.shutdown()
+    checks += 1
+
+    # 13) Background chat jobs are background work too: media does not wait for
+    #     one, and one finishing does not start the grace. A watched job (the
+    #     chat jobs service says so) is a chat.
+    r = router()
+    ready(r, big.key)
+    b = r.enqueue(big.key, 1000, b"{}", "/v1/chat/completions", {}, provider=big.provider,
+                  model_id=big.model_id, meta={"job": "job1", "jobclass": "background"})
+    r.start()
+    assert until(lambda: b.admitted)
+    lease = r.lease_request("3d", 10.0, "admin")
+    assert until(lambda: r.lease_poll(lease.id)["status"] == "granted"), \
+        "a media job waited behind a background chat job"
+    r.lease_release(lease.id)
+    r.release(b)
+    assert r.last_chat == 0.0, "a background chat job counted as a chat"
+    r.job_is_background = lambda jid, cls: jid != "job2"       # job2 is being watched
+    w = r.enqueue(big.key, 1000, b"{}", "/v1/chat/completions", {}, provider=big.provider,
+                  model_id=big.model_id, meta={"job": "job2", "jobclass": "background"})
+    assert until(lambda: w.admitted)
+    lease = r.lease_request("3d", 10.0, "admin")
+    time.sleep(1.0)
+    assert r.lease_poll(lease.id)["status"] == "queued", "a media job ran beside a watched job"
+    r.release(w)
+    assert r.last_chat > 0
+    with r.lock:
+        r.last_chat -= CHAT_GRACE_S
+        r.lock.notify_all()
+    assert until(lambda: r.lease_poll(lease.id)["status"] == "granted")
+    r.shutdown()
+    checks += 1
+
+    # 14) With chats running all the time, a media job still runs once it has
+    #     waited lease_promote_s (shortened here), beside the running chat.
+    r = router()
+    r.lease_promote_s = 1.5
+    ready(r, big.key)
+    h = ask(r, big)
+    r.start()
+    assert until(lambda: h.admitted)
+    lease = r.lease_request("3d", 10.0, "admin")
+    time.sleep(0.7)
+    assert r.lease_poll(lease.id)["status"] == "queued"
+    assert until(lambda: r.lease_poll(lease.id)["status"] == "granted", 3.0), \
+        "a media job waited past lease_promote_s"
+    assert h.admitted
+    r.shutdown()
+    checks += 1
+
+    # 15) A holder between jobs (ComfyUI keeps its lease idle for 10 min) is
+    #     asked to hand the memory back while a chat is going, and not before.
+    r = router()
+    ready(r, big.key)
+    held = r.lease_request("comfy", 32.0, "comfy-service", held=True)
+    r.lease_set_idle(held.id, True)
+    r.start()
+    time.sleep(0.7)
+    assert not r.lease_poll(held.id)["release_requested"], "an idle lease was asked back with no chat"
+    h = ask(r, big)
+    assert until(lambda: r.lease_poll(held.id)["release_requested"]), \
+        "an idle media lease was kept while a chat ran"
+    assert until(lambda: h.admitted)
     r.shutdown()
     checks += 1
 
@@ -4136,7 +4263,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="a resumable chat whose reader has been gone this long is cancelled unless marked background")
     s.add_argument("--chat-job-promote", type=float,
                    default=float(os.environ.get("MTPLX_CHAT_JOB_PROMOTE_S", "900")),
-                   help="a background chat job waiting this long joins the regular queue")
+                   help="background work waiting this long joins the regular queue: a "
+                        "background chat job, or a media lease (image, video, 3D, ComfyUI) "
+                        "held back while chats run")
     s.add_argument("--max-wait", type=float, default=float(os.environ.get("MTPLX_ROUTER_MAX_WAIT_S", DEFAULT_MAX_WAIT_S)))
     s.add_argument("--max-queue", type=int, default=int(os.environ.get("MTPLX_ROUTER_MAX_QUEUE", DEFAULT_MAX_QUEUE)))
     s.add_argument("--no-adopt", action="store_true", help="do not take over running daemons")

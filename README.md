@@ -42,20 +42,32 @@ with `FAST_LANE=yes` changes how the router treats that model:
 The rules are in the router's docstring and `_victim`/`_fast_jump`/
 `_fast_reload_ok`, with tests in `_fast_lane_selftest`.
 
-**Chat first (media leases, 2026-12-08):** image, video, 3D and ComfyUI jobs
-let chat go ahead. Before this, an image job took the memory in the few seconds
-between two turns of an agent, and the next turn waited ~31 s: the image (~19 s)
-plus reloading the 56 GB default model (~12 s).
-- Queued chat requests are served before a queued lease, even ones that arrived
-  after it.
-- A lease does not unload a chat model that finished a request in the last 30 s
-  (`CHAT_GRACE_S`). 96% of the pauses on qwen4ou were shorter than that. A
-  fast-lane model, if one is set, gets no grace.
-- Both rules end once the lease has waited 3 min (`LEASE_YIELD_S`). From then on
-  it is FIFO by arrival, as before, so a chat never waits longer than it used to.
-  Media jobs wait longer instead.
-- The router log says `lease … lets chat go first: …` once per lease, and
-  `lease … granted after N s`. Tests 3 and 9–11 in `_fast_lane_selftest`.
+**Media is background work (2026-12-10):** image, video, 3D and ComfyUI jobs
+wait while chats are going, like background chat jobs. On 2026-12-10 an image
+batch ran all day (3,903 jobs of ~16 s, 52 GB each, so each one unloaded the
+chat model): the chats that overlapped an image job waited a median 27 s and
+83 of 92 had to reload their model, while the rest waited 0 s. The first
+version (chat first, 2026-12-08) held a lease back for only 3 min and kept a
+chat model loaded for only 30 s after it answered.
+- A queued lease waits while a chat is going: a chat request is queued or
+  running, or one finished in the last 2 min (`CHAT_GRACE_S`; 95% of the pauses
+  between turns were shorter, 91% under 30 s). This holds even when the job
+  would fit beside the chat, since the two would share the GPU. A background
+  chat job (nobody watching, not promoted) is not a chat here. Background chat
+  jobs and leases go in arrival order among themselves.
+- Once a lease has waited 15 min (`lease_promote_s`, the same setting as
+  `--chat-job-promote`) it joins the queue in arrival order, so it always runs.
+  With chats going all day, a batch gets one job through every 15 min or so.
+- An idle lease (ComfyUI keeps its lease for 10 min between jobs) is asked to
+  hand its memory back while a chat is going, so its next job queues and waits
+  like any other.
+- A media job that is already running is never stopped: a chat that arrives
+  during one waits for it to end (an image ~16 s; a video can take much longer).
+  A ComfyUI batch already running keeps its lease until its queue is empty.
+- `/router/status` shows `media_waits_for` (why a lease is held back, "" when
+  it is not) and `lease_promote_s`. The router log says `lease … waits in the
+  background: …` once per lease, and `lease … granted after N s`. Tests 3 and
+  9–15 in `_fast_lane_selftest`; `benchmark/comfy/lease_e2e.py` for ComfyUI.
 
 **Idle timeout:** an idle chat model (other than a fast-lane model, when there
 is one, which is never stopped for idling) is stopped after 2 hours (`--idle-timeout`,
