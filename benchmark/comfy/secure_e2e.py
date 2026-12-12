@@ -225,7 +225,7 @@ async def main():
                             ("postprocess_saved_output", {"image_path": "file://" + str(secret_video)}),
                             ("extract_saved_video_frame", {"source_video": "~/Movies/x.mov"}),
                             ("refine_saved_video", {"source_video": "../../x.mp4", "method": "x", "prompt": "x"}),
-                            ("mix_video_audio", {"video_path": str(secret_video), "audio": {}}),
+
                             ("postprocess_saved_output", {"image_path": "x.png",
                                                           "audio": {"tracks": [{"path": str(secret_video)}]}})):
         if tool_name not in kit_tools:
@@ -234,6 +234,19 @@ async def main():
         check(f"bob: {tool_name} with a host path {args} refused", "not accepted" in t, t[:300])
     _, t = await call(admin, "postprocess_saved_output", {"image_path": "/nonexistent/x.mov"})
     check("admin: host paths still allowed (no refusal)", "not accepted" not in t, t[:300])
+    # shared runs and loaders (audit M2, M3, M4)
+    for tool_name, args in (("run_image_sequence", {"workflow": "x"}), ("get_image_sequence_status", {}),
+                            ("get_processing_chain_status", {}), ("mix_video_audio", {"video_path": "x", "audio": {}})):
+        if tool_name in kit_tools:
+            _, t = await call(bob, tool_name, args)
+            check(f"bob: {tool_name} is admin-only", "admin-only" in t, t[:200])
+    if "get_node_info" in kit_tools:
+        _, t = await call(bob, "get_node_info", {"class_type": "LoadImage"})
+        check("bob: the file loaders' choices (everyone's uploads) are not shown", "not shown" in t, t[:200])
+    _, t = await call(bob, "run_workflow", {"name": "qwen_2_1_turbo_image_editing", "prompt": "x", "image_path": handle,
+                                             "node_overrides": {"1": {"image": "agent_someone_else.png"}},
+                                             "wait": True, "timeout_s": 60})
+    check("bob: an override may not pick a file input", "may not set the file input" in t, t[:300])
     _, t = await call(bob, "run_workflow", {"name": "qwen_2_1_turbo_image_editing", "prompt": PROMPT_SECRET, "image_path": handle, "wait": True, "timeout_s": 60})
     o2 = js(t)
     check("bob: edit job with an upload handle runs", o2.get("status") == "done", t[:900])

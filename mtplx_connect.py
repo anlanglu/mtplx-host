@@ -186,15 +186,26 @@ class ConnectError(Exception):
 # key's own home base (home_base_proof); only those names are ever added here, and only tailnet
 # addresses (never loopback or the LAN) are allowed for them.
 TAILNET = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
+# Not the internet, though Python 3.9's is_global says so (audit 2026-12-11, A6): site-local IPv6,
+# NAT64 (64:ff9b::7f00:1 can reach this host's loopback on a NAT64 network) and 6to4.
+NOT_PUBLIC = tuple(ipaddress.ip_network(n) for n in (
+    "fec0::/10", "64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "100.64.0.0/10"))
+
+
+def is_public(ip) -> bool:
+    return ip.is_global and not ip.is_multicast and not any(ip in n for n in NOT_PUBLIC)
 HOME_BASE_HOSTS: set = set()
 
 
-def public_ip(host: str) -> str:
+def public_ip(host: str, allow_home: bool = True) -> str:
+    """allow_home=False: only a public address. Adding a connection asks that way, so a tailnet
+    host another key proved (HOME_BASE_HOSTS is shared) still needs this key's own proof
+    (audit A3)."""
     try:
         infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
     except (OSError, UnicodeError):
         raise ConnectError(400, f"could not find {host}")
-    home = str(host or "").lower().rstrip(".") in HOME_BASE_HOSTS
+    home = allow_home and str(host or "").lower().rstrip(".") in HOME_BASE_HOSTS
     for _f, _t, _p, _c, sa in infos:
         try:
             ip = ipaddress.ip_address(str(sa[0]).split("%", 1)[0])
@@ -202,7 +213,7 @@ def public_ip(host: str) -> str:
             continue
         if ip.version == 6 and ip.ipv4_mapped:
             ip = ip.ipv4_mapped
-        if ALLOW_PRIVATE or (ip.is_global and not ip.is_multicast):
+        if ALLOW_PRIVATE or is_public(ip):
             return str(ip)
         if home and any(ip in n for n in TAILNET):
             return str(ip)
@@ -556,10 +567,15 @@ class ConnectService:
         u = check_url(url)
         home_base = False
         try:
-            public_ip(u.hostname)
+            public_ip(u.hostname, allow_home=False)
         except ConnectError:
             if not HOME_PROOF(u.hostname, key):
                 raise
+            if u.path.rstrip("/") != "/browser/mcp":
+                # the only thing a home base offers the agent; nothing else on the tailnet is
+                # reachable this way (audit A2: a key holder's own node could otherwise be any server)
+                raise ConnectError(400, "on a home base, only its browser can be connected "
+                                        "(https://<home base>/browser/mcp)")
             home_base = True                # the key's own home base, on the tailnet
             HOME_BASE_HOSTS.add(u.hostname.lower().rstrip("."))
         host_word = u.hostname.split(".")[-2] if u.hostname.count(".") else u.hostname

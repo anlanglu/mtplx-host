@@ -113,6 +113,8 @@ class Keys:
         self.keys_file = Path(keys_file)
         self.requests_file = Path(requests_file or self.keys_file.with_name("key-requests.json"))
         self.lock_file = self.keys_file.with_name("router-keys.lock")
+        # names of removed keys: never given to a new key (chat jobs are kept by name, audit J5)
+        self.retired_file = self.keys_file.with_name("retired-key-names.json")
         self.rekey = rekey
         self.recent: dict = {}              # client -> times it sent a request (today)
         self.mem = threading.Lock()
@@ -177,6 +179,15 @@ class Keys:
     def save_requests(self, reqs: list) -> None:
         self._write(self.requests_file, {"requests": reqs})
 
+    def load_retired(self) -> list:
+        return [n for n in self._read(self.retired_file, "names", []) if isinstance(n, str)]
+
+    def retire(self, name: str) -> None:
+        """Caller holds the lock (the CLI's `key rm`)."""
+        names = self.load_retired()
+        if name not in names:
+            self._write(self.retired_file, {"names": names + [name]})
+
     # -- who may do what -------------------------------------------------------------------
 
     def is_approver(self, name: str) -> bool:
@@ -210,7 +221,8 @@ class Keys:
         """Why a name or hash cannot be used, or ""."""
         if name:
             low = same_name(name)
-            if any(low == same_name(n) for n in list(RESERVED) + list(MERGED_NAMES) + list(keys)):
+            if any(low == same_name(n) for n in list(RESERVED) + list(MERGED_NAMES) + list(keys)
+                   + self.load_retired()):
                 return "that name is already used: pick another"
             if any(r["status"] == "pending" and r["id"] != skip and same_name(r["name"]) == low for r in reqs):
                 return "someone has already asked for a key with that name: pick another"

@@ -782,7 +782,14 @@ def install_base(plan: Plan) -> None:
     # The task server's agent mode runs OpenCode on this host (mtplx_agent.py looks for it
     # at ~/.opencode/bin/opencode, where the official installer puts it).
     if "chat" in plan.stacks() and not (HOME / ".opencode" / "bin" / "opencode").exists():
-        run(["/bin/bash", "-c", "curl -fsSL https://opencode.ai/install | bash"], quiet=True)
+        # v2: the agent writes `providers`, which 1.x ignores (the client installers use v2 too);
+        # pipefail so a failed download is not a silent success (audit 2026-12-11, I15)
+        run(["/bin/bash", "-c", "set -o pipefail; curl -fsSL https://opencode.ai/v2/install | bash"], quiet=True)
+        out = subprocess.run([str(HOME / ".opencode" / "bin" / "opencode"), "--version"],
+                             capture_output=True, text=True)
+        ver = re.search(r"(\d+)\.\d+\.\d+", out.stdout or "")
+        if out.returncode != 0 or not ver or int(ver.group(1)) < 2:
+            raise SystemExit("OpenCode 2 did not install (got %r): agent mode needs it" % (out.stdout or "").strip()[:40])
     log("  ok: Homebrew, Python 3.12, ffmpeg, git, Tailscale"
         + (", oMLX" if "omlx" in engines else "") + ", router crypto, OpenCode")
 

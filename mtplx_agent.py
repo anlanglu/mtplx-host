@@ -506,9 +506,15 @@ def public_address(host: str) -> Optional[str]:
             continue
         if ip.version == 6 and ip.ipv4_mapped:
             ip = ip.ipv4_mapped
-        if ip.is_global and not ip.is_multicast:
+        if ip.is_global and not ip.is_multicast and not any(ip in n for n in NOT_PUBLIC):
             return str(ip)
     return None
+
+
+# Not the internet, though Python 3.9's is_global says so (audit A6): site-local IPv6, NAT64
+# (64:ff9b::7f00:1 can reach this host's loopback on a NAT64 network), 6to4, Tailscale.
+NOT_PUBLIC = tuple(ipaddress.ip_network(n) for n in (
+    "fec0::/10", "64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "100.64.0.0/10"))
 
 
 # ---------------------------------------------------------------- tasks
@@ -1287,6 +1293,11 @@ HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", 
 MODEL_PATH = re.compile(r"^(/[a-z0-9-]{1,40})?/v1/(chat/completions|models)$")
 
 
+# JSON-RPC methods a read-only connection lets through besides read-only tools/call and
+# notifications (audit A1): no resources, prompts, completions or server-specific methods.
+RO_METHODS = frozenset({"initialize", "ping", "tools/list"})
+
+
 class GatewayServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -1530,22 +1541,41 @@ class GatewayHandler(BaseHTTPRequestHandler):
             except ValueError:
                 msg = None
             msgs = msg if isinstance(msg, list) else [msg]
-            blocked = []
+            blocked, why = [], {}
             for x in msgs:
                 if not isinstance(x, dict):
                     continue
-                if x.get("method") == "tools/list":
+                method = x.get("method")
+                if method == "tools/list":
                     is_list = True
-                if read_only and x.get("method") == "tools/call":
+                if not read_only or method is None or method in RO_METHODS \
+                        or str(method).startswith("notifications/"):
+                    if not (read_only and method == "tools/call"):
+                        continue
+                if method == "tools/call":
                     name = str((x.get("params") or {}).get("name") or "")
                     known = t.ro_tools.get(cid)
-                    if not (name in known if known is not None else mc.is_read_only(name)):
-                        blocked.append({"jsonrpc": "2.0", "id": x.get("id"), "error": {
-                            "code": -32601, "message": f"blocked by the host: {name} could change "
-                            "something, and this connection is read-only (the person can switch it "
-                            "to full access in the chat's Settings)"}})
+                    if known is not None and name in known:
+                        continue
+                    # no tool list seen yet: never guess from the name (audit A7)
+                    why[id(x)] = (f"blocked by the host: {name} could change something, and this "
+                                  "connection is read-only (the person can switch it to full access "
+                                  "in the chat's Settings)" if known is not None else
+                                  "blocked by the host: list this server's tools first (tools/list); "
+                                  "the connection is read-only")
+                else:
+                    # only listing and read-only tool calls on a read-only connection (audit A1)
+                    why[id(x)] = (f"blocked by the host: {method} is not allowed on a read-only "
+                                  "connection")
+                blocked.append(x)
             if blocked:
-                out = json.dumps(blocked if isinstance(msg, list) else blocked[0]).encode()
+                # a batch with a blocked call is answered whole, so no id waits forever (audit A8)
+                answers = [{"jsonrpc": "2.0", "id": x.get("id"), "error": {
+                    "code": -32601, "message": why.get(id(x)) or "not sent: this batch also held a "
+                    "blocked call; send this one on its own"}}
+                    for x in msgs if isinstance(x, dict) and x.get("id") is not None]
+                out = json.dumps(answers if isinstance(msg, list) else
+                                 (answers[0] if answers else {})).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(out)))

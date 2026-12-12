@@ -67,7 +67,7 @@ from pathlib import Path
 
 from mtplx_access import may_use
 import mtplx_vault as vault
-from mtplx_lease import MemoryLease
+from mtplx_lease import MemoryLease, wait_flock
 
 log = logging.getLogger("mtplx-image")
 
@@ -609,23 +609,10 @@ class JobStore:
         return out
 
     def _acquire_mlx_lock(self, job_id: str) -> object | None:
-        """Take the host-wide MLX lock, waiting up to LOCK_WAIT_TIMEOUT_S.
-
-        Returns the open lock file (caller must release), or None on timeout.
-        """
-        deadline = time.time() + LOCK_WAIT_TIMEOUT_S
-        while True:
-            fh = open(MLX_LOCK_FILE, "a+")
-            try:
-                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return fh
-            except OSError:
-                fh.close()
-                if time.time() >= deadline:
-                    return None
-                log.info("job %s: waiting for MLX lock (image/video job running)",
-                         job_id)
-                time.sleep(30)
+        """Take the host-wide MLX lock, waiting up to LOCK_WAIT_TIMEOUT_S (woken as soon as
+        it is free: mtplx_lease.wait_flock). Returns the open lock file (caller must release),
+        or None on timeout."""
+        return wait_flock(MLX_LOCK_FILE, LOCK_WAIT_TIMEOUT_S, f"job {job_id}")
 
     def _reference_dir(self, job_id: str) -> Path:
         return self.job_dir(job_id) / "refs"
@@ -731,9 +718,13 @@ class JobStore:
             log.info("job %s: cancelled before upscaling started", job_id)
             return
         scale = int(data.get("scale", 2))
-        lease = MemoryLease("image", LEASE_GB_UPSCALE.get(scale, 10.0))
+        gone = lambda: (self.load(job_id) or {}).get("status") == "cancelled"   # noqa: E731
+        lease = MemoryLease("image", LEASE_GB_UPSCALE.get(scale, 10.0), cancelled=gone)
         if not lease.acquire():
             drop_lock()
+            if gone():                       # cancelled while it waited for memory (audit M13)
+                log.info("job %s: cancelled while waiting for memory", job_id)
+                return
             fail("timed out waiting for the router to free memory for "
                  "upscaling")
             return
@@ -885,9 +876,13 @@ class JobStore:
             log.info("job %s: cancelled before generation started", job_id)
             return
 
-        lease = MemoryLease("image", LEASE_GB[model])
+        gone = lambda: (self.load(job_id) or {}).get("status") == "cancelled"   # noqa: E731
+        lease = MemoryLease("image", LEASE_GB[model], cancelled=gone)
         if not lease.acquire():
             drop_lock()
+            if gone():                       # cancelled while it waited for memory (audit M13)
+                log.info("job %s: cancelled while waiting for memory", job_id)
+                return
             fail("timed out waiting for the router to free memory for image "
                  "generation")
             return
@@ -919,11 +914,33 @@ class JobStore:
                  time.time() - float(data.get("created", time.time())))
 
     def worker(self) -> None:
+        """One job at a time, for ever: nothing a job does (a full disk while recording its
+        status included) may end this thread, or every later job waits for good while /health
+        still says ok (audit 2026-12-11, M5)."""
         while True:
-            job_id = self.next_job()
-            data = self.load(job_id)
-            if data is None or data.get("status") != "queued":
-                self.finish()
+            job_id = None
+            try:
+                job_id = self.next_job()
+                data = self.load(job_id)
+                if data is None or data.get("status") != "queued":
+                    continue
+                data["status"] = "running"
+                self.store(data)
+                self.run(data)
+            except Exception:  # noqa: BLE001 — keep the worker alive
+                log.exception("job %s: unexpected worker error", job_id)
+                try:
+                    cur = self.load(job_id) if job_id else None
+                    if cur and cur.get("status") not in ("cancelled", "done", "failed"):
+                        cur["status"] = "failed"
+                        cur["error"] = "internal service error"
+                        self.store(cur)
+                except Exception:  # noqa: BLE001
+                    log.exception("job %s: could not record the failure", job_id)
+                time.sleep(1.0)
+            finally:
+                if job_id is not None:
+                    self.finish()
                 continue
             data["status"] = "running"
             self.store(data)
@@ -1200,11 +1217,19 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         job_id = JOB_ID_PREFIX + secrets.token_urlsafe(9)
+        with self.store.lock:          # the limit first: a refused upload is never written (M14)
+            full = self.store.key_depth(self.client_key) >= self.store.max_queue
+        if full:
+            self._error(429, f"you already have {self.store.max_queue} "
+                        "image jobs queued or running; try again in a "
+                        "minute", "queue_full")
+            return
         refs_dir = self.store.job_dir(job_id) / "refs"
         refs_dir.mkdir(parents=True, exist_ok=True)
         (refs_dir / "source.png").write_bytes(raw)
         with self.store.lock:
             if self.store.key_depth(self.client_key) >= self.store.max_queue:
+                shutil.rmtree(self.store.job_dir(job_id), ignore_errors=True)
                 self._error(429, f"you already have {self.store.max_queue} "
                             "image jobs queued or running; try again in a "
                             "minute", "queue_full")
@@ -1645,6 +1670,7 @@ class Handler(BaseHTTPRequestHandler):
         job_id = JOB_ID_PREFIX + secrets.token_urlsafe(9)
         refs_dir = self.store.job_dir(job_id) / "refs"
         ref_files: list[str] = []
+        queued = False
         try:
             for i, ref in enumerate(refs):
                 if not isinstance(ref, dict):
@@ -1724,6 +1750,7 @@ class Handler(BaseHTTPRequestHandler):
                     data["notes"] = [n[:MAX_NOTE_CHARS] for n in notes[:MAX_NOTES]]
                 self.store.store(data)
                 self.store.enqueue(job_id)
+                queued = True
             log.info("job %s queued at position %d (key=%s, seed=%d)",
                      job_id, position, self.client_key, job_seed)
             out = {
@@ -1743,6 +1770,9 @@ class Handler(BaseHTTPRequestHandler):
             log.exception("failed to create job")
             self._error(500, "could not create job")
             return
+        finally:
+            if not queued:      # refused (429, a bad reference): no uploaded picture stays (audit M14)
+                shutil.rmtree(self.store.job_dir(job_id), ignore_errors=True)
 
     def do_HEAD(self) -> None:  # noqa: N802
         if urllib.parse.urlparse(self.path).path == "/health":

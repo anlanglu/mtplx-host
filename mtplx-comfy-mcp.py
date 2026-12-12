@@ -240,25 +240,40 @@ class _ComfyLease:
         self.releasing = False            # an unload+release is in progress
         self.idle_flag = False            # what the router currently believes
         self.retry_release_at = 0.0       # back-off after a failed early release
+        self.acquiring = False            # waiting for a lease, outside the lock
 
     def acquire(self, gb: float, notes: list | None = None) -> None:
+        """Before a job. A bigger job frees ComfyUI's memory before handing the old lease back
+        (else chat models could load into memory ComfyUI still holds), and the wait for the new
+        lease happens outside the lock, so the monitor is never stuck behind it (audit M7)."""
         with self.cond:
-            while self.releasing:         # an early release is finishing: re-lease afterwards
+            while self.releasing or self.acquiring:   # an early release or another wait first
                 self.cond.wait(1.0)
             self.idle_since = None
-            if self.lease is not None:
-                if gb <= self.gb:
-                    self._set_idle(False)
-                    return
+            if self.lease is not None and gb <= self.gb:
+                self._set_idle(False)
+                return
+            grow = self.lease is not None
+            self.acquiring = True
+        try:
+            if grow:
                 log.info("comfy lease %s -> %.0f GB (bigger job)", self.lease.lease_id, gb)
-                self._drop()
+                _unload_comfy()
+                with self.cond:
+                    self._drop()
             lease = MemoryLease(LEASE_NAME, gb, heartbeat_s=RELEASE_POLL_S)
             lease.on_release_request = self._on_release_request
-            if lease.acquire():
-                self.lease, self.gb, self.idle_flag = lease, gb, False
-                log.info("comfy lease held: %.0f GB", gb)
-            elif notes is not None:
-                notes.append("memory lease timed out; the job runs without one")
+            ok = lease.acquire()
+            with self.cond:
+                if ok:
+                    self.lease, self.gb, self.idle_flag = lease, gb, False
+                    log.info("comfy lease held: %.0f GB", gb)
+                elif notes is not None:
+                    notes.append("no memory lease (refused or timed out): the job did not wait for one")
+        finally:
+            with self.cond:
+                self.acquiring = False
+                self.cond.notify_all()
 
     def _drop(self) -> None:
         if self.lease is not None:
@@ -331,10 +346,24 @@ class _ComfyLease:
         self._release_now(f"idle for {LEASE_GRACE_S:.0f} s")
 
     def grow_to(self, gb: float) -> None:
-        """Re-lease bigger when the measured footprint says a job needs it."""
-        with self.lock:
-            if self.lease is not None and gb > self.gb * 1.15:
-                self.acquire(gb)
+        """A running job measured bigger than its lease: that memory is already in use, so
+        register the bigger lease as held (granted at once, nothing evicted) and only then drop
+        the old one. It used to drop first and wait, leaving the job unleased for minutes."""
+        with self.cond:
+            if self.lease is None or gb <= self.gb * 1.15 or self.acquiring or self.releasing:
+                return
+            old = self.lease
+        lease = MemoryLease(LEASE_NAME, gb, heartbeat_s=RELEASE_POLL_S, held=True)
+        lease.on_release_request = self._on_release_request
+        if not lease.acquire():
+            return
+        with self.cond:
+            if self.lease is old:
+                log.info("comfy lease %s -> %.0f GB (measured)", old.lease_id, gb)
+                self.lease, self.gb, self.idle_flag = lease, gb, False
+                old.release()
+            else:
+                lease.release()
 
 
 LEASE = _ComfyLease()

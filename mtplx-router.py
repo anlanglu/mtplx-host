@@ -761,30 +761,37 @@ class UsageLogger:
         USAGE_LOG_FILE.touch()
 
     def record(self, entry: UsageEntry) -> None:
-        with self._lock:
+        """Never raises: a usage line that cannot be written (a full disk) must not fail or
+        leak the request it describes (audit R3)."""
+        try:
             line = json.dumps(
                 {k: v for k, v in entry.__dict__.items() if v is not None},
                 default=str,
             )
-            with open(USAGE_LOG_FILE, "a") as f:
-                f.write(line + "\n")
-                f.flush()
-                os.fsync(f.fileno())
+            with self._lock:
+                with open(USAGE_LOG_FILE, "a") as f:
+                    f.write(line + "\n")
+                    f.flush()
+                    os.fsync(f.fileno())
+        except Exception as exc:  # noqa: BLE001
+            log.warning("usage log write failed: %s", exc)
 
     def recent(self, limit: int = 50, key_filter: str | None = None,
                days: int | None = None) -> list[dict]:
-        with self._lock:
-            try:
-                lines = USAGE_LOG_FILE.read_text().splitlines()
-            except OSError:
-                return []
+        # read without the lock: request admission records usage under it (audit R2), and a
+        # half-written last line is simply skipped below
+        try:
+            lines = USAGE_LOG_FILE.read_text().splitlines()
+        except OSError:
+            return []
 
         cutoff: float | None = None
         if days is not None:
             cutoff = time.time() - days * 86400
 
-        # We only have the last record per seq; find the latest per seq.
-        latest: dict[int, dict] = {}
+        # A request writes several lines (queued, ttft, done): keep its latest. seq restarts
+        # with the router, so a request is (seq, request_start) (audit R9).
+        latest: dict[tuple, dict] = {}
         for line in lines:
             try:
                 rec = json.loads(line)
@@ -798,10 +805,11 @@ class UsageLogger:
                 continue
             if cutoff and rec.get("request_start", 0) < cutoff:
                 continue
-            latest[seq] = rec
+            latest[(seq, round(float(rec.get("request_start") or 0), 3))] = rec
 
         # Sort by seq descending, take top N
-        entries = sorted(latest.values(), key=lambda r: r.get("seq", 0), reverse=True)
+        entries = sorted(latest.values(), key=lambda r: (r.get("request_start") or 0, r.get("seq", 0)),
+                         reverse=True)
         return entries[:limit]
 
     def summary(self, days: int = 7) -> dict:
@@ -1459,10 +1467,16 @@ class Router:
     # -- per-session serialization ---------------------------------------
 
     def session_lock(self, session_id: str) -> threading.Lock:
-        """Return the lock guarding ``session_id``, creating it on demand."""
+        """Return the lock guarding ``session_id``, creating it on demand. Idle locks are
+        dropped once there are many (audit R7: the map only grew)."""
         with self.lock:
             lock = self._session_locks.get(session_id)
             if lock is None:
+                if len(self._session_locks) > 5000:
+                    for sid, lk in list(self._session_locks.items()):
+                        if (not lk.locked() and not self.session_busy.get(sid)
+                                and not self.session_waiting.get(sid)):
+                            del self._session_locks[sid]
                 lock = threading.Lock()
                 self._session_locks[session_id] = lock
             return lock
@@ -1508,26 +1522,36 @@ class Router:
 
     def _schedule(self) -> None:
         last_health = 0.0
+        misses: dict[str, int] = {}
         while self.running:
             try:
                 start_key: str | None = None
                 start_req: Pending | None = None
                 stop_model: ModelState | None = None
 
-                with self.lock:
-                    now = time.time()
-
-                    # Occasionally verify that "ready" daemons are still alive
-                    # (a dry run starts none, so there is nothing to probe).
-                    if not self.dry_run and now - last_health > 15:
-                        last_health = now
-                        for st in self.models.values():
-                            if st.status == "ready" and not port_is_up(st.spec.port):
-                                log.warning("%s disappeared; marking stopped", st.spec.key)
+                # Occasionally verify that "ready" daemons are still alive (a dry run starts
+                # none). Probed outside the lock, and only several misses in a row (or more
+                # while it streams) mark one stopped: one slow answer used to free a busy
+                # model's memory in the ledger (audit R5).
+                if not self.dry_run and time.time() - last_health > 15:
+                    last_health = time.time()
+                    with self.lock:
+                        ready = [st for st in self.models.values() if st.status == "ready"]
+                    down = {st.spec.key for st in ready if not port_is_up(st.spec.port)}
+                    with self.lock:
+                        for st in ready:
+                            k = st.spec.key
+                            misses[k] = misses.get(k, 0) + 1 if k in down else 0
+                            if st.status == "ready" and (misses[k] >= 6 or (misses[k] >= 3 and st.active == 0)):
+                                log.warning("%s disappeared; marking stopped", k)
                                 st.status = "stopped"
                                 self.used = max(0, self.used - st.base_bytes)
                                 st.base_bytes = 0
                                 st.active = 0
+                                misses[k] = 0
+
+                with self.lock:
+                    now = time.time()
 
                     # Reclaim idle daemons only when nothing is waiting. While a
                     # request is queued, keep models up until memory is needed.
@@ -2143,7 +2167,7 @@ class KeyStore:
             self._reload()
             meta = self._keys.get(name)
         if not meta:
-            return None
+            return set()          # removed while its request was in flight: nothing (audit R4)
         grant = meta.get("classes") or list(DEFAULT_KEY_CLASSES)
         classes = {c for c in grant
                    if c in MODEL_CLASSES and c not in ADMIN_ONLY_CLASSES}
@@ -2265,20 +2289,29 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/router/models":
             self._json(200, all_models_payload())
             return
-        if path == "/router/usage":
-            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-            key_filter = qs.get("key", [None])[0]
-            days = int(qs.get("days", ["7"])[0]) if qs.get("days") else 7
-            limit = int(qs.get("limit", ["50"])[0]) if qs.get("limit") else 50
-            records = self.router.usage.recent(limit=limit, key_filter=key_filter,
-                                               days=days)
-            summary = self.router.usage.summary(days=days)
-            self._json(200, {"records": records, "summary": summary})
-            return
         if not self._authorize():
             return
+        if path == "/router/usage":
+            # behind a key (audit R2: it named every key to anyone); a key sees only its own
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            try:
+                days = max(1, min(366, int(qs.get("days", ["7"])[0])))
+                limit = max(1, min(10000, int(qs.get("limit", ["50"])[0])))
+            except ValueError:
+                self._error(400, "days and limit are whole numbers", "invalid_request_error")
+                return
+            admin = self.client_key in ("admin", "no-auth")
+            key_filter = qs.get("key", [None])[0] if admin else self.client_key
+            records = self.router.usage.recent(limit=limit, key_filter=key_filter, days=days)
+            summary = (self.router.usage.summary(days=days) if admin
+                       else {"total_requests": len(records)})
+            self._json(200, {"records": records, "summary": summary})
+            return
         if path in ("/router/status", "/status"):
-            self._json(200, self.router.status())
+            st = self.router.status()
+            if self.client_key not in ("admin", "no-auth"):
+                st["sessions"] = {"count": len(st.get("sessions") or {})}   # ids are other people's
+            self._json(200, st)
             return
         if path.startswith("/router/lease/"):
             if not self._lease_authorized():
@@ -2661,6 +2694,9 @@ class Handler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             self._error(400, "request body is not valid JSON", "invalid_request_error")
             return
+        if not isinstance(parsed, dict):
+            self._error(400, "request body must be a JSON object", "invalid_request_error")
+            return
         if strip_queue_notices(parsed):     # see QUEUE_NOTICE_RE; every path below gets the clean copy
             body = json.dumps(parsed, ensure_ascii=False).encode("utf-8")
 
@@ -2756,6 +2792,11 @@ class Handler(BaseHTTPRequestHandler):
         self._on_behalf_of(headers)
         client = self.usage_key
         session_id = session_key(headers, parsed)
+        if session_id is not None:
+            # one key's session never waits on another's (audit R7); very long ids are hashed
+            if len(session_id) > 200:
+                session_id = "sha256:" + hashlib.sha256(session_id.encode()).hexdigest()
+            session_id = f"{self.client_key}|{session_id}"
         streaming = bool(parsed.get("stream"))
         # Optional purpose tag (e.g. "enhance_prompt" from the image plugin).
         # Header lookup is case-insensitive (clients are free to capitalize);
@@ -2807,6 +2848,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._error(503, message, "session_busy_timeout")
                 return
 
+        enqueued = None
         try:
             # Re-check after the session wait: the queue can fill while a
             # turn waits for its predecessor.
@@ -2825,6 +2867,7 @@ class Handler(BaseHTTPRequestHandler):
                                       ("jobclass", jobclass_hdr)) if v}
             req = self.router.enqueue(key, tokens, body, backend, headers, client,
                                       provider=provider, model_id=spec.model_id, meta=tags)
+            enqueued = req
             req.meta.update(
                 est_prompt=prompt, est_output=output, ctx_limit=spec.context,
                 images=count_images(parsed),
@@ -2894,6 +2937,10 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 self.router.release(req)
         finally:
+            # any way out (an exception included) gives the slot back: cancel() does nothing
+            # after a release, and drops a request still queued or admitted (audit R3)
+            if enqueued is not None:
+                self.router.cancel(enqueued)
             if session_lease is not None:
                 self.router.release_session(session_id, session_lease)
 
@@ -3010,7 +3057,7 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     self.wfile.write(b": queued\n\n")
                     self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError):
+            except OSError:           # any socket error, not only these two (audit R3)
                 self.router.cancel(req)
                 return False
 
@@ -3180,6 +3227,7 @@ class Handler(BaseHTTPRequestHandler):
 
         conn = None
         first_chunk = True
+        started = False
         output_tokens = 0
         tap: dict = {}
         try:
@@ -3199,6 +3247,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
             self.end_headers()
             self.close_connection = True
+            started = True
 
             reader = getattr(resp, "read1", resp.read)
             while True:
@@ -3227,13 +3276,13 @@ class Handler(BaseHTTPRequestHandler):
                         content = msg.get("content", "")
                         if content:
                             output_tokens += len(content.split())
-                except (json.JSONDecodeError, UnicodeDecodeError):
+                except Exception:          # counting only; never break the reply (audit R11)
                     pass
         except (BrokenPipeError, ConnectionResetError):
             log.info("client disconnected from %s", spec.key)
         except Exception as exc:  # noqa: BLE001
             log.warning("proxy to %s failed: %s", spec.key, exc)
-            if not self.wfile.closed:
+            if not started and not self.wfile.closed:
                 try:
                     self._error(502, f"backend {spec.model_id} error: {exc}", "upstream_error")
                 except Exception:
@@ -4239,7 +4288,9 @@ def _keys_selftest() -> int:
     save_keys({"Owner": {"hash": hash_key(OWNER), "classes": list(mtplx_keys.GRANTABLE), "approver": True},
                "Friend": {"hash": hash_key(FRIEND), "classes": ["unrestricted", "testing"]}})
     kr = mtplx_keys.Keys(KEYS_FILE, rekey=connections_rekey)
-    H = type("KeysTestHandler", (Handler,), {"require_auth": True, "key_store": KeyStore(ADMIN), "keys": kr})
+    test_router = Router(dry_run=True, adopt=False)        # never started: status and usage only
+    H = type("KeysTestHandler", (Handler,), {"require_auth": True, "key_store": KeyStore(ADMIN), "keys": kr,
+                                             "router": test_router})
     srv = RouterHTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     n = 0
@@ -4307,6 +4358,28 @@ def _keys_selftest() -> int:
         ids = [x["id"] for x in ml.get("data", [])]
         ok(st == 200 and ids and http("GET", "/mtplx-qwen4/v1/models", FRIEND)[0] == 200
            and http("GET", "/mtplx-qwen4/metrics", FRIEND)[0] == 404, "the model list still answers; engine pages do not")
+        # usage behind a key, and each key sees only its own (audit R2); one line per request (R9)
+        t0 = time.time()
+        for seq, who, start in ((1, "Friend", t0 - 30), (1, "Owner", t0 - 20), (2, "Owner", t0 - 10)):
+            test_router.usage.record(UsageEntry(seq=seq, key=who, provider="p", model_id="m", status="done",
+                                                client="c", request_start=start, total_tokens=5))
+        ok(http("GET", "/router/usage")[0] == 401, "usage needs a key")
+        st, u = http("GET", "/router/usage", FRIEND)
+        ok(st == 200 and [r["key"] for r in u["records"]] == ["Friend"] and "by_key" not in u["summary"],
+           "a key sees only its own usage: %s" % u)
+        st, u = http("GET", "/router/usage", ADMIN)
+        bk = u.get("summary", {}).get("by_key", {})
+        ok(st == 200 and bk.get("Friend") == 1 and bk.get("Owner") == 2,
+           "the admin sees all, a restarted seq not merged: %s" % u.get("summary"))
+        ok(http("GET", "/router/usage?days=abc", ADMIN)[0] == 400, "a bad number is a 400, not a dropped connection")
+        # a body that is not an object (audit R6); session ids only for the admin (R7)
+        ok(http("POST", "/v1/chat/completions", FRIEND, [])[0] == 400, "a JSON array body is refused with 400")
+        with test_router.lock:
+            test_router.session_busy["Owner|ses_secret"] = 1
+        st, sv = http("GET", "/router/status", FRIEND)
+        ok(st == 200 and sv["sessions"] == {"count": 1}, "other keys see only how many sessions, no ids")
+        ok("Owner|ses_secret" in http("GET", "/router/status", ADMIN)[1]["sessions"], "the admin sees them")
+        ok(H.key_store.allowed_models("Nobody") == set(), "a key with no entry may use nothing (audit R4)")
         ok(http("GET", "/v1/key", FRIEND)[1]["approver"] is False, "others are not")
         ok(http("POST", "/v1/key-requests/%s/approve" % rid, FRIEND, {})[0] == 403, "a non-approver cannot approve")
         ok(http("POST", "/v1/key-requests/%s/approve" % rid, OWNER, {"classes": []})[0] == 400,
@@ -4572,7 +4645,9 @@ def _cmd_key(args: argparse.Namespace) -> int:
             return 1
         keys.pop(args.name)
         save_keys(keys)
-        print(f"revoked {args.name}")
+        # never handed to someone else later: chat jobs and usage are kept by name (audit J5)
+        mtplx_keys.Keys(KEYS_FILE).retire(args.name)
+        print(f"revoked {args.name} (the name stays reserved)")
         return 0
 
     if action in ("disable", "enable"):
@@ -4626,6 +4701,11 @@ def _cmd_key(args: argparse.Namespace) -> int:
         return 0
 
     # add
+    if args.name.lower() in mtplx_keys.RESERVED or not mtplx_keys.name_ok(args.name):
+        # "admin" here would be treated as the admin key everywhere (audit R8)
+        print(f"{args.name!r} cannot be a key name (reserved, or not 1-40 plain characters)",
+              file=sys.stderr)
+        return 1
     if args.name in keys and not args.force:
         print(f"key {args.name} already exists; rm it first or pass --force", file=sys.stderr)
         return 1
@@ -4669,7 +4749,7 @@ def main(argv: list[str] | None = None) -> int:
                    default=float(os.environ.get("MTPLX_CHAT_JOB_RETENTION_H", "48")),
                    help="delete finished background chat jobs this long after they finish")
     s.add_argument("--chat-job-grace", type=float,
-                   default=float(os.environ.get("MTPLX_CHAT_JOB_GINA_S", "60")),
+                   default=float(os.environ.get("MTPLX_CHAT_JOB_GRACE_S", "60")),
                    help="a real chat waits this long behind background chat jobs before they yield")
     s.add_argument("--chat-job-reconnect", type=float,
                    default=float(os.environ.get("MTPLX_CHAT_JOB_RECONNECT_S", "120")),

@@ -3,10 +3,12 @@
 
 The bank stores, per cached conversation prefix, its token ids (which decode
 back to the prompt text) and the model's attention state for them. Entries
-older than --ttl-hours (default 48, by last access) are deleted. If no entry
-is left the blob store is emptied too; with live entries the shared blobs are
-kept (they are content-addressed and shared between entries), and the next run
-removes them once the last entry referencing them expires.
+older than --ttl-hours (default 48, by last access) are deleted. Blobs are
+content-addressed and shared between entries: one is deleted when it was last
+written before the cutoff and no remaining entry's files mention its name (it
+used to be only when no entry at all was left, so a daily user's old blobs
+stayed forever: audit 2026-12-11, J4). A blob written during the run is never
+old enough, so an entry saved meanwhile keeps its blobs (J10).
 
 It also deletes the model servers' generated-reply debug files
 (~/.mtplx/metrics/gen/chatcmpl-*.txt, the text of recent answers) older than
@@ -84,8 +86,13 @@ def main() -> int:
     db = bank / "manifest.sqlite"
     cutoff = time.time() - a.ttl_hours * 3600
     gen = Path(a.gen_dir)
-    stale = [f for f in gen.glob("chatcmpl-*.txt") if f.stat().st_mtime < cutoff] \
-        if gen.is_dir() else []
+    stale = []
+    for f in (gen.glob("chatcmpl-*.txt") if gen.is_dir() else []):
+        try:
+            if f.stat().st_mtime < cutoff:
+                stale.append(f)
+        except FileNotFoundError:            # removed meanwhile: one file never stops the run (J11)
+            pass
     print(f"{len(stale)} expired reply files")
     if not a.dry_run:
         for f in stale:
@@ -111,16 +118,57 @@ def main() -> int:
                 shutil.rmtree(p, ignore_errors=True)
             con.execute("delete from entries where entry_id = ?", (entry_id,))
         con.commit()
-        if left == 0 and old:
-            blobs = bank / "blobs"
-            if blobs.is_dir():
-                shutil.rmtree(blobs, ignore_errors=True)
-                blobs.mkdir(mode=0o700)
+        live_dirs = [bank / d for (d,) in con.execute(
+            "select entry_dir from entries where last_access_s >= ?", (cutoff,)).fetchall()]
+        n, size = prune_blobs(bank / "blobs", live_dirs, cutoff)
+        print(f"{n} unreferenced old blobs deleted ({size / 1e9:.1f} GB)")
+        if old:
             con.execute("vacuum")
-            print("bank empty: blob store cleared")
     finally:
         con.close()
     return 0
+
+
+def prune_blobs(blobs, live_dirs, cutoff):
+    """Delete blobs last written before cutoff that no live entry's files mention."""
+    old = {}
+    if not blobs.is_dir():
+        return 0, 0
+    for dirpath, _dirs, files in os.walk(str(blobs), followlinks=False):
+        for name in files:
+            path = os.path.join(dirpath, name)
+            try:
+                st = os.lstat(path)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(st.st_mode) and st.st_mtime < cutoff:
+                old[path] = (name.split(".")[0].encode(), st.st_size)
+    if not old:
+        return 0, 0
+    wanted = set()
+    stems = {stem for stem, _ in old.values() if len(stem) >= 8}
+    for d in live_dirs:
+        for dirpath, _dirs, files in os.walk(str(d), followlinks=False):
+            for name in files:
+                try:
+                    with open(os.path.join(dirpath, name), "rb") as fh:
+                        data = fh.read(64 << 20)
+                except OSError:
+                    continue
+                wanted.update(s for s in stems if s in data)
+                if len(wanted) == len(stems):
+                    break
+    n = size = 0
+    for path, (stem, sz) in old.items():
+        if stem in wanted or len(stem) < 8:      # referenced, or a name too short to search for
+            continue
+        try:
+            os.unlink(path)
+            n += 1
+            size += sz
+        except FileNotFoundError:
+            pass
+    return n, size
 
 
 if __name__ == "__main__":

@@ -46,7 +46,7 @@ from pathlib import Path
 
 from mtplx_access import may_use
 import mtplx_vault as vault
-from mtplx_lease import MemoryLease
+from mtplx_lease import MemoryLease, wait_flock
 
 log = logging.getLogger("mtplx-3d")
 
@@ -380,19 +380,10 @@ class JobStore:
         return None
 
     def _acquire_mlx_lock(self, job_id: str) -> object | None:
-        deadline = time.time() + LOCK_WAIT_TIMEOUT_S
-        while True:
-            fh = open(MLX_LOCK_FILE, "a+")
-            try:
-                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return fh
-            except OSError:
-                fh.close()
-                if time.time() >= deadline:
-                    return None
-                log.info("job %s: waiting for MLX lock (another generation "
-                         "job running)", job_id)
-                time.sleep(30)
+        """Take the host-wide MLX lock, waiting up to LOCK_WAIT_TIMEOUT_S (woken as soon as
+        it is free: mtplx_lease.wait_flock). Returns the open lock file (caller must release),
+        or None on timeout."""
+        return wait_flock(MLX_LOCK_FILE, LOCK_WAIT_TIMEOUT_S, f"job {job_id}")
 
     def run(self, data: dict) -> None:
         job_id = data["job_id"]
@@ -474,11 +465,33 @@ class JobStore:
                  time.time() - float(data.get("created", time.time())))
 
     def worker(self) -> None:
+        """One job at a time, for ever: nothing a job does (a full disk while recording its
+        status included) may end this thread, or every later job waits for good while /health
+        still says ok (audit 2026-12-11, M5)."""
         while True:
-            job_id = self.next_job()
-            data = self.load(job_id)
-            if data is None or data.get("status") != "queued":
-                self.finish()
+            job_id = None
+            try:
+                job_id = self.next_job()
+                data = self.load(job_id)
+                if data is None or data.get("status") != "queued":
+                    continue
+                data["status"] = "running"
+                self.store(data)
+                self.run(data)
+            except Exception:  # noqa: BLE001 — keep the worker alive
+                log.exception("job %s: unexpected worker error", job_id)
+                try:
+                    cur = self.load(job_id) if job_id else None
+                    if cur and cur.get("status") not in ("cancelled", "done", "failed"):
+                        cur["status"] = "failed"
+                        cur["error"] = "internal service error"
+                        self.store(cur)
+                except Exception:  # noqa: BLE001
+                    log.exception("job %s: could not record the failure", job_id)
+                time.sleep(1.0)
+            finally:
+                if job_id is not None:
+                    self.finish()
                 continue
             data["status"] = "running"
             self.store(data)
@@ -623,7 +636,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Connection", "close")
                 self.end_headers()
                 self.wfile.write(raw)
-                if self.client_key == owner:
+                if self.client_key == data.get("key"):   # `owner` was never defined (audit M9)
                     vault.mark_downloaded(self.store, job_id)
                 self.close_connection = True
                 return

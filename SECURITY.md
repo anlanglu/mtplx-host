@@ -125,6 +125,7 @@ sign-in, results as host file paths, prompts in plain manifests), so
 | Sealing | When a job finishes, its result files and its settings (prompt, executed graph, notes) are sealed to the owner's key (MTXV1, same as above) in `~/.mtplx/comfy-jobs/<id>/`. The kit's plain copies are deleted: its `outputs/` and `runs/` files, ComfyUI's `output/` and `temp/` files for the job, and the images uploaded into ComfyUI's `input/`. The kit's job record in memory keeps handles, never paths. |
 | Downloads | `GET /v1/jobs/<id>/files/<file>` (Bearer) streams the decrypted file; the `fetch_output` tool returns small images inline; the client plugin's `comfy_download` saves them on the user's machine and `comfy_upload` sends inputs. The admin key gets 403. |
 | Lifetime | Deleted 48 h after the job finished, or 1 h after the owner's last download (the vault rules). A restart marks jobs that were running as failed. |
+| Owner only | Image sequences and processing chains (`run_image_sequence`, `run_processing_chain` and their status, pause, resume, export and fork) and `mix_video_audio`: their runs are shared by everyone and their workers skip this wrapper (no owner, lease or sealing), so only the admin key may use them (audit 2026-12-11, M2, M4, M8). A non-admin `node_overrides` may not set a file input, and the file loaders' schema (which lists everyone's uploads) is not shown (M3). |
 
 Not protected, as for every job: while a job is queued or running its prompt and
 pictures are plain (in memory, in ComfyUI's `input/` and `output/` folders), and
@@ -322,7 +323,10 @@ cancelled and discarded (nothing partial is stored); "stop" cancels at once.
       level, and the gateway re-checks the level on every call (`forward_info(..., model=)`),
       refusing a connection switched off for the task's model.
     - *read*: `tools/list` keeps only read-only tools (the server's `readOnlyHint`, else
-      the tool name), and other `tools/call` is refused before it leaves the host.
+      the tool name), and other `tools/call` is refused before it leaves the host. Only
+      `initialize`, `ping`, notifications, `tools/list` and those tool calls get through; a call
+      made before the tool list was seen is refused, and a batch with a refused call is answered
+      whole (audit 2026-12-11, A1, A7, A8).
     - *full*: everything passes, and the agent is told to act only when the person's own
       message clearly asks.
   - **Public internet only.** Every request the host makes for a connection (probe,

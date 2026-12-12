@@ -163,10 +163,17 @@ def derive_resume_key(session: str, body: dict) -> str:
 
 def _write_private(path: Path, data: bytes) -> None:
     tmp = path.with_name(path.name + ".tmp")
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "wb") as fh:
-        fh.write(data)
-    tmp.replace(path)
+    try:
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        tmp.replace(path)
+    except BaseException:
+        try:                         # never leave a half-written plain copy (audit J3)
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def _sse(payload: bytes, index: Optional[int] = None) -> bytes:
@@ -347,6 +354,10 @@ class ChatJobs:
             pub = data.get("pub")
             if vault.AVAILABLE and pub:
                 vault.seal_dir(job_dir, pub)
+                if vault.drop_plaintext(job_dir) and data["status"] == "done":
+                    data["status"] = "failed"                 # audit J3: never done but unsealed
+                    data["error"] = "the reply could not be stored sealed"
+                data.setdefault("sealed_at", time.time())    # read_artifact: no plain leftovers
         self._write_meta(data)
 
     def public_view(self, data: dict, live: Optional[dict] = None) -> dict:
@@ -416,8 +427,6 @@ class ChatJobs:
             req = dict(body)
             req["stream"] = True
             fwd = {k: v for k, v in headers.items() if k.lower() in FORWARD_HEADERS}
-            _write_private(job_dir / REQUEST_FILE,
-                           json.dumps({"body": req, "headers": fwd}).encode())
             data = {
                 "id": job_id, "owner": owner, "pub": vault.pub_for(raw_key),
                 "status": "queued", "model": model_id, "created": time.time(),
@@ -430,7 +439,9 @@ class ChatJobs:
             session = session_of(headers)
             if session:
                 data["session"] = session
-            self._write_meta(data)
+            self._write_meta(data)                 # first: see prune for a folder without one
+            _write_private(job_dir / REQUEST_FILE,
+                           json.dumps({"body": req, "headers": fwd}).encode())
             live = {"chars": 0, "attempts": 0, "cancel": threading.Event(),
                     "conn": None, "sock": None, "done": threading.Event(),
                     "mode": mode, "model_key": model_key, "owner": owner,
@@ -440,7 +451,7 @@ class ChatJobs:
                     "attached": 1 if mode == "resumable" else 0,
                     "promoted": False, "waited": 0.0, "preempts": 0,
                     "preempt": False, "phase": "waiting", "started": 0.0,
-                    "buf": [], "buf_bytes": 0, "epoch": 0, "finished": False,
+                    "buf": [], "buf_bytes": 0, "epoch": 0, "finished": False, "overflow": False,
                     "cond": threading.Condition()}
             self.live[job_id] = live
         t = threading.Thread(target=self._run, args=(job_id, raw_key),
@@ -547,7 +558,9 @@ class ChatJobs:
 
     def _preempt(self, jid: str) -> None:
         live = self.live.get(jid)
-        if live is None:
+        if live is None or live.get("conn") is None:
+            # nothing in flight (waiting at the gate, or the router still lists a request this
+            # job already gave up): flagging it would throw away its next reply (audit J1)
             return
         log.info("chat job %s yields to a waiting chat (preemption %d)",
                  jid, live["preempts"] + 1)
@@ -590,26 +603,35 @@ class ChatJobs:
 
     def _finish(self, job_id: str, status: str, error: str = "",
                 completion: Optional[dict] = None) -> None:
-        with self.lock:
-            data = self.load(job_id)
-            if data is None:
-                return
-            job_dir = self._dir(job_id)
-            if data["status"] in TERMINAL:      # e.g. cancelled while running
-                return
-            if completion is not None:
-                _write_private(job_dir / RESULT_FILE,
-                               json.dumps(completion).encode())
-                if completion.get("usage"):
+        """Always ends the job in memory, even when storing fails (a full disk): it used to
+        leave it "running" forever, counting toward the limits (audit J2). A job whose files
+        could not be written stays "running" on disk until prune fails it."""
+        try:
+            with self.lock:
+                data = self.load(job_id)
+                if data is None or data["status"] in TERMINAL:   # e.g. cancelled while running
+                    return
+                job_dir = self._dir(job_id)
+                if completion is not None:
+                    try:
+                        _write_private(job_dir / RESULT_FILE, json.dumps(completion).encode())
+                    except OSError as exc:
+                        status, error, completion = "failed", f"could not store the reply: {exc}", None
+                if completion is not None and completion.get("usage"):
                     data["usage"] = {k: completion["usage"].get(k) for k in
                                      ("prompt_tokens", "completion_tokens",
                                       "total_tokens")
                                      if isinstance(completion["usage"].get(k), int)}
-            data["status"] = status
-            if error:
-                data["error"] = error[:300]
-            self.store(data)
-            live = self.live.pop(job_id, None)
+                data["status"] = status
+                if error:
+                    data["error"] = error[:300]
+                try:
+                    self.store(data)
+                except Exception:  # noqa: BLE001
+                    log.exception("chat job %s: could not record that it %s", job_id, status)
+        finally:
+            with self.lock:
+                live = self.live.pop(job_id, None)
         if live is not None:
             with live["cond"]:
                 live["finished"] = True
@@ -661,6 +683,7 @@ class ChatJobs:
         with live["cond"]:
             live["buf"] = []
             live["buf_bytes"] = 0
+            live["overflow"] = False
             live["epoch"] += 1
             live["chars"] = 0
             live["cond"].notify_all()
@@ -669,6 +692,7 @@ class ChatJobs:
         """One loopback request. -> (outcome, detail, completion)."""
         parsed = urllib_parse(self.router_url)
         conn = http.client.HTTPConnection(parsed[0], parsed[1], timeout=7200)
+        live["preempt"] = False                # a flag from an earlier attempt is not for this one
         live["conn"] = conn
         asm = Assembler()
         live["started"] = 0.0
@@ -687,6 +711,12 @@ class ChatJobs:
             # getresponse() drops conn.sock for close-delimited replies, so
             # keep our own handle: cancel/preempt shut it down to unblock us.
             live["sock"] = conn.sock
+            if live["cancel"].is_set() or live["preempt"]:
+                # it came while the request was being sent, before there was a socket (audit J8)
+                try:
+                    conn.sock.shutdown(socket.SHUT_RDWR)
+                except (OSError, AttributeError):
+                    pass
             resp = conn.getresponse()
             if resp.status != 200:
                 raw = resp.read()
@@ -702,6 +732,8 @@ class ChatJobs:
             error = None
             saw_done = False
             while True:
+                if live["cancel"].is_set():
+                    break
                 line = resp.readline()
                 if not line:
                     break
@@ -731,9 +763,13 @@ class ChatJobs:
                     if live["buf_bytes"] < MAX_BUFFER_BYTES:
                         live["buf"].append(data)
                         live["buf_bytes"] += len(data)
-                        live["cond"].notify_all()
+                    else:
+                        live["overflow"] = True       # live readers are told (audit J6)
+                    live["cond"].notify_all()
             if live["cancel"].is_set():
                 return "fail", "cancelled", None
+            if (saw_done or asm.finish is not None) and not error and asm.saw_delta:
+                return "done", "", asm.completion()    # finished: a late preempt does not undo it
             if live["preempt"]:
                 return "preempt", "", None
             if error:
@@ -781,17 +817,23 @@ class ChatJobs:
         if it has finished. Only the owner may read content. While a reader is
         attached the job counts as foreground. ``counted`` = the caller already
         registered as a reader at submit time (resumable mode)."""
-        data = self.load(job_id)
+        live = self.live.get(job_id)            # first: a job finishing now has stored its result
+        data = self.load(job_id)                # before it left self.live (audit J7)
         if data is None or data.get("owner") != owner:
             raise JobError(404, "unknown job (it may have expired)", "not_found")
-        live = self.live.get(job_id)
+        if live is not None and vault.AVAILABLE and data.get("pub") \
+                and vault.pub_for(raw_key) != data["pub"]:
+            # a key with the same name is not the same key (a removed name handed out again:
+            # audit J5); the stream is the job's content
+            raise JobError(404, "unknown job (it may have expired)", "not_found")
         if live is None:
             for frame in self._finished_frames(job_id, data, raw_key, with_ids):
                 yield frame
             return
-        if not counted:
-            live["attached"] += 1
-        live["detached_at"] = None
+        with live["cond"]:                      # the reaper reads these under the same lock (J9)
+            if not counted:
+                live["attached"] += 1
+            live["detached_at"] = None
         idx = max(0, int(start))
         epoch = live["epoch"]
         try:
@@ -802,6 +844,8 @@ class ChatJobs:
                         state = "restarted"
                     elif idx < len(live["buf"]):
                         frames = live["buf"][idx:idx + 64]
+                    elif live.get("overflow"):
+                        state = "overflow"
                     elif live["finished"]:
                         state = "finished"
                     else:
@@ -826,11 +870,19 @@ class ChatJobs:
                         "message": "the job was restarted; reconnect to read "
                                    "it again", "type": "job_restarted"}}).encode())
                     return
+                if state == "overflow":
+                    # past what is kept for live readers: the whole reply is in the result
+                    yield _sse(json.dumps({"error": {
+                        "message": "the reply is too long to stream; read it from "
+                                   f"/v1/chat/jobs/{job_id}/result when it finishes",
+                        "type": "job_reply_too_long"}}).encode())
+                    return
                 break
         finally:
-            live["attached"] = max(0, live["attached"] - 1)
-            if live["attached"] == 0:
-                live["detached_at"] = time.time()
+            with live["cond"]:
+                live["attached"] = max(0, live["attached"] - 1)
+                if live["attached"] == 0:
+                    live["detached_at"] = time.time()
         final = self.load(job_id) or data
         if final.get("status") == "done":
             yield b"data: [DONE]\n\n"
@@ -865,9 +917,10 @@ class ChatJobs:
         """A reader that was counted at submit time never started reading."""
         live = self.live.get(job_id)
         if live is not None:
-            live["attached"] = max(0, live["attached"] - 1)
-            if live["attached"] == 0:
-                live["detached_at"] = time.time()
+            with live["cond"]:
+                live["attached"] = max(0, live["attached"] - 1)
+                if live["attached"] == 0:
+                    live["detached_at"] = time.time()
 
     def mark_consumed(self, job_id: str) -> None:
         """A resumable job's reader received the whole reply: start the short
@@ -1021,12 +1074,15 @@ class ChatJobs:
         for jid, live in list(self.live.items()):
             if live.get("mode") != "resumable" or live.get("keep"):
                 continue
-            gone = live.get("detached_at")
-            if live["attached"] == 0 and gone is not None \
-                    and now - gone > self.reconnect_s and not live["cancel"].is_set():
-                log.info("chat job %s abandoned (no reader for %.0f s); cancelling",
-                         jid, now - gone)
-                self._stop(live, "abandoned: the client did not reconnect")
+            with live["cond"]:                 # a reader attaching now is seen (audit J9)
+                gone = live.get("detached_at")
+                stop = (live["attached"] == 0 and gone is not None
+                        and now - gone > self.reconnect_s and not live["cancel"].is_set())
+                if stop:
+                    log.info("chat job %s abandoned (no reader for %.0f s); cancelling",
+                             jid, now - gone)
+                    self._stop(live, "abandoned: the client did not reconnect")
+            if stop:
                 reaped.append(jid)
         return reaped
 
@@ -1060,9 +1116,10 @@ class ChatJobs:
             d = self.load(name)
             path = self.root / name
             if d is None:
-                # No readable job.json: an interrupted submit. Leave it a day.
+                # No readable job.json: an interrupted submit (job.json is written first,
+                # so at most an empty folder). Gone after an hour.
                 try:
-                    if now - path.stat().st_mtime > 86400:
+                    if now - path.stat().st_mtime > 3600:
                         shutil.rmtree(str(path), ignore_errors=True)
                         removed += 1
                 except OSError:

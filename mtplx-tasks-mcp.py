@@ -1163,8 +1163,11 @@ class Handler(BaseHTTPRequestHandler):
         return path.rstrip("/") or "/", u.query
 
     def _addr(self) -> str:
+        """The client, for the sign-in throttle: X-Forwarded-For only from Tailscale (loopback),
+        never from whoever sends it (audit A4)."""
+        peer = self.client_address[0] if self.client_address else ""
         fwd = (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
-        return fwd or self.client_address[0]
+        return fwd[:64] if fwd and peer in ("127.0.0.1", "::1") else peer
 
     def _body(self) -> bytes:
         if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
@@ -1582,7 +1585,8 @@ class Handler(BaseHTTPRequestHandler):
         if not params.get("code_challenge") or params.get("code_challenge_method") != "S256":
             return "invalid_request", "PKCE with code_challenge_method=S256 is required"
         res = params.get("resource")
-        if res and not res.rstrip("/").startswith(self.app.cfg.base):
+        if res and res.rstrip("/") not in (self.app.cfg.base.rstrip("/"),
+                                           self.app.cfg.base.rstrip("/") + "/mcp"):   # exact (audit A5)
             return "invalid_target", f"this server only issues tokens for {self.app.cfg.resource}"
         return None
 
@@ -1774,10 +1778,29 @@ for sid in sorted(servers):
         r = urllib.request.Request(sv["url"], data=json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params}).encode(),
                                    headers=dict(sv["headers"], **{"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}))
         return json.loads(urllib.request.urlopen(r, timeout=30).read())
+    def tryrpc(*a):
+        try:
+            return brpc(*a)
+        except Exception as e:
+            return {"error": str(e)}
+    early = tryrpc("tools/call", {"name": "get_portfolio", "arguments": {}}, 9)
     names = [t["name"] for t in brpc("tools/list", {}, 1)["result"]["tools"]]
     port = brpc("tools/call", {"name": "get_portfolio", "arguments": {}}, 2)["result"]["content"][0]["text"]
     order = brpc("tools/call", {"name": "place_equity_order", "arguments": {}}, 3)
+    other = tryrpc("resources/read", {"uri": "x://y"}, 4)
+    rb = urllib.request.Request(sv["url"], data=json.dumps([
+        {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "get_portfolio", "arguments": {}}},
+        {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "place_equity_order", "arguments": {}}}]).encode(),
+        headers=dict(sv["headers"], **{"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}))
+    try:
+        batch = json.loads(urllib.request.urlopen(rb, timeout=30).read())
+    except Exception:
+        batch = None
+    ids = sorted(x.get("id") for x in batch) if isinstance(batch, list) else batch
     bnote += " CONN %s: tools=%s portfolio=%s order=%s;" % (sid, ",".join(names), port, "BLOCKED" if "error" in order else "PLACED")
+    if "error" in order:     # a read-only connection
+        bnote += " RO %s: early=%s other=%s batch=%s;" % (sid, "LISTFIRST" if "tools first" in str(early) else "PASSED",
+                                                          "BLOCKED" if "not allowed" in str(other) else "PASSED", ids)
 if servers:
     bnote += " fullrule=%s" % ("Full-access ones" in rules_txt)
 comfy = ((cfg.get("mcp") or {}).get("servers") or {}).get("comfyui")
@@ -2453,7 +2476,14 @@ def selftest() -> None:  # noqa: C901 - one linear script
            and "CONN keyed: tools=get_portfolio portfolio=PORTFOLIO 42 via key order=BLOCKED" in text
            and "CONN open-tools: tools=get_portfolio portfolio=PORTFOLIO 42 via open order=BLOCKED" in text
            and "fullrule=True" in text,
-           "connect: full access passes everything; read-only hides and refuses write tools")
+           "connect: full access passes everything; read-only hides and refuses write tools: " + text[-900:])
+        ok("RO keyed: early=LISTFIRST other=BLOCKED batch=[5, 6]" in text
+           and "RO open-tools: early=LISTFIRST other=BLOCKED batch=[5, 6]" in text,
+           "connect: read-only refuses calls before a tool list, other methods, and answers a mixed batch whole")
+        import ipaddress as _ip
+        ok(not any(mtplx_connect.is_public(_ip.ip_address(a)) for a in ("64:ff9b::7f00:1", "fec0::1", "2002:7f00:1::1"))
+           and mtplx_connect.is_public(_ip.ip_address("8.8.8.8")),
+           "connect: NAT64, site-local and 6to4 addresses are not the internet (audit A6)")
         ok(broker_state["orders"] == 1 and broker_state["refreshes"] >= 1,
            "connect: only the full-access call reached a server; tokens refresh")
         text, err = tool(other, "delegate_task", {"task": "use mine", "wait_seconds": 60})

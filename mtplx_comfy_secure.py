@@ -78,7 +78,20 @@ MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 INLINE_MAX_MB = 8
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".avif"}
 OPEN_PATHS = ("/health", "/v1/queue")          # no key: names and ages only
-INFRA_TOOLS = {"start_comfyui", "stop_comfyui", "unload_models", "inspect_gguf"}
+INFRA_TOOLS = {"start_comfyui", "stop_comfyui", "unload_models", "inspect_gguf",
+               # Image sequences and processing chains run in detached workers that skip this
+               # wrapper (no owner, no lease, no sealing) and their runs are shared by everyone,
+               # so they are the owner's only (audit 2026-12-11, M2 and M4). Their registered
+               # definitions (list_*, inspect_processing_chain) stay open.
+               "run_image_sequence", "get_image_sequence_status", "pause_image_sequence",
+               "resume_image_sequence", "export_image_sequence", "run_processing_chain",
+               "get_processing_chain_status", "pause_processing_chain", "resume_processing_chain",
+               "fork_processing_chain",
+               # writes its result to the kit's shared outputs folder in the clear (M8)
+               "mix_video_audio"}
+# Inputs that name a file ComfyUI loads: a non-admin override could pick another person's upload
+# from the shared input folder (audit M3)
+FILE_WIDGETS = {"image", "images", "video", "file", "audio", "upload", "filename", "path", "mask"}
 JOB_ID_TOOLS = {"get_job_status", "wait_for_job", "cancel_job", "resume_finishing"}
 HANDLE_RE = re.compile(r"^(job|upload):([A-Za-z0-9-]{4,40})/([^/\\]{1,200})$")
 SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -424,6 +437,23 @@ def _check_arg_paths(obj, c: "Caller") -> None:
                               "and pass its upload: handle, or pass a job: handle")
 
 
+def _check_overrides(tool: str, kwargs: dict) -> None:
+    """Non-admin: no node override may pick a file input, and the file loaders' schema (whose
+    choices list everyone's uploads in ComfyUI's shared input folder) is not shown (audit M3)."""
+    ov = kwargs.get("node_overrides")
+    if isinstance(ov, dict):
+        for node, widgets in ov.items():
+            for w in (widgets or {}) if isinstance(widgets, dict) else ():
+                if str(w).lower() in FILE_WIDGETS:
+                    raise SecureError(f"node_overrides may not set the file input {w!r} (node "
+                                      f"{node}): pass your file as an upload: handle instead")
+    if tool == "get_node_info":
+        cls = str(kwargs.get("class_type") or "")
+        if cls.lower().startswith("load") or "upload" in cls.lower():
+            raise SecureError(f"{cls}: the file loaders' details are not shown on this shared "
+                              "host (they list other people's files)")
+
+
 # --------------------------------------------------------------------------- sealing at finish
 
 def _safe(name: str) -> str:
@@ -463,6 +493,17 @@ def finish_job(server, job: dict) -> None:
         _finish_job(server, job)
     except Exception:  # noqa: BLE001
         log.exception("sealing job %s failed", job.get("job_id"))
+
+
+def _graph_names(graph) -> set:
+    """Every string input in a ComfyUI API graph (file names among them)."""
+    out = set()
+    if isinstance(graph, dict):
+        for node in graph.values():
+            for v in ((node or {}).get("inputs") or {}).values() if isinstance(node, dict) else ():
+                if isinstance(v, str):
+                    out.add(v)
+    return out
 
 
 def _finish_job(server, job: dict) -> None:
@@ -531,6 +572,22 @@ def _finish_job(server, job: dict) -> None:
     for name in getattr(_current, "uploads", []):
         _unlink(server.COMFY_DIR / "input" / name)
     _current.uploads = []
+    # files the kit staged into ComfyUI's input folder itself (videos copied for a refine, a
+    # frame extract or a post-process) and named in the job's graph, and audio receipts written
+    # while it ran: plain copies the upload list never saw (audit M8)
+    inp = server.COMFY_DIR / "input"
+    for name in _graph_names(job.get("executed_graph") or job.get("_graph")):
+        if name.startswith("agent_") and "/" not in name and "\\" not in name:
+            _unlink(inp / name)
+    t0 = float(job.get("t0") or 0)
+    for base in {Path(str(server.OUTPUT_DIR)), server.TOOLS_DIR / "outputs"}:
+        if t0 and base.is_dir():
+            for f in base.rglob("*.audio.json"):
+                try:
+                    if f.stat().st_mtime >= t0 - 1:
+                        _unlink(f)
+                except OSError:
+                    pass
     for tmp in job.get("_tmp_inputs") or []:
         shutil.rmtree(tmp, ignore_errors=True)
     job["_tmp_inputs"] = []
@@ -608,8 +665,11 @@ def sweep_startup(server) -> None:
         for d in JOBS_ROOT.iterdir():
             if d.is_dir() and not d.name.startswith("_"):
                 meta = _meta(d.name)
-                if meta and meta.get("status") in (None, "queued"):
-                    meta.update(status="error", finished=time.time(), note="interrupted by a restart")
+                # "failed", not "error": the vault only expires done/failed/cancelled jobs, so
+                # "error" ones (and their folders) were kept for ever (audit M10)
+                if meta and meta.get("status") in (None, "queued", "error"):
+                    meta.update(status="failed", finished=meta.get("finished") or time.time(),
+                                note="interrupted by a restart")
                     _write_json(d / "job.json", meta)
 
 
@@ -646,8 +706,10 @@ def _wrap(server, name: str, fn):
             mapped = _map_handles(kwargs, c)
             if not c.admin:
                 _check_arg_paths(mapped, c)
+                _check_overrides(name, mapped)
             return mapped
         except SecureError as e:
+            _discard_pending()       # a refused call keeps no decrypted copy of its handles
             raise ToolError(str(e)) from None
 
     if asyncio.iscoroutinefunction(fn):
@@ -828,7 +890,19 @@ def routes(server):
         if Path(name).suffix.lower() not in IMAGE_EXT:
             return JSONResponse({"error": {"message": "png/jpg/webp/avif only",
                                            "type": "bad_request"}}, status_code=400)
-        body = await request.body()
+        # the size is checked before and while reading, never after a whole upload is in
+        # memory (audit M15)
+        try:
+            declared = int(request.headers.get("content-length") or 0)
+        except ValueError:
+            declared = 0
+        body = bytearray()
+        if declared <= MAX_UPLOAD_BYTES:
+            async for chunk in request.stream():
+                body += chunk
+                if len(body) > MAX_UPLOAD_BYTES:
+                    break
+        body = bytes(body) if declared <= MAX_UPLOAD_BYTES else b""
         if not body or len(body) > MAX_UPLOAD_BYTES:
             return JSONResponse({"error": {"message": "empty or larger than 50 MB",
                                            "type": "bad_request"}}, status_code=400)

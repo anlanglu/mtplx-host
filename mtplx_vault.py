@@ -129,20 +129,33 @@ def _aad(job_dir: Path, rel: str) -> bytes:
 
 def _write_private(path: Path, data: bytes) -> None:
     tmp = path.with_name(path.name + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "wb") as fh:
-        fh.write(data)
-    tmp.replace(path)
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        tmp.replace(path)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def seal_dir(job_dir: Path, pub_hex: str) -> int:
-    """Seal every plaintext file in a job folder; returns how many."""
+    """Seal every plaintext file in a job folder; returns how many. A stray *.tmp is a write
+    that never finished (the job has, by now): deleted, never left in the clear (audit J3)."""
     n = 0
     if not job_dir.is_dir():
         return 0
     for f in sorted(job_dir.rglob("*")):
-        if not f.is_file() or f.name == "job.json" or f.name.endswith(
-                (SUFFIX, ".tmp")):
+        if f.is_file() and f.name.endswith(".tmp"):
+            try:
+                f.unlink()
+            except OSError:
+                pass
+            continue
+        if not f.is_file() or f.name == "job.json" or f.name.endswith(SUFFIX):
             continue
         rel = str(f.relative_to(job_dir))
         try:
@@ -153,6 +166,13 @@ def seal_dir(job_dir: Path, pub_hex: str) -> int:
         except Exception:
             log.exception("could not seal %s; left in place", f)
     return n
+
+
+def _sealed_job(job_dir: Path) -> bool:
+    try:
+        return "sealed_at" in json.loads((job_dir / "job.json").read_text())
+    except (OSError, ValueError, TypeError):
+        return False
 
 
 def has_plaintext(job_dir: Path) -> bool:
@@ -189,13 +209,35 @@ def on_store(job_dir: Path, data: dict) -> dict:
             disk["error"] = err.replace(prompt, "[prompt]")
         disk["sealed_at"] = time.time()
     seal_dir(job_dir, pub)
+    if drop_plaintext(job_dir) and disk.get("status") == "done":
+        disk["status"] = "failed"
+        disk["error"] = "the result could not be stored sealed"
     return disk
+
+
+def drop_plaintext(job_dir: Path) -> int:
+    """After seal_dir: a file that could not be sealed is deleted rather than kept in the
+    clear (audit J3). Returns how many; the caller should not call the job done then."""
+    n = 0
+    for f in list(job_dir.rglob("*")) if job_dir.is_dir() else []:
+        if f.is_file() and f.name != "job.json" and not f.name.endswith((SUFFIX, ".tmp")):
+            n += 1
+            try:
+                f.unlink()
+            except OSError:
+                log.error("could not delete unsealed %s", f)
+    return n
 
 
 def read_artifact(job_dir: Path, name: str, raw_key: str):
     """-> (bytes, None) | (None, "missing") | (None, "denied")."""
     plain = job_dir / name
     if plain.is_file():
+        # a plain file in a job already sealed is a leftover, not something to hand out without
+        # the key (audit J3); before sealing (or without cryptography) it is the result
+        if AVAILABLE and _sealed_job(job_dir):
+            log.error("refusing a plain %s in sealed job %s", name, job_dir.name)
+            return None, "missing"
         return plain.read_bytes(), None
     sealed = job_dir / (name + SUFFIX)
     if not sealed.is_file():

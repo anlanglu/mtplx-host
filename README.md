@@ -980,7 +980,8 @@ JSONL). The `usage` subcommand prints a summary table:
 
 Output includes total requests, tokens, average throughput, breakdown by user
 and model, and a table of recent records. The admin API also exposes this data
-at `GET /router/usage?key=NAME&days=N&limit=N` (requires auth).
+at `GET /router/usage?key=NAME&days=N&limit=N`: it needs a key, and any key but the
+admin's sees only its own requests (audit 2026-12-11, R2: it used to answer anyone).
 
 ### Tailscale
 

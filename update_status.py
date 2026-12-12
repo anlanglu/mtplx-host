@@ -157,6 +157,9 @@ def main() -> int:
             if item.get("client"):
                 item["client"] = abbreviate(item["client"])
         status["media"] = fetch_media(status.pop("leases", []))
+        # conversation ids are private (and were enough to stall someone's chat): never public
+        # (audit M6); the page shows no sessions
+        status.pop("sessions", None)
         # Access class per model / service (public: who may use it, not who has it).
         for key, m in status.get("models", {}).items():
             m["access"] = capability_class(key)
