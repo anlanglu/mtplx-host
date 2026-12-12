@@ -395,6 +395,35 @@ def _check_path_allowed(path) -> None:
     raise SecureError("host file paths are not accepted for this job")
 
 
+def _check_arg_paths(obj, c: "Caller") -> None:
+    """Non-admin tool arguments, after handles became paths: no host path anywhere in them
+    (audit 2026-12-11, M1). Only images went through _check_image/_upload_image; videos and audio
+    (postprocess_saved_output, refine/extract video, audio tracks, sequence guides and exports)
+    reached ffmpeg and ComfyUI unchecked. A string that looks like a path is refused whether or not
+    it exists, so the answer never tells which host files exist; one with a separator that names
+    an existing file (relative to the kit's folder) is refused too. The caller's own decrypted
+    handles (in its _tmp folder) pass."""
+    if isinstance(obj, dict):
+        for v in obj.values():
+            _check_arg_paths(v, c)
+    elif isinstance(obj, (list, tuple)):
+        for v in obj:
+            _check_arg_paths(v, c)
+    elif isinstance(obj, str) and 0 < len(obj) <= 4096 and "\n" not in obj:
+        s = obj.strip()
+        if s.lower().startswith("file:"):
+            s = re.sub(r"^file:(//)?", "", s, flags=re.I)
+        pathy = s.startswith(("/", "~", "../", "./", "..\\")) or re.match(r"^[A-Za-z]:[\\/]", s)
+        if not pathy and ("/" in s or "\\" in s):
+            try:
+                pathy = Path(s).expanduser().exists()
+            except (OSError, ValueError):
+                pathy = False
+        if pathy and not _inside_tmp(Path(s).expanduser(), c.tag):
+            raise SecureError("host file paths are not accepted: upload the file (comfy_upload) "
+                              "and pass its upload: handle, or pass a job: handle")
+
+
 # --------------------------------------------------------------------------- sealing at finish
 
 def _safe(name: str) -> str:
@@ -614,7 +643,10 @@ def _wrap(server, name: str, fn):
             if name in JOB_ID_TOOLS:
                 require_owner(server, kwargs.get("job_id"), allow_admin=name in (
                     "get_job_status", "cancel_job"))
-            return _map_handles(kwargs, c)
+            mapped = _map_handles(kwargs, c)
+            if not c.admin:
+                _check_arg_paths(mapped, c)
+            return mapped
         except SecureError as e:
             raise ToolError(str(e)) from None
 

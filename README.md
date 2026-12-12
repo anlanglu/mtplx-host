@@ -913,7 +913,12 @@ classes it may use (entries without one default to `unrestricted` and
 `testing`). The router rejects chat requests for models whose class the
 key does not hold with HTTP 403 `model_not_allowed`, and `/v1/models`
 only lists the allowed models. The admin key can use every model
-regardless of class.
+regardless of class. Only inference reaches an engine (`ENGINE_POST_PATHS`:
+`/v1/chat/completions`, `/v1/completions`, `/v1/messages` and its
+`count_tokens`, `/v1/responses`, `/v1/embeddings`, `/v1/tokenize`,
+`/v1/detokenize`, `/v1/rerank`); the router answers `GET /v1/models` itself and
+404s everything else, for every key, because oMLX's admin API (`/admin`, `/api`,
+`/v1/models/<id>/load|unload`) needs no credentials on loopback.
 
 **Keys made in the person's browser (2026-12-11; `mtplx_keys.py`).** Friends no longer
 need a key made here: on the chat page they press *Request one*, their browser makes the key,

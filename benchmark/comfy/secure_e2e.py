@@ -217,6 +217,23 @@ async def main():
     check("bob: raw host path refused", "not accepted" in t or "does not exist" in t, t[:300])
     _, t = await call(alice, "run_workflow", {"name": "qwen_2_1_turbo_image_editing", "prompt": "x", "image_path": handle, "wait": True, "timeout_s": 60})
     check("alice cannot use bob's upload handle", "unknown handle" in t, t[:300])
+    # no host path of any kind, anywhere in the arguments (audit M1: videos and audio were unchecked)
+    secret_video = scratch / "host-secret.mov"; secret_video.write_bytes(b"not for bob")
+    kit_tools = server.mcp._tool_manager._tools
+    for tool_name, args in (("postprocess_saved_output", {"image_path": str(secret_video)}),
+                            ("postprocess_saved_output", {"image_path": "/nonexistent/x.mov"}),
+                            ("postprocess_saved_output", {"image_path": "file://" + str(secret_video)}),
+                            ("extract_saved_video_frame", {"source_video": "~/Movies/x.mov"}),
+                            ("refine_saved_video", {"source_video": "../../x.mp4", "method": "x", "prompt": "x"}),
+                            ("mix_video_audio", {"video_path": str(secret_video), "audio": {}}),
+                            ("postprocess_saved_output", {"image_path": "x.png",
+                                                          "audio": {"tracks": [{"path": str(secret_video)}]}})):
+        if tool_name not in kit_tools:
+            continue
+        _, t = await call(bob, tool_name, args)
+        check(f"bob: {tool_name} with a host path {args} refused", "not accepted" in t, t[:300])
+    _, t = await call(admin, "postprocess_saved_output", {"image_path": "/nonexistent/x.mov"})
+    check("admin: host paths still allowed (no refusal)", "not accepted" not in t, t[:300])
     _, t = await call(bob, "run_workflow", {"name": "qwen_2_1_turbo_image_editing", "prompt": PROMPT_SECRET, "image_path": handle, "wait": True, "timeout_s": 60})
     o2 = js(t)
     check("bob: edit job with an upload handle runs", o2.get("status") == "done", t[:900])

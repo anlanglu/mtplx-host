@@ -1834,6 +1834,15 @@ class Router:
 # ---------------------------------------------------------------------------
 
 
+# What may reach a model's engine: inference only (audit 2026-12-11, R1). oMLX also serves an
+# admin API with no credentials on loopback (/admin/*, /api/* for downloads, settings and
+# runtimes; /v1/models/<id>/load|unload; /v1/systemone ...), so nothing else is forwarded. GET
+# /v1/models is answered by the router itself; no other GET goes to an engine.
+ENGINE_POST_PATHS = frozenset({
+    "/v1/chat/completions", "/v1/completions", "/v1/messages", "/v1/messages/count_tokens",
+    "/v1/responses", "/v1/embeddings", "/v1/tokenize", "/v1/detokenize", "/v1/rerank"})
+
+
 def split_provider(path: str) -> tuple[str | None, str]:
     parts = path.split("/", 2)
     if (
@@ -2291,28 +2300,15 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         provider, backend = split_provider(path)
+        if backend.rstrip("/") != "/v1/models":
+            # nothing else goes to an engine (ENGINE_POST_PATHS)
+            self._error(404, "unknown path", "not_found")
+            return
         allowed = self.key_store.allowed_models(self.client_key)
-        if backend.rstrip("/") == "/v1/models":
-            specs = [BY_PROVIDER[provider]] if provider else list(SPECS)
-            if allowed is not None:
-                specs = [s for s in specs if s.key in allowed]
-            self._json(200, models_payload(specs))
-            return
-
-        if (
-            provider
-            and allowed is not None
-            and BY_PROVIDER[provider].key not in allowed
-        ):
-            self._error(
-                403,
-                f"key {self.client_key} is not allowed to use model "
-                f"{BY_PROVIDER[provider].model_id}",
-                "model_not_allowed",
-            )
-            return
-
-        self._forward("GET", provider, backend, b"")
+        specs = [BY_PROVIDER[provider]] if provider else list(SPECS)
+        if allowed is not None:
+            specs = [s for s in specs if s.key in allowed]
+        self._json(200, models_payload(specs))
 
     def _lease_authorized(self) -> bool:
         """Leases are for the host's own job services: admin key only."""
@@ -2705,6 +2701,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._error(400, str(exc), "invalid_request_error")
                 return
             self._json(202, self.router.lease_poll(lease.id) or {})
+            return
+
+        if backend.rstrip("/") not in ENGINE_POST_PATHS:
+            self._error(404, "unknown path", "not_found")
             return
 
         key = resolve_key(parsed, provider)
@@ -3830,6 +3830,10 @@ def _fast_lane_checks() -> int:
 
 
 def cmd_selftest(_args: argparse.Namespace) -> int:
+    # never the real usage log: the public stats count every line in it (audit R10)
+    global USAGE_LOG_FILE
+    import tempfile as _tf
+    USAGE_LOG_FILE = Path(_tf.mkdtemp(prefix="mtplx-selftest-usage-")) / "usage.jsonl"
     # The checks below use the models on the host today: Inkling (34.5 GB,
     # small), qwen4 / qwen4ou (58 / 56 GB) and qwen4ou8 (68 GB, large).
     ink, ou, ou8 = BY_KEY["inkling"], BY_KEY["qwen4ou"], BY_KEY["qwen4ou8"]
@@ -4197,6 +4201,22 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     assert st == 200 and h.get("access-control-allow-origin") == CORS_ORIGINS[0], (st, h)
     st, h = _req("GET", "/health", "https://evil.example")
     assert st == 200 and "access-control-allow-origin" not in h, (st, h)
+
+    # only inference reaches an engine: never its admin API (audit R1)
+    def _post(path, body):
+        c = _hc.HTTPConnection("127.0.0.1", _srv.server_address[1], timeout=10)
+        c.request("POST", path, body=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+        r = c.getresponse()
+        r.read()
+        c.close()
+        return r.status
+    m = {"model": BY_KEY["qwen4"].model_id}
+    for _p in ("/admin/api/models/x/unload", "/mtplx-qwen4/v1/models/x/unload", "/v1/models/x/load",
+               "/api/hf/models", "/mtplx-qwen4/v1/systemone", "/mtplx-qwen4/admin/api/settings"):
+        assert _post(_p, m) == 404, _p
+    for _p in ("/admin/api/models", "/mtplx-qwen4/metrics", "/mtplx-qwen4/v1/models/x", "/api/status"):
+        assert _req("GET", _p, CORS_ORIGINS[0])[0] == 404, _p
+    assert _post("/v1/chat/completions", {"model": "nope"}) == 400      # an inference path gets past the gate
     _srv.shutdown()
 
     print(f"keys made in browsers: {_keys_selftest()} checks")
@@ -4283,6 +4303,10 @@ def _keys_selftest() -> int:
            "an approver sees the request with its check code, never the hash")
         st, me = http("GET", "/v1/key", OWNER)
         ok(st == 200 and me["name"] == "Owner" and me["approver"], "the page learns it is an approver")
+        st, ml = http("GET", "/v1/models", FRIEND)
+        ids = [x["id"] for x in ml.get("data", [])]
+        ok(st == 200 and ids and http("GET", "/mtplx-qwen4/v1/models", FRIEND)[0] == 200
+           and http("GET", "/mtplx-qwen4/metrics", FRIEND)[0] == 404, "the model list still answers; engine pages do not")
         ok(http("GET", "/v1/key", FRIEND)[1]["approver"] is False, "others are not")
         ok(http("POST", "/v1/key-requests/%s/approve" % rid, FRIEND, {})[0] == 403, "a non-approver cannot approve")
         ok(http("POST", "/v1/key-requests/%s/approve" % rid, OWNER, {"classes": []})[0] == 400,
