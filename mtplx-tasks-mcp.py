@@ -772,7 +772,8 @@ class Tools:
             for f in files:
                 p = str(f.get("path") or "")
                 if (len(images) >= INLINE_IMAGES or not p.lower().endswith(IMAGE_EXTS)
-                        or int(f.get("size") or 0) > INLINE_IMAGE_MAX):
+                        or int(f.get("size") or 0) > INLINE_IMAGE_MAX
+                        or f.get("new") is False):        # carried over from an earlier task
                     continue
                 try:
                     data = self.app.agents.read_file(tid, key, p)
@@ -2298,6 +2299,11 @@ def selftest() -> None:  # noqa: C901 - one linear script
                 break
         st, _, res2 = req("GET", f"/tasks/v1/agent/tasks/{v2['id']}/result", headers=H)
         ok("INHERITED" in res2["answer"], "web API: a follow-up inherits the earlier files")
+        new1 = {f["path"]: f.get("new") for f in res["files"]}
+        new2 = {f["path"]: f.get("new") for f in res2["files"]}
+        ok(new1.get("out.txt") is True and new1.get("attachments/a.txt") is False,
+           "web API: files the agent made are new; the person's own attachment is not: %s" % new1)
+        ok(new2 and not any(new2.values()), "web API: a follow-up shows no carried-over or unchanged file as new: %s" % new2)
         st, _, _ = req("GET", f"/tasks/v1/agent/tasks/{rid}/result",
                        headers={"Authorization": "Bearer " + other})
         ok(st == 404, "web API: another key cannot read it")

@@ -548,6 +548,7 @@ class Task:
         self.ro_tools: dict = {}        # id -> read-only tool names seen in tools/list
         self.sched: Optional[dict] = None   # the person's home base (sched_conf): schedules tools on
         self.sched_ops: list = []           # what the schedules tools recorded (see sched_call)
+        self.start_files: dict = {}         # path -> sha256 of what the folder held at the start
 
     def answer(self) -> str:
         if self.last_msg and self.texts.get(self.last_msg):
@@ -809,6 +810,9 @@ class AgentRunner:
             msg += (f"\n\nThe {t.inherited} files from the earlier task(s) are already in the "
                     "current folder.")
         t.config = json.dumps(self._opencode_config(t, context_len))
+        # what was here before the agent ran (earlier tasks' files, this request's attachments):
+        # the result marks only files the agent made or changed as new
+        t.start_files = _fingerprints(t.ws / "work")
         return msg
 
     def _opencode_config(self, t: Task, context_len: int) -> dict:
@@ -1008,7 +1012,7 @@ class AgentRunner:
             self.by_token.pop(t.token, None)     # the gateway refuses this task from now on
         pub = vault.pub_for(t.key)
         try:
-            blob, files, skipped = _pack_work(t.ws / "work")
+            blob, files, skipped = _pack_work(t.ws / "work", t.start_files)
             t.files = files
             sealed_files = vault.seal(pub, blob, f"agent-files:{t.id}".encode())
             with t.lock:
@@ -1219,8 +1223,34 @@ def sweep_processes(tag: str) -> int:
     return n
 
 
-def _pack_work(work: Path) -> tuple:
-    """A tar of the work folder (regular files only, no symlinks followed) and its file list."""
+def _sha256_file(p: str) -> str:
+    h = hashlib.sha256()
+    with open(p, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _fingerprints(work: Path) -> dict:
+    """path -> sha256 of every regular file in the work folder (symlinks not followed)."""
+    out = {}
+    for d, dirs, fs in os.walk(work):
+        dirs[:] = [x for x in dirs if not os.path.islink(os.path.join(d, x))]
+        for f in fs:
+            p = os.path.join(d, f)
+            if os.path.isfile(p) and not os.path.islink(p):
+                try:
+                    out[os.path.relpath(p, work)] = _sha256_file(p)
+                except OSError:
+                    pass
+    return out
+
+
+def _pack_work(work: Path, before: Optional[dict] = None) -> tuple:
+    """A tar of the work folder (regular files only, no symlinks followed) and its file list.
+    With `before` (the folder's fingerprints at the start), each file says whether this task
+    made or changed it ("new"): files carried over from earlier tasks, or the request's own
+    attachments, are kept but not shown again under the reply (audit 2026-12-11)."""
     buf = io.BytesIO()
     files, skipped, total = [], [], 0
     with tarfile.open(fileobj=buf, mode="w") as tar:
@@ -1240,7 +1270,13 @@ def _pack_work(work: Path) -> tuple:
                     continue
                 tar.add(p, arcname=rel, recursive=False)
                 total += st.st_size
-                files.append({"path": rel, "size": st.st_size})
+                entry = {"path": rel, "size": st.st_size}
+                if before is not None:
+                    try:
+                        entry["new"] = before.get(rel) != _sha256_file(p)
+                    except OSError:
+                        entry["new"] = True
+                files.append(entry)
     return buf.getvalue(), files, skipped
 
 
