@@ -92,7 +92,7 @@ JOB_ID_RE = re.compile(r"^chatjob_[A-Za-z0-9_-]{4,64}$")
 KEY_RE = re.compile(r"^mtr_[A-Za-z0-9_-]{8,128}$")
 # Default model: the installer's default chat model, else the unrestricted one.
 PREFERRED = ("mtplx-qwen4-35b-a3b-openuncensored", "mtplx-qwen4-35b-a3b",
-             "mtplx-qwen4-35b-a3b-openuncensored-8bit")
+             "mtplx-qwen4-35b-a3b-openuncensored-8bit", "mtplx-qwen4-35b-a3b-8bit")
 DEFAULT_WAIT_S = 45        # under Codex's 60 s default tool timeout
 MAX_WAIT_S = 120
 PAGE_CHARS = 60_000        # ~15k tokens: under Claude Code's 25k-token tool output cap

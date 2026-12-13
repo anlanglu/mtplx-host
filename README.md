@@ -14,6 +14,7 @@ so only prompts and token streams cross the wire (~1.2 MB/s upload).
 | `mtplx-qwen4` | Qwen4 35B-A3B *(unrestricted: every key)* | 6 GB |
 | `mtplx-qwen4ou` | Qwen4 35B-A3B OpenUncensored *(restricted; the installer's default)* | 6 GB |
 | `mtplx-qwen4ou8` | Qwen4 35B-A3B OpenUncensored 8-bit *(restricted)* | 6 GB |
+| `mtplx-qwen48` | Qwen4 35B-A3B 8-bit *(unrestricted: every key)* | 6 GB |
 
 **Retired models are removed (2026-12-08, owner's rule).** The 9B, 27B, 35B,
 Flash-Next, Flash-Next Uncensored (Sushi), Qwen4 Uncensored and the 9B
@@ -135,7 +136,12 @@ larger than the oQ6e packs, sized from the 2026-12-05 benchmark (BASE 68 / KV
 520k, inside the router's 300 s limit). Decode ~97 tok/s, roughly half the
 oQ6e siblings' — the bandwidth cost of 8-bit weights. The vision tower is
 retained at BF16; an image request was verified through the router on
-2026-12-05.
+2026-12-05. A fourth, `mlx-community/Qwen4-35B-A3B-oQ8e-mtp` (62.06 GB, port 8014,
+conf `qwen48.conf`, class `unrestricted`), is mlx-community's oQ8e build of the
+plain Qwen4 checkpoint, the 8-bit counterpart of `qwen4` (added 2026-12-13; the
+owner means to retire both oQ6e packs once the 8-bit ones prove themselves). Its
+Python files are byte-identical to the other three packs'. Its memory numbers
+start as qwen4ou8's (same format and size) until its own benchmark replaces them.
 
 ### Image generation (host-side job service)
 
@@ -750,7 +756,7 @@ deprecated` is refused, and a hand-edited grant containing it is ignored).
 New models should be added to `testing` or `restricted` with `model set`. Key grants live
 in `~/.mtplx/router-keys.json` (`classes` per key entry; keys without a
 grant default to `unrestricted` + `testing`). The admin key and `--no-auth`
-bypass class gating. As of 2026-12-08: `qwen4`, `inkling` unrestricted; `qwen4ou`,
+bypass class gating. As of 2026-12-13: `qwen4`, `qwen48`, `inkling` unrestricted; `qwen4ou`,
 `qwen4ou8`, image, video, 3D, comfy restricted. `deprecated` is only for the few days
 before a retired model is removed. Run `./mtplx-router.sh model list` for the current
 assignment (the live `~/.mtplx/model-classes.json` is not in git).
@@ -772,7 +778,7 @@ only to intervene manually. Each conf declares its memory estimate
 (`BASE_GB` for weights plus runtime overhead, `KV_KIB` per token, plus
 `PARALLEL`/`CONTEXT_WINDOW`); the router and the launcher both read those
 numbers instead of hardcoding any per-model rule. The figures come from the
-benchmarks below, so qwen4ou8 reserves 68 GB (+ KV) against the router's
+benchmarks below, so qwen4ou8 and qwen48 reserve 68 GB (+ KV) against the router's
 100 GB budget and no other chat model fits beside it; that falls out of the
 estimates, and you stop the other daemons first only if memory gets tight.
 The router never lowers a model's configured base to its idle footprint: the
