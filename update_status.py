@@ -150,6 +150,22 @@ def fetch_media(leases: list[dict]) -> dict:
     return out
 
 
+def fetch_host_work(leases: list[dict]) -> list[dict]:
+    """Other memory leases than the media services': a benchmark (benchmark/driver.py, lease
+    "benchmark") or other work on the host itself. It keeps chats and media jobs waiting while it
+    holds the memory, so the page shows it too (owner, 2026-12-14: "that would be cool to see in
+    the live status"): its kind, size and age only."""
+    out = []
+    for lease in leases or []:
+        name = str(lease.get("name") or "")
+        if not name or name in MEDIA:
+            continue
+        out.append({"name": name[:40], "gb": round(float(lease.get("gb") or 0), 1),
+                    "status": "running" if lease.get("status") == "granted" else "queued",
+                    "age_s": int(lease.get("held_s") or 0)})
+    return out
+
+
 def abbreviate(name: str) -> str:
     """Show users as initials on the public page."""
     if not name:
@@ -178,7 +194,9 @@ def main() -> int:
         for item in status.get("active", []):
             if item.get("client"):
                 item["client"] = abbreviate(item["client"])
-        status["media"] = fetch_media(status.pop("leases", []))
+        leases = status.pop("leases", [])
+        status["media"] = fetch_media(leases)
+        status["host_work"] = fetch_host_work(leases)
         status["agents"] = fetch_agents()
         # conversation ids are private (and were enough to stall someone's chat): never public
         # (audit M6); the page shows no sessions
