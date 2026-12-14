@@ -685,6 +685,7 @@ LEASE_POLL_MAX_WAIT_S = 30.0
 # (LEASE_PROMOTE_S, set from --chat-job-promote, like background chat jobs)
 # joins the regular queue in arrival order, so it always runs.
 CHAT_GRACE_S = 120.0
+RESTART_LIMIT_S = 600.0             # a queued restart waits at most this long for running requests
 LEASE_PROMOTE_S = 900.0
 
 
@@ -900,6 +901,8 @@ class Router:
         self._thread: threading.Thread | None = None
         # One model load or unload at a time, on a worker thread (_launch).
         self.launch_busy = False
+        # a restart queued ahead of everything (request_restart): {"since", "limit", "by"}
+        self.draining: dict | None = None
         self.fast_key = (next((s.key for s in SPECS if s.fast_lane), None)
                          if fast_lane else None)
         self.fast_evicted_at = 0.0
@@ -1568,6 +1571,14 @@ class Router:
                                 break
 
                     self._reap_leases(now)
+                    # A queued restart goes ahead of everything: nothing new is admitted or
+                    # granted, and once the requests being answered are done it restarts.
+                    if self.draining is not None:
+                        if self._drained(now):
+                            self._restart_now(now)
+                            return
+                        self.lock.wait(0.5)
+                        continue
                     # Media is background work: a holder between jobs (ComfyUI keeps its lease
                     # for 10 min) hands the memory back while a chat is going, so its next job
                     # queues for a new lease and waits like any other.
@@ -1686,6 +1697,63 @@ class Router:
             except Exception:  # noqa: BLE001
                 log.exception("scheduler error")
                 time.sleep(1.0)
+
+    # -- a restart queued ahead of everything ----------------------------------
+    #
+    # Owner, 2026-12-13: "we want to restart the router, but some process is always holding the
+    # memory or running in the queue ... add restarting router as a task in a queue, takes
+    # priority. waits only for the current task to finish, and slots in a restart right after".
+    # Media jobs needn't finish: they keep running through a restart and register their memory
+    # again as held (mtplx_lease.py). Requests being answered must, or they would be cut. So from
+    # request_restart on, no request is admitted and no lease granted; once nothing is in flight
+    # and no model is loading (or after `limit` seconds), waiting requests are told "restarting,
+    # retry" and the router exits; launchd (KeepAlive) starts it again at once.
+
+    def request_restart(self, by: str, limit_s: float = RESTART_LIMIT_S) -> dict:
+        with self.lock:
+            if self.draining is None:
+                self.draining = {"since": time.time(), "limit": max(0.0, float(limit_s)), "by": by}
+                log.info("restart queued by %s: nothing new starts; waiting for %d request(s) being "
+                         "answered (at most %d s)", by, len(self.inflight), int(limit_s))
+                self.lock.notify_all()
+            return self._drain_status(time.time())
+
+    def _drain_status(self, now: float) -> dict:
+        """Caller holds self.lock."""
+        d = self.draining or {}
+        return {"restarting": bool(d), "waiting_s": round(now - d.get("since", now), 1),
+                "limit_s": d.get("limit"), "in_flight": len(self.inflight),
+                "loading": bool(self.launch_busy), "queued": len(self.pending) + len(self.lease_queue)}
+
+    def _drained(self, now: float) -> bool:
+        """Caller holds self.lock."""
+        d = self.draining or {}
+        if not self.inflight and not self.launch_busy:
+            return True
+        if now - d.get("since", now) >= d.get("limit", RESTART_LIMIT_S):
+            log.warning("restart: %d request(s) still running after %d s; restarting anyway (their "
+                        "clients retry)", len(self.inflight), int(d.get("limit", 0)))
+            return True
+        return False
+
+    def _restart_now(self, now: float) -> None:
+        """Caller holds self.lock. Tell the waiting requests, then exit for launchd to restart it."""
+        d = self.draining or {}
+        told = len(self.pending)
+        for req in list(self.pending):
+            req.meta["restarting"] = True
+            req.error = "the router is restarting; retry in a few seconds"
+            req.event.set()
+        log.info("restarting now, after waiting %d s (%d waiting request(s) told to retry)",
+                 int(now - d.get("since", now)), told)
+        self.lock.notify_all()
+        if self.dry_run:
+            return
+
+        def go():
+            time.sleep(1.0)                 # the waiting requests get their answer first
+            os.kill(os.getpid(), signal.SIGTERM)
+        threading.Thread(target=go, daemon=True).start()
 
     def _admit(self, req: Pending, need: int, now: float) -> None:
         """Caller holds self.lock and has checked that ``need`` fits."""
@@ -1834,6 +1902,8 @@ class Router:
                 "lease_promote_s": self.lease_promote_s,
                 # why a queued media lease is waiting ("" = it is not held back for chat)
                 "media_waits_for": self._chat_going(now),
+                # a queued restart (request_restart): how long it has waited, and for what
+                "restart": self._drain_status(now) if self.draining is not None else None,
                 "max_queue": self.max_queue,
                 "queue": queue,
                 "sessions": sessions,
@@ -2716,6 +2786,19 @@ class Handler(BaseHTTPRequestHandler):
             if self._resumable_chat(parsed, provider, resume_hdr):
                 return
 
+        if path == "/router/restart":
+            # admin only: restart ahead of everything, once the requests being answered are done
+            if self.client_key not in ("admin", "no-auth"):
+                self._error(403, "only the host's admin key can restart the router", "forbidden")
+                return
+            try:
+                limit = float(parsed.get("limit_s", RESTART_LIMIT_S))
+            except (TypeError, ValueError):
+                self._error(400, "limit_s is a number of seconds", "invalid_request_error")
+                return
+            self._json(202, self.router.request_restart("admin", max(0.0, min(limit, 3600.0))))
+            return
+
         if path.startswith("/router/lease/") and path.endswith("/idle"):
             if not self._lease_authorized():
                 return
@@ -2936,7 +3019,8 @@ class Handler(BaseHTTPRequestHandler):
                     client=req.client, request_start=req.created,
                     error=req.error, prompt_tokens=req.tokens,
                 ))
-                self._error(503, req.error, "model_start_failed")
+                self._error(503, req.error, "router_restarting" if req.meta.get("restarting")
+                            else "model_start_failed")
                 return
 
             try:
@@ -3013,7 +3097,8 @@ class Handler(BaseHTTPRequestHandler):
         while True:
             if req.event.wait(2.0):
                 if req.error:
-                    self._sse({"error": {"message": req.error, "type": "model_start_failed"}})
+                    self._sse({"error": {"message": req.error, "type": "router_restarting"
+                                         if req.meta.get("restarting") else "model_start_failed"}})
                     return False
                 return True
             with self.router.lock:
@@ -3412,6 +3497,54 @@ def cmd_serve(args: argparse.Namespace) -> int:
         except FileNotFoundError:
             pass
     return 0
+
+
+def cmd_queue_restart(args: argparse.Namespace) -> int:
+    """Restart the router ahead of everything waiting (see request_restart), and follow it."""
+    base = f"http://127.0.0.1:{args.port}"
+    admin = read_admin_key()
+    if not admin:
+        print("no admin key in ~/.mtplx/router.key", file=sys.stderr)
+        return 1
+
+    def call(method, path, body=None, timeout=5.0):
+        rq = urllib.request.Request(base + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+                                    headers={"Authorization": f"Bearer {admin}", "Content-Type": "application/json"})
+        with urllib.request.urlopen(rq, timeout=timeout) as r:
+            return json.load(r)
+
+    def took(s):
+        s = int(s)
+        return f"{s // 60}m {s % 60}s" if s >= 60 else f"{s}s"
+    try:
+        st = call("POST", "/router/restart", {"limit_s": args.limit})
+    except Exception as exc:  # noqa: BLE001
+        print(f"the router did not take the restart: {exc}", file=sys.stderr)
+        return 1
+    t0 = time.time()
+    print(f"restart queued: nothing new starts; waiting for {st['in_flight']} request(s) being answered "
+          f"(at most {took(args.limit)}); {st['queued']} waiting")
+    last, down = None, False
+    while time.time() - t0 < args.limit + 120:
+        time.sleep(2)
+        try:
+            v = call("GET", "/router/status")
+        except Exception:  # noqa: BLE001
+            if not down:
+                print(f"router stopped after {took(time.time() - t0)}; launchd is starting it again")
+            down = True
+            continue
+        r = v.get("restart")
+        if r is None:                       # a new router: it answered without a queued restart
+            print(f"router back after {took(time.time() - t0)}")
+            return 0
+        now = (r["in_flight"], r["loading"])
+        if now != last:
+            print(f"  {took(r['waiting_s'])}: {r['in_flight']} request(s) still being answered"
+                  + (", a model loading" if r["loading"] else ""))
+            last = now
+    print("the router did not come back in time: check ~/.mtplx/logs/launchd-router.log", file=sys.stderr)
+    return 1
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -3881,6 +4014,43 @@ def _fast_lane_checks() -> int:
     r.start()
     time.sleep(0.5)
     assert r.models[fast.key].status == "stopped"
+    r.shutdown()
+    checks += 1
+
+    # 8) A queued restart goes ahead of everything (request_restart): nothing new is admitted and
+    #    no lease granted; once the running request is done, the waiting ones are told to retry.
+    r = router()
+    ready(r, big.key)
+    running = ask(r, big)
+    with r.lock:
+        r._admit(running, kv_bytes(1000, big), time.time())
+    st = r.request_restart("test", 60)
+    assert st["restarting"] and st["in_flight"] == 1, st
+    waiting = ask(r, big)
+    lease = r.lease_request("image", 5.0, "admin")
+    r.start()
+    time.sleep(1.0)
+    assert not waiting.admitted and r.lease_poll(lease.id)["status"] == "queued", \
+        "something started while a restart was queued"
+    rs = r.status()["restart"]
+    assert rs and rs["in_flight"] == 1 and rs["queued"] == 2, rs
+    r.release(running)
+    assert until(lambda: waiting.event.is_set()), "the restart did not go once the request was done"
+    assert waiting.meta.get("restarting") and "restarting" in (waiting.error or "") and not waiting.admitted
+    assert r.request_restart("again", 60)["restarting"]      # asking twice is harmless
+    r.shutdown()
+    checks += 1
+
+    # 9) A request still running at the limit doesn't hold the restart off for good.
+    r = router()
+    ready(r, big.key)
+    stuck = ask(r, big)
+    with r.lock:
+        r._admit(stuck, kv_bytes(1000, big), time.time())
+    waiting = ask(r, big)
+    r.request_restart("test", 0.5)
+    r.start()
+    assert until(lambda: waiting.event.is_set()), "the limit did not end the wait"
     r.shutdown()
     return checks + 1
 
@@ -4379,6 +4549,8 @@ def _keys_selftest() -> int:
             test_router.usage.record(UsageEntry(seq=seq, key=who, provider="p", model_id="m", status="done",
                                                 client="c", request_start=start, total_tokens=5))
         ok(http("GET", "/router/usage")[0] == 401, "usage needs a key")
+        ok(http("POST", "/router/restart", FRIEND, {})[0] == 403 and http("POST", "/router/restart", "", {})[0] == 401,
+           "only the admin key can queue a restart")
         st, u = http("GET", "/router/usage", FRIEND)
         ok(st == 200 and [r["key"] for r in u["records"]] == ["Friend"] and "by_key" not in u["summary"],
            "a key sees only its own usage: %s" % u)
@@ -4787,6 +4959,13 @@ def main(argv: list[str] | None = None) -> int:
                    help="reject request bodies larger than this")
     s.add_argument("--debug", action="store_true")
     s.set_defaults(func=cmd_serve)
+
+    s = sub.add_parser("queue-restart", help="restart ahead of everything waiting, once the requests "
+                                              "being answered are done")
+    s.add_argument("--port", type=int, default=int(os.environ.get("MTPLX_ROUTER_PORT", DEFAULT_PORT)))
+    s.add_argument("--limit", type=float, default=RESTART_LIMIT_S,
+                   help="seconds to wait for running requests before restarting anyway")
+    s.set_defaults(func=cmd_queue_restart)
 
     s = sub.add_parser("status", help="print router status")
     s.add_argument("--port", type=int, default=DEFAULT_PORT)

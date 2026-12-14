@@ -707,9 +707,14 @@ services keep executing the old code until restarted —
 per call. Passing several targets to a single kickstart has silently
 restarted only the first one (observed 2026-12-04: the video service kept
 serving stale code and quietly ignored new job fields). Check
-`ps -o lstart -p $(pgrep -f <script>)` when in doubt. Never restart the
-router unless it is idle (no active requests, empty queue, no leases —
-`./mtplx-router.sh status`); media services only need an empty queue (a
+`ps -o lstart -p $(pgrep -f <script>)` when in doubt. Restart the router
+with `./mtplx-router.sh queue-restart` (since 2026-12-13): the restart goes
+ahead of everything waiting, nothing new is admitted or granted, it waits
+only for the requests being answered (`--limit`, 10 min by default, then it
+restarts anyway and their clients retry), tells waiting requests "restarting,
+retry" (error type `router_restarting`) and exits for launchd to start it
+again. Media jobs need not finish: they keep running and register their memory
+again as held. Don't kickstart the router while it answers requests; media services only need an empty queue (a
 restart mid-job re-queues fresh jobs).
 
 ### Router management

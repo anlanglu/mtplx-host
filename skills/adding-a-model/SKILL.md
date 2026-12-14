@@ -187,10 +187,10 @@ failed command; give every command that can fail early an `|| ...`.
   confs, and counts any provider without a conf as "retired".
 - Selftest asserts are dynamic (`set(BY_KEY)`-derived) but still run it:
   `./mtplx-router.sh selftest` on the host (runs offline, safe anytime).
-- Restart only in a window where `/router/status` (admin key,
-  `~/.mtplx/router.key`, never print it) shows `active: 0, queue: 0,
-  leases: 0`, then `launchctl kickstart -k gui/$(id -u)/
-  com.anlanglu.mtplx-router`. Restarting also stops ready models (they
+- Restart with `./mtplx-router.sh queue-restart` on the host (since 2026-12-13): it goes ahead
+  of everything waiting, waits only for the requests being answered (at most 10 min), then
+  restarts and follows it until the router is back. Media jobs keep running through it. Don't
+  wait for an idle window or use `launchctl kickstart -k` any more. Restarting also stops ready models (they
   reload on next request, ~2 min). After restart: `./mtplx-router.sh check`
   and confirm the new key appears in `/router/status` models.
 
