@@ -176,8 +176,8 @@ def _write_private(path: Path, data: bytes) -> None:
         raise
 
 
-def _sse(payload: bytes, index: Optional[int] = None) -> bytes:
-    head = b"id: %d\n" % index if index is not None else b""
+def _sse(payload: bytes, index=None) -> bytes:
+    head = b"id: %s\n" % str(index).encode() if index is not None else b""
     return head + b"data: " + payload + b"\n\n"
 
 
@@ -811,7 +811,7 @@ class ChatJobs:
 
     def iter_events(self, job_id: str, raw_key: str, owner: str,
                     start: int = 0, with_ids: bool = False,
-                    counted: bool = False):
+                    counted: bool = False, last_epoch: Optional[int] = None):
         """Yield the job's reply as SSE frames: live if it is still running
         (replayed from chunk ``start``), reconstructed from the sealed result
         if it has finished. Only the owner may read content. While a reader is
@@ -836,6 +836,10 @@ class ChatJobs:
             live["detached_at"] = None
         idx = max(0, int(start))
         epoch = live["epoch"]
+        if last_epoch is not None and last_epoch != epoch:
+            # the reader's last event was from an attempt before a preemption: this attempt's
+            # reply starts again from its first chunk (ids name the attempt: "E-I" after the first)
+            idx = 0
         try:
             while True:
                 frames, state = [], ""
@@ -859,7 +863,7 @@ class ChatJobs:
                     continue
                 if frames:
                     for raw in frames:
-                        yield _sse(raw, idx if with_ids else None)
+                        yield _sse(raw, (idx if epoch == 0 else f"{epoch}-{idx}") if with_ids else None)
                         idx += 1
                     continue
                 if state == "idle":
@@ -1009,7 +1013,9 @@ class ChatJobs:
                 fresh.setdefault("downloaded", now)
                 fresh["touched"] = now
                 self._write_meta(fresh)
-        return json.loads(blob)
+        out = json.loads(blob)
+        self.mark_consumed(job_id)      # a resumable job read this way is read too (plausible list)
+        return out
 
     def delete(self, job_id: str, owner: str, is_admin: bool) -> dict:
         data = self._authorized(job_id, owner, is_admin)
@@ -1492,8 +1498,21 @@ def selftest() -> None:
         n = script["calls"]
         time.sleep(0.3)
         assert script["calls"] == n                                 # still held back
+        # a reader back with the last id of the first attempt gets this attempt from its start
+        got_ids = []
+
+        def read_after():
+            for fr_ in j2.iter_events(jid, KEY_A, "alice", start=5, with_ids=True, last_epoch=0):
+                if fr_.startswith(b"id: "):
+                    got_ids.append(fr_.split(b"\n", 1)[0])
+                    return
+        rt = threading.Thread(target=read_after, daemon=True)
+        rt.start()
+        time.sleep(0.2)
         fr.pending, fr.inflight, fr.blockers = [], {}, None         # main queue done
         v = wait2(jid)
+        rt.join(5)
+        assert got_ids == [b"id: 1-0"], got_ids
         assert v["status"] == "done" and script["calls"] == n + 1
         assert j2.result(jid, KEY_A, "alice")["choices"][0]["message"]["content"] == "Hello"
 

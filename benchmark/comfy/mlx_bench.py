@@ -7,7 +7,7 @@ saved for a side-by-side quality check (MLX and PyTorch draw different noise for
 compositions differ the way two seeds do; quality is what should match).
 
 Records use comfy_bench.py's shape (exec_s, status, outputs, mem, notes, chat_overlap), so
-compare.py joins them with ComfyUI or Sean's results. exec_s is the whole mflux process: start,
+compare.py joins them with ComfyUI or S.'s results. exec_s is the whole mflux process: start,
 weight load, sampling, decode, save — the same cold-start scope as a ComfyUI cold exec_s.
 
   python3 comfy/mlx_bench.py --models ~/.mtplx/mflux/models            # every case with a model present

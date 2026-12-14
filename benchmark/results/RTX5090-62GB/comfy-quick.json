@@ -104,7 +104,7 @@
    "outputs": [
     "bench/qwen_2_1_quality_text_to_image_00001.png"
    ],
-   "graph_file": "C:\\Users\\Sean\\share\\comfy-bench\\comfy\\workflows/qwen_2_1_quality_text_to_image.json",
+   "graph_file": "C:\\Users\\S\\share\\comfy-bench\\comfy\\workflows/qwen_2_1_quality_text_to_image.json",
    "graph_sha256_12": "3066569e6e9c",
    "notes": [
     "dropped strength-0 LoraLoader placeholder(s)"
@@ -160,7 +160,7 @@
    "outputs": [
     "bench/minimax_h3_image_text_to_image_built_in_template_00001_.png"
    ],
-   "graph_file": "C:\\Users\\Sean\\share\\comfy-bench\\comfy\\workflows/minimax_h3_image_text_to_image_built_in_template.json",
+   "graph_file": "C:\\Users\\S\\share\\comfy-bench\\comfy\\workflows/minimax_h3_image_text_to_image_built_in_template.json",
    "graph_sha256_12": "8b91d695b150",
    "notes": [
     "dropped strength-0 LoraLoader placeholder(s)"
@@ -217,7 +217,7 @@
    "outputs": [
     "bench/flux_3_klein_text_to_image_00001_.png"
    ],
-   "graph_file": "C:\\Users\\Sean\\share\\comfy-bench\\comfy\\workflows/flux_3_klein_text_to_image.json",
+   "graph_file": "C:\\Users\\S\\share\\comfy-bench\\comfy\\workflows/flux_3_klein_text_to_image.json",
    "graph_sha256_12": "1f5c583ce941",
    "notes": [
     "dropped strength-0 LoraLoader placeholder(s)"
@@ -273,7 +273,7 @@
    "outputs": [
     "bench/krea_2_turbo_text_to_image_00001_.png"
    ],
-   "graph_file": "C:\\Users\\Sean\\share\\comfy-bench\\comfy\\workflows/krea_2_turbo_text_to_image.json",
+   "graph_file": "C:\\Users\\S\\share\\comfy-bench\\comfy\\workflows/krea_2_turbo_text_to_image.json",
    "graph_sha256_12": "b6e090840d50",
    "notes": [
     "dropped strength-0 LoraLoader placeholder(s)"
@@ -325,7 +325,7 @@
    "outputs": [
     "bench/ming_image_0_2_design_text_to_image_00001.png"
    ],
-   "graph_file": "C:\\Users\\Sean\\share\\comfy-bench\\comfy\\workflows/ming_image_0_2_design_text_to_image.json",
+   "graph_file": "C:\\Users\\S\\share\\comfy-bench\\comfy\\workflows/ming_image_0_2_design_text_to_image.json",
    "graph_sha256_12": "2267627164e6",
    "model": "ming_image_0.2_design_bf16",
    "submit_s": 0.1,
@@ -377,7 +377,7 @@
    "outputs": [
     "bench/fibo_2_0_dev_text_to_image_00001_.png"
    ],
-   "graph_file": "C:\\Users\\Sean\\share\\comfy-bench\\comfy\\workflows/fibo_2_0_dev_text_to_image.json",
+   "graph_file": "C:\\Users\\S\\share\\comfy-bench\\comfy\\workflows/fibo_2_0_dev_text_to_image.json",
    "graph_sha256_12": "a89610180c07",
    "model": "fibo2_dev_int8_convrot",
    "submit_s": 0.1,
@@ -426,7 +426,7 @@
    "outputs": [
     "bench/ideogram_v4_text_to_image_00001_.png"
    ],
-   "graph_file": "C:\\Users\\Sean\\share\\comfy-bench\\comfy\\workflows/ideogram_v4_text_to_image.json",
+   "graph_file": "C:\\Users\\S\\share\\comfy-bench\\comfy\\workflows/ideogram_v4_text_to_image.json",
    "graph_sha256_12": "ca32cd35458c",
    "model": "ideogram4_fp8_scaled",
    "submit_s": 0.1,
@@ -487,7 +487,7 @@
    "outputs": [
     "bench/flux_fill_explore_32_9_outpaint_preview_00001_.png"
    ],
-   "graph_file": "C:\\Users\\Sean\\share\\comfy-bench\\comfy\\workflows/flux_fill_explore_32_9_outpaint_preview.json",
+   "graph_file": "C:\\Users\\S\\share\\comfy-bench\\comfy\\workflows/flux_fill_explore_32_9_outpaint_preview.json",
    "graph_sha256_12": "7e2f7235741a",
    "notes": [
     "dropped strength-0 LoraLoader placeholder(s)"

@@ -52,11 +52,23 @@ HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 ID_RE = re.compile(r"^kr_[A-Za-z0-9_-]{8,24}$")
 RESERVED = {"admin", "no-auth", "local"}
 # Old key names the public usage page (generate_dashboard.py) counts as someone else's: one person,
-# several names over time. Never given to a new key.
-MERGED_NAMES = {"Anlang": "Anlang Lu", "Anlang (Mac Mini)": "Anlang Lu",
-                "Anlang Key": "Anlang Lu",
-                "Linda": "Yumeng", "Grace": "Yumeng",
-                "test": "admin", "testuser": "admin"}
+# several names over time. Never given to a new key. People's names stay out of this public repo:
+# the host keeps them in ~/.mtplx/merged-names.json, {"old name": "the name it counts as"}.
+MERGED_NAMES_FILE = Path.home() / ".mtplx" / "merged-names.json"
+
+
+def merged_names() -> dict:
+    out = {"test": "admin", "testuser": "admin"}    # the owner's removed test keys
+    try:
+        d = json.loads(MERGED_NAMES_FILE.read_text())
+    except (OSError, ValueError):
+        d = None
+    if isinstance(d, dict):
+        out.update({str(k): str(v) for k, v in d.items() if isinstance(k, str) and isinstance(v, str)})
+    return out
+
+
+MERGED_NAMES = merged_names()           # as the process started; merged_names() reads it again
 MAX_PENDING = 20
 PER_CLIENT_DAY = 3
 PENDING_DAYS = 7
@@ -167,10 +179,11 @@ class Keys:
     def save_keys(self, keys: dict) -> None:
         self._write(self.keys_file, {"keys": keys})
 
-    def load_requests(self) -> list:
-        """Caller holds the lock. Drops what has expired."""
+    def load_requests(self, strict: bool = False) -> list:
+        """Caller holds the lock. Drops what has expired. strict: a file that exists but cannot be
+        read is an error, so a caller that saves never writes over it as if it were empty."""
         t = time.time()
-        reqs = [r for r in self._read(self.requests_file, "requests", [])
+        reqs = [r for r in self._read(self.requests_file, "requests", [], strict)
                 if isinstance(r, dict) and r.get("id")
                 and (r.get("status") != "pending" or t - r.get("created", 0) < PENDING_DAYS * 86400)
                 and (r.get("status") == "pending" or t - r.get("decided", 0) < KEEP_DECIDED_DAYS * 86400)]
@@ -221,7 +234,7 @@ class Keys:
         """Why a name or hash cannot be used, or ""."""
         if name:
             low = same_name(name)
-            if any(low == same_name(n) for n in list(RESERVED) + list(MERGED_NAMES) + list(keys)
+            if any(low == same_name(n) for n in list(RESERVED) + list(merged_names()) + list(keys)
                    + self.load_retired()):
                 return "that name is already used: pick another"
             if any(r["status"] == "pending" and r["id"] != skip and same_name(r["name"]) == low for r in reqs):
@@ -244,7 +257,7 @@ class Keys:
             raise KeysError(400, "send the SHA-256 of the new key (64 hex characters)")
         t = time.time()
         with self.locked():
-            reqs = self.load_requests()
+            reqs = self.load_requests(strict=True)
             # the same request sent again (its answer was lost on the way): the same answer
             again = next((r for r in reqs if r["status"] == "pending" and r["hash"] == h
                           and r["name"] == name), None)
@@ -287,7 +300,7 @@ class Keys:
 
     def withdraw(self, rid: str, raw_key: str) -> None:
         with self.locked():
-            reqs = self.load_requests()
+            reqs = self.load_requests(strict=True)
             r = self._find(reqs, rid)
             if not raw_key or not hmac.compare_digest(hash_key(raw_key), r["hash"]):
                 raise KeysError(404, "no such request (a request is kept 7 days)", "not_found")
@@ -311,7 +324,7 @@ class Keys:
 
     def decide(self, rid: str, approve: bool, by: str, name=None, classes=None) -> dict:
         with self.locked():
-            reqs = self.load_requests()
+            reqs = self.load_requests(strict=True)
             r = self._find(reqs, rid)
             if r["status"] != "pending":
                 raise KeysError(409, "that request was already %s" % r["status"], "conflict")

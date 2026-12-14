@@ -5,7 +5,7 @@
 #   benchmark/run.sh quick           # 1k-64k ladder, no concurrency: sanity check on a new host
 #   benchmark/run.sh 9b,27b          # only these confs
 #   benchmark/run.sh media           # image + 3D jobs (add `video` for the slow one)
-#   benchmark/run.sh comfy           # Sean's 21 ComfyUI workflows (cross-benchmark; see comfy/README.md)
+#   benchmark/run.sh comfy           # S.'s 21 ComfyUI workflows (cross-benchmark; see comfy/README.md)
 #   benchmark/run.sh fit             # just recompute recommendations from stored results
 #   benchmark/run.sh apply           # same, and rewrite model-config/*.conf
 #

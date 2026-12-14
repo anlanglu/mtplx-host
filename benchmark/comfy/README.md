@@ -1,6 +1,6 @@
-# ComfyUI cross-benchmark (vs Sean's RTX 5090 box)
+# ComfyUI cross-benchmark (vs S.'s RTX 5090 box)
 
-Sean runs **comfyui-agent-kit-v2**: 21 validated ComfyUI workflows (image,
+S. runs **comfyui-agent-kit-v2**: 21 validated ComfyUI workflows (image,
 edit, video, outpaint) behind an MCP server on a Windows RTX 5090 32 GB.
 This suite runs the **same 21 workflow graphs** against a ComfyUI on this
 Mac (PyTorch MPS), with the same prompts, seeds and sizes, so
@@ -17,20 +17,20 @@ The kit itself is not needed at runtime.
 
 | file | what |
 |---|---|
-| `cases.json` | the bench definition: 21 cases, fixed values + registry targets, fixtures, Sean's `typical_seconds` estimates. Generated — edit `make_cases.py`, not this. |
+| `cases.json` | the bench definition: 21 cases, fixed values + registry targets, fixtures, S.'s `typical_seconds` estimates. Generated — edit `make_cases.py`, not this. |
 | `make_cases.py` | regenerates `cases.json` from a kit checkout (`--kit DIR`, default `$COMFY_KIT` or `~/Downloads/comfyui-agent-kit-v2`). Re-run after a kit update and commit the diff. |
 | `comfy_bench.py` | the runner. Stdlib-only, Python 3.10+, macOS **and** Windows. Talks to ComfyUI's HTTP API (`--base`, default `http://127.0.0.1:8188`) — no MCP needed. |
 | `fetch_models.sh` | host-side: downloads every model file the 21 workflows need (~230 GB) into `~/.mtplx/comfyui/ComfyUI/models`. `--check` lists what is missing. `--repo OWNER/NAME --to DIR` mirrors one whole Hugging Face repo with the same parallel chunks. |
 | `gpu_microbench.py` | one minute: achieved TFLOPS of a diffusion step's matmul and attention per dtype, in PyTorch-MPS and MLX (whichever the python has). Run with the GPU otherwise idle. |
 | `mlx_bench.py` | runs the Qwen 2.1, Fibo 2.0 dev and Ideogram 4 quick cases on **mflux (MLX)** instead of ComfyUI: same prompts, sizes, steps, guidance, seed. Writes comfy_bench-shaped JSON and the images. See "MLX (mflux) instead of ComfyUI" below. |
 | `mlx_from_comfy.py` | builds the official Hugging Face folders mflux loads from the ComfyUI files already on disk (renames, splits fused weights, trims padding), checks sampled bytes bit for bit against the repo, and downloads only what has no local twin. Resumable, SHA-256 checked. |
-| `compare.py` | joins two result files (ours + Sean's) into a markdown table + JSON. |
+| `compare.py` | joins two result files (ours + S.'s) into a markdown table + JSON. |
 | `mps_swaps.json` | `--mac-weights`: kit file → the same model in bf16 (what MPS runs natively). |
 | `mps_bf16.py` | decodes an fp8 / int8 / w4a8 file into a bf16 copy once (`*.mps_bf16.safetensors`), for models with no published bf16. Run with ComfyUI's python. |
 | `workflows/`, `custom_nodes/`, `fixtures/` | vendored graphs, nodes, and the three input images (below). |
 
 Results land in `benchmark/results/<chip>-<RAM>GB/comfy-*.json` — the same
-folder and spirit as `media-*.json` (this Mac: `M5Max-128GB`; Sean's box
+folder and spirit as `media-*.json` (this Mac: `M5Max-128GB`; S.'s box
 will be e.g. `RTX5090-64GB`).
 
 ## Running on this host
@@ -39,7 +39,7 @@ One-time setup (all under `~/.mtplx/comfyui/`, nothing committed):
 
 ```bash
 git clone https://github.com/comfyanonymous/ComfyUI.git ~/.mtplx/comfyui/ComfyUI
-cd ~/.mtplx/comfyui/ComfyUI && git checkout v0.47.0   # the version Sean validated on
+cd ~/.mtplx/comfyui/ComfyUI && git checkout v0.47.0   # the version S. validated on
 /opt/homebrew/bin/python3.12 -m venv ~/.mtplx/comfyui/.venv
 ~/.mtplx/comfyui/.venv/bin/pip install -U pip
 ~/.mtplx/comfyui/.venv/bin/pip install torch torchvision torchaudio   # MPS is built in
@@ -61,7 +61,7 @@ Run + serve:
 cd ~/.mtplx/comfyui/ComfyUI && ~/.mtplx/comfyui/.venv/bin/python main.py --listen 127.0.0.1 --port 8188 \
     --use-pytorch-cross-attention --gpu-only &
 cd ~/repos/mtplx-host/benchmark
-./run.sh comfy --quick --mac-weights --repeat 2   # the 8 cases Sean ran, Mac-native weights
+./run.sh comfy --quick --mac-weights --repeat 2   # the 8 cases S. ran, Mac-native weights
 ./run.sh comfy --quick                            # same, the kit's exact fp8/int8/w4a8 files
 ./run.sh comfy              # all 21 cases (videos are slow; --only to slice)
 ./run.sh comfy --only ltx_2_5 --resume
@@ -104,18 +104,18 @@ kit's MCP takes for friends' jobs.
   the benchmark again, which disrupts more than one blocking run.
 - **Without the lease client** (the suite copied elsewhere), the old rule applies: the runner
   refuses to start while the router is busy (same fairness rule as `media.py`; `--force`
-  overrides). Sean's machine has no router, so all of this is skipped there.
+  overrides). S.'s machine has no router, so all of this is skipped there.
 
 Cases run grouped by family; the first case
 of each family is recorded `cold: true` because it pays the model load —
 compare warm numbers, or run twice with `--resume` and keep the second run.
 
-## Running on Sean's side
+## Running on S.'s side
 
-**Ready-made package and instructions: `SEAN.md`**, now for the full 21-case run with
+**Ready-made package and instructions: `REMOTE_RUN.md`**, now for the full 21-case run with
 `--unload-between`, to match `comfy-all-mac.json` (zipped as
-`~/local_ai_host/sean-comfy-bench-full.zip`; the 2026-12-05 quick-run package was
-`sean-comfy-bench.zip`). `--check` also lists model files a case loads that his ComfyUI does not
+`~/local_ai_host/comfy-bench-full.zip (named for him)`; the 2026-12-05 quick-run package was
+`comfy-bench.zip`). `--check` also lists model files a case loads that his ComfyUI does not
 have (`/models/<folder>` listings, after the same graph preparation as a run), and a real run
 prints the same list as a warning. The runner records, per case, the cold first run and
 (with `--repeat 2`) a warm second run (`warm_s`), ComfyUI's own execution time (`exec_s`, from
@@ -143,7 +143,7 @@ Fixtures are committed, so both sides hash-verify the same input images
 
 ## What gets replaced on macOS
 
-| Sean's (Windows/NVIDIA) | Here (macOS/M5 Max) | Notes |
+| S.'s (Windows/NVIDIA) | Here (macOS/M5 Max) | Notes |
 |---|---|---|
 | ComfyUI Windows **portable** 7z | `git clone` + venv | the kit's README: any self-started ComfyUI works over HTTP |
 | `run_nvidia_gpu.bat` (CUDA) | `python main.py --port 8188` (MPS) | torch MPS is built into the pip wheels |
@@ -157,7 +157,7 @@ Fixtures are committed, so both sides hash-verify the same input images
 | family | quant in the kit | runs on MPS? | replacement |
 |---|---|---|---|
 | ming | bf16 + w4a8 encoder | **yes, as-is** (2026-12-05) | none — cold 76.8 s incl. model load, warm 2.1 s; tree peak 21.3 GB, system rise 20.7 GB (`comfy-ming.json`, `comfy-ming-warm.json`) |
-| ideogram | fp8_scaled | **yes, as-is** (2026-12-05) | none — 112.4 s vs Sean's ~30 s estimate; tree peak 26.6 GB (`comfy-ideogram.json`) |
+| ideogram | fp8_scaled | **yes, as-is** (2026-12-05) | none — 112.4 s vs S.'s ~30 s estimate; tree peak 26.6 GB (`comfy-ideogram.json`) |
 | fibo | int8_convrot | **yes, as-is** (2026-12-05) | none — 343.0 s vs ~30 s estimate (slowest image family so far); tree peak 20.0 GB (`comfy-fibo.json`) |
 | qwen_image_2_1 | int8_convrot | **yes, as-is** (2026-12-05) | none — all 5 cases done: t2i cold 78.2 s / turbo 26.1 s, edit 120.5 s, turbo edit 30.2 s, inspired 116.5 s; tree peak 25.4 GB (`comfy-qwen-image-2-1.json`) |
 | minimax_h3_image | int8_convrot + nvfp4_awq + w4a8 | loads and samples, but the 32B **nvfp4_awq encoder runs emulated on CPU** | second attempt (v2 graphs): t2i **interrupted at the TextGenerateV2 node** (23:15) after 167 s; edit **crashed ComfyUI** (connection reset, tree peak 147 GB — memory pressure). The v3 graphs switch that enhancer branch off — vendoring them is the candidate fix, with an int8/bf16 encoder swap (kit v3 §1.2 G) as backup (`comfy-minimax-h3-image.json`). **2026-12-06 quick run: the v2 t2i does complete — 2 h 31 m total, ~2 h 27 m of it the w4a8 9B prompt enhancer on CPU (~3000 tokens at 2–3.5 tok/s); the H3 16MP sampling itself is 4 m 10 s (6 steps, 42 s/step) + VAE** (`comfy-quick.json`) **Later 2026-12-06: flags + `--mac-weights` (9B enhancer in bf16 via `mps_bf16.py`, 32B encoder int8, H3 bf16) → 495–630 s; see "Speeding up our side"** |
@@ -165,7 +165,7 @@ Fixtures are committed, so both sides hash-verify the same input images
 | krea_2 | fp8_scaled | **yes, as-is** (2026-12-05) | none — t2i 191.7 s, style-reference LoRA 116.4 s vs ~20 s friend estimates (fp8 emulated on MPS); tree peak 21.0 / 26.9 GB (`comfy-krea-2.json`) |
 | flux_3_klein | int8_convrot + w4a8 | **yes, as-is** (2026-12-06) | none — t2i wall 1751.8 s, but ~29 m of it is the w4a8 9B prompt **upsampler on CPU** (~6.4 tok/s); the flux sampling itself is a small fraction; tree peak 36.5 GB (`comfy-quick.json`) **Later 2026-12-06: flags + `--mac-weights` (upsampler in bf16, 12.6 tok/s) → 52 s** |
 | ltx_2_5 | int8_convrot | **yes, with `--mac-weights`** (2026-12-07) | 22B transformer → Lightricks' bf16 (Gemma 12B encoder kept int8, one pass); t2v 75.9 s cold, i2v 34.2 s, first+last frame 260.4 s; tree peak 74 GB (`comfy-all-mac.json`) |
-| flux_fill | fp16/bf16 (t5xxl, fill dev) | **yes, as-is** (2026-12-06) | none — outpaint preview wall 94.5 s / exec 92.4 s (vs Sean's 24.2 s); tree peak 32.4 GB (`comfy-quick.json`) |
+| flux_fill | fp16/bf16 (t5xxl, fill dev) | **yes, as-is** (2026-12-06) | none — outpaint preview wall 94.5 s / exec 92.4 s (vs S.'s 24.2 s); tree peak 32.4 GB (`comfy-quick.json`) |
 
 **2026-12-05 follow-up (v3 kit):** the kit's `model_compatibility.json` lists bf16 alternates
 for the families above and `fetch_models.sh` now has them as families (`fibo_bf16`,
@@ -175,7 +175,7 @@ for the families above and `fetch_models.sh` now has them as families (`fibo_bf1
 `Comfy-Org/MiniMax-H3`, not fetched). H3 video has `minimax_h3_fl2va_pruned_bf16` (40 GB)
 and an fp16 video VAE. Re-run each family's cases after its files land and update the table.
 
-**2026-12-06: first cross-benchmark vs Sean's real run.** Sean ran the quick
+**2026-12-06: first cross-benchmark vs S.'s real run.** S. ran the quick
 suite — the 8 image cases (the first case of each image family), kit-v2
 graphs, `--repeat 2` — on the RTX 5090 box:
 `results/RTX5090-62GB/comfy-quick.json`. The same 8 ran here:
@@ -189,7 +189,7 @@ his/ours): the 5090 is **4–15× faster on pure diffusion** (flux_fill
 47.2/9092.8, flux_3_klein 10.8/1750.5), where the w4a8 9B text model runs on
 **CPU** here (2–6.5 tok/s) and dominates everything — minimax's 2 h 31 m is
 ~2 h 27 m of text generation; its 16MP sampling is 4 m 10 s. Memory is never
-our constraint (tree peaks ≤ 36.5 GB of 128 GB); Sean peaks at 30.5 GB of his
+our constraint (tree peaks ≤ 36.5 GB of 128 GB); S. peaks at 30.5 GB of his
 32 GB VRAM — he is the bound side. Caveats: our run had contention (HF model
 downloads + chat traffic), his had 4.6 GB VRAM used by other apps; every warm
 repeat was a node-cache hit on both machines. The two enhancer cases need
@@ -239,9 +239,9 @@ Measuring traps found on the way (the runner handles both now):
 
 **Result**: `results/M5Max-128GB/comfy-quick-mac.json` (`--quick --mac-weights --unload-between
 --retry-contended 3 --repeat 2`, ComfyUI started by the kit with the flags; no case overlapped chat),
-joined with Sean's run in `comfy-compare-mac.json`. exec_s:
+joined with S.'s run in `comfy-compare-mac.json`. exec_s:
 
-| case | 5090 (Sean) | ours before | ours now | 5090 faster by: before | now |
+| case | 5090 (S.) | ours before | ours now | 5090 faster by: before | now |
 |---|---|---|---|---|---|
 | qwen 2.1 quality t2i | 10.5 | 120.1 | 51.3 | 11.4× | 4.9× |
 | minimax h3 image t2i 16MP | 47.2 | 9092.8 | 629.9 | 193× | 13.3× |
@@ -263,7 +263,7 @@ Notes on the new numbers:
   for this model (likely its attention mask). Attention is a global flag, and every other family
   gained, so the flag stays.
 - **fibo is still the worst ratio:** 50 steps at 4.85 s/step in bf16 (242 of its 254 s). That is plain
-  compute. Sean's whole case takes 21 s, so his GPU is >11× faster per step.
+  compute. S.'s whole case takes 21 s, so his GPU is >11× faster per step.
 - The remaining 2–13× is hardware: per-step diffusion compute (M5 Max GPU vs RTX 5090) plus model
   loads from disk on every cold case.
 
@@ -277,7 +277,7 @@ need no swap. Videos ran first (02:00–02:30, chat quiet, at most 1 rerun), the
 done with no chat overlap and no reruns; every image and video was checked by eye.
 Results: `../results/M5Max-128GB/comfy-all-mac.json`.
 
-| case | ours now (s) | ours before (s) | 5090: Sean measured / estimate (s) |
+| case | ours now (s) | ours before (s) | 5090: S. measured / estimate (s) |
 |---|---|---|---|
 | qwen 2.1 quality t2i | 48.6 | 120.1 | 10.5 |
 | qwen 2.1 turbo t2i | 17.9 | 26.1 | ~10 |
@@ -302,7 +302,7 @@ Results: `../results/M5Max-128GB/comfy-all-mac.json`.
 | ltx 2.5 first+last frame (5 s, 1280×704) | 260.4 | never ran | ~80 |
 
 "Before" is the kit's exact files without the launch flags (Dec 5 per-family runs, Dec 6 quick
-run). "~" values are Sean's own guesses from the kit (`friend_seconds`), not measurements; only the
+run). "~" values are S.'s own guesses from the kit (`friend_seconds`), not measurements; only the
 8 unmarked ones were timed on his 5090. On those 8 we are now **6.3× slower** (994 s vs 159 s with
 klein cold), down from 73× before any tuning and 7.8× in yesterday's quick run (MiniMax image
 gained most: 408 s with no chat model resident vs 630 s). Each family's first case is cold
@@ -386,6 +386,6 @@ record it in the case's `notes` when regenerating `cases.json`.
 - Wall time from submit to history-done is the comparable number. Memory
   columns differ in kind (Mac: system rise + process tree + GPU alloc;
   Windows: VRAM + system) — printed, never ratioed.
-- First-run effects: each family's first case is `cold` (model load). Sean's
+- First-run effects: each family's first case is `cold` (model load). S.'s
   registry `typical_seconds` are estimates at default settings validated at
   reduced size — they are a placeholder column until his real run lands.

@@ -101,7 +101,7 @@ MAX_BINARY = 5 << 20      # largest non-text file get_task_file returns (base64)
 # cached tool list predates get_task_file.
 INLINE_IMAGES, INLINE_IMAGE_MAX = 4, 3 << 20
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif")
-MAX_BODY = 12 * 1024 * 1024
+MAX_BODY = 28 * 1024 * 1024        # 20 MB of files as base64 JSON (review Q7: it was 12)
 ACCESS_TTL_S = 24 * 3600
 REFRESH_TTL_S = 90 * 24 * 3600
 CODE_TTL_S = 600
@@ -483,7 +483,7 @@ def tool_defs(app: "App", models: list, key: str = "") -> list:
                                                 "the agent's folder.")},
                     "files": {"type": "array", "maxItems": 500,
                               "description": ("Agent mode: files to place in the agent's folder "
-                                              "before it starts (20 MB in all)."),
+                                              "before it starts (20 MB in all, counted after base64 is decoded)."),
                               "items": {"type": "object", "required": ["path", "content"],
                                         "properties": {
                                             "path": {"type": "string",
@@ -532,6 +532,11 @@ def tool_defs(app: "App", models: list, key: str = "") -> list:
                     "task_id": task_id_prop,
                     "wait_seconds": wait_prop,
                     "include_reasoning": reasoning_prop,
+                    "include_earlier": {"type": "boolean",
+                                        "description": ("Agent mode: also return the text of the "
+                                                        "agent's messages before its final one "
+                                                        "(it may have written part of its answer "
+                                                        "there, between tool calls).")},
                     "offset": {"type": "integer", "minimum": 0,
                                "description": "Start the answer at this character (paging)."},
                 },
@@ -733,7 +738,7 @@ class Tools:
 
     # -- agent results ------------------------------------------------------------
 
-    def _collect_agent(self, key: str, tid: str, wait: int, offset: int):
+    def _collect_agent(self, key: str, tid: str, wait: int, offset: int, earlier: bool = False):
         try:
             v = self.app.agents.wait(tid, key, wait)
         except mtplx_agent.AgentError as exc:
@@ -744,7 +749,7 @@ class Tools:
             res = self.app.agents.result(tid, key)
         except mtplx_agent.AgentError as exc:
             raise ToolError(f"Task {tid} {v.get('status')}: {exc.message}")
-        return self._agent_answer(key, tid, v, res, offset)
+        return self._agent_answer(key, tid, v, res, offset, earlier)
 
     @staticmethod
     def _agent_progress(tid: str, v: dict) -> str:
@@ -765,24 +770,40 @@ class Tools:
                 f'Call check_task with task_id="{tid}" to collect the result; each call waits up '
                 f"to {DEFAULT_WAIT_S}s. You can do other work in the meantime.")
 
-    def _agent_answer(self, key: str, tid: str, v: dict, res: dict, offset: int) -> dict:
+    def _agent_answer(self, key: str, tid: str, v: dict, res: dict, offset: int,
+                      with_earlier: bool = False) -> dict:
         status = res.get("status") or v.get("status")
         answer = (res.get("answer") or "").strip()
+        earlier = [e for e in res.get("earlier") or [] if isinstance(e, str) and e.strip()]
         head = ""
         if status != "done":
             head = (f"[Agent task {tid} {status}"
                     + (f": {res['error']}" if res.get("error") else "")
                     + (". What it had so far:]\n\n" if answer else ".]\n"))
         text = head + (answer or ("[The agent gave no final message.]" if status == "done" else ""))
+        if with_earlier and earlier:
+            text = ("[The agent's earlier messages, in order:]\n\n" + "\n\n---\n\n".join(earlier)
+                    + "\n\n[Its final message:]\n\n" + text)
         parts = [_page(text, offset, tid)]
+        if earlier and not with_earlier and offset == 0:
+            n = sum(len(e) for e in earlier)
+            parts.append(f"\n\n(The agent also wrote {len(earlier)} earlier message"
+                         f"{'s' if len(earlier) != 1 else ''} ({n:,} characters) between its tool "
+                         f"calls. If the answer above looks cut short, call check_task with "
+                         f'task_id="{tid}" and include_earlier=true.)')
         files = res.get("files") or []
+        # a repository the agent cloned: its own files are not results (review T2)
+        repos = {str(f.get("path") or "").split("/.git/", 1)[0] for f in files
+                 if "/.git/" in str(f.get("path") or "")}
+        in_repo = lambda p: any(p.startswith(r + "/") for r in repos)    # noqa: E731
         images, image_names = [], []
         if offset == 0 and status == "done":
             for f in files:
                 p = str(f.get("path") or "")
                 if (len(images) >= INLINE_IMAGES or not p.lower().endswith(IMAGE_EXTS)
                         or int(f.get("size") or 0) > INLINE_IMAGE_MAX
-                        or f.get("new") is False):        # carried over from an earlier task
+                        or f.get("new") is False          # carried over from an earlier task
+                        or in_repo(p) or p.startswith(".git/")):
                     continue
                 try:
                     data = self.app.agents.read_file(tid, key, p)
@@ -792,11 +813,26 @@ class Tools:
                                "mimeType": mimetypes.guess_type(p)[0] or "image/png"})
                 image_names.append(p)
         if files and offset == 0:
-            shown = files[:60]
+            # git's own files in a cloned repo are one line each repo, not a page of hooks
+            git_n: dict = {}
+            listed = []
+            for f in files:
+                p = str(f.get("path") or "")
+                root = p.split("/.git/", 1)[0] + "/.git/" if "/.git/" in p else (".git/" if p.startswith(".git/") else "")
+                if root:
+                    if root not in git_n:
+                        listed.append({"path": root, "_git": True})
+                    git_n[root] = git_n.get(root, 0) + 1
+                else:
+                    listed.append(f)
+            shown = listed[:60]
             parts.append("\n\nFiles in its folder (read them with get_task_file; if you have no "
                          "such tool, reconnect to this server to refresh its tool list):\n" + "\n".join(
-                f"- {f['path']} ({fmt_size(int(f.get('size') or 0))})" for f in shown)
-                + (f"\n- ... and {len(files) - 60} more" if len(files) > 60 else ""))
+                (f"- {f['path']} ({git_n[f['path']]} file{'s' if git_n[f['path']] != 1 else ''}: git's own, "
+                 "from a cloned repository)"
+                 if f.get("_git") else f"- {f['path']} ({fmt_size(int(f.get('size') or 0))})")
+                for f in shown)
+                + (f"\n- ... and {len(listed) - 60} more" if len(listed) > 60 else ""))
         if image_names:
             parts.append("\n\nAttached below: " + ", ".join(image_names) + ".")
         if res.get("skipped_files") and offset == 0:
@@ -814,8 +850,11 @@ class Tools:
         out_tok = (res.get("tokens") or {}).get("output")
         if out_tok:
             meta.append(f"{out_tok:,} output tokens")
-        if v.get("finished") and v.get("created"):
-            meta.append(f"took {fmt_dur(v['finished'] - v['created'])}")
+        if v.get("finished") and (v.get("started") or v.get("created")):
+            # from its start: time spent waiting in the queue is not its own (review T3)
+            meta.append(f"took {fmt_dur(v['finished'] - (v.get('started') or v['created']))}")
+            if v.get("started") and v.get("created") and v["started"] - v["created"] >= 60:
+                meta.append(f"after {fmt_dur(v['started'] - v['created'])} in the queue")
         parts.append("\n\n— " + " · ".join(m for m in meta if m))
         return {"content": [{"type": "text", "text": "".join(parts)}] + images,
                 "isError": status == "failed"}
@@ -827,7 +866,7 @@ class Tools:
         wait = _int_arg(args, "wait_seconds", DEFAULT_WAIT_S, 0, MAX_WAIT_S)
         offset = _int_arg(args, "offset", 0, 0, 1 << 40)
         if jid.startswith(mtplx_agent.ID_PREFIX):
-            return self._collect_agent(key, jid, wait, offset)
+            return self._collect_agent(key, jid, wait, offset, bool(args.get("include_earlier")))
         return self._collect(key, jid, wait, bool(args.get("include_reasoning")), offset)
 
     def cancel(self, key: str, models: list, args: dict) -> str:
@@ -865,7 +904,7 @@ class Tools:
             line = (f"- {j['id']} · {j['_mode']} · {j.get('status')} · {j.get('model')} · "
                     f"started {fmt_dur(now_t - (j.get('created') or now_t))} ago")
             if j.get("finished"):
-                line += f" · took {fmt_dur(j['finished'] - (j.get('created') or j['finished']))}"
+                line += f" · took {fmt_dur(j['finished'] - (j.get('started') or j.get('created') or j['finished']))}"
             elif j.get("phase") and j["_mode"] == "text":
                 line += f" · {j['phase']}"
             if j["_mode"] == "agent" and j.get("tool_calls"):
@@ -1786,6 +1825,15 @@ req = urllib.request.Request(prov["baseURL"] + "/chat/completions",
                                       "Content-Type": "application/json"})
 reply = json.loads(urllib.request.urlopen(req, timeout=30).read())["choices"][0]["message"]["content"]
 open("out.txt", "w").write("made by the agent\n")
+if "EARLY" in msg:
+    ev("text", messageID="m1", text="EARLY FINDINGS before a tool call")
+if "CLONE" in msg:
+    os.makedirs("repo/.git/hooks", exist_ok=True)
+    for f in ("repo/.git/HEAD", "repo/.git/hooks/pre-commit.sample", "repo/README.md"):
+        open(f, "w").write("x\n")
+    png = open("pic.png", "rb").read() if os.path.exists("pic.png") else b"\x89PNG\r\n\x1a\n" + bytes(64)
+    open("repo/fixture.png", "wb").write(png)
+    open("mine.png", "wb").write(png)
 ev("tool_use", messageID="m1", tool="write", state={"status": "completed", "input": {"filePath": "out.txt"}})
 ev("step_finish", messageID="m1", reason="tool-calls", tokens={"input": 10, "output": 5, "cache": {"read": 0}})
 servers = {k: v for k, v in (((cfg.get("mcp") or {}).get("servers")) or {}).items() if k not in ("comfyui", "schedules")}
@@ -2287,6 +2335,10 @@ def selftest() -> None:  # noqa: C901 - one linear script
     text, err = tool(good, "list_tasks", {"limit": 5})
     ok(not err and jid in text and "· done ·" in text, "list_tasks")
 
+    def agent_id(text):
+        m = re.search(r"(agent_[0-9a-f]+)", text)
+        return m.group(1) if m else ""
+
     # agent mode: a fake OpenCode inside the real sandbox, model calls through the gateway
     if agent_on:
         text, err = tool(good, "delegate_task", {"task": "build it", "wait_seconds": 60,
@@ -2316,6 +2368,20 @@ def selftest() -> None:  # noqa: C901 - one linear script
            "a key without the ComfyUI capability gets no ComfyUI tools")
         text, err = tool(good, "get_task_file", {"task_id": aid, "path": "out.txt"})
         ok(not err and text.startswith("made by the agent"), "get_task_file")
+        # review T1/T2: text before a tool call is kept; a cloned repo's images are not results
+        text, err = tool(other, "delegate_task", {"task": "EARLY CLONE", "wait_seconds": 60})
+        ok(not err and "EARLY FINDINGS" not in text and "1 earlier message" in text
+           and "include_earlier=true" in text, "T1: the answer says the agent wrote earlier text: " + text[:200])
+        eid = re.search(r"agent task (agent_[0-9a-f]+)", text).group(1)
+        ok("repo/.git/ (2 files: git's own" in text and "hooks/pre-commit" not in text
+           and "repo/README.md" in text, "T2: a cloned repo's .git is one line in the file list")
+        st, _, obj = rpc(other, "tools/call", {"name": "check_task", "arguments": {"task_id": eid, "wait_seconds": 0}})
+        imgs = obj["result"]["content"][1:]
+        ok("Attached below: mine.png." in obj["result"]["content"][0]["text"] and len(imgs) == 1,
+           "T2: images inside a cloned repo are not attached")
+        text, err = tool(other, "check_task", {"task_id": eid, "wait_seconds": 0, "include_earlier": True})
+        ok(not err and text.index("EARLY FINDINGS") < text.index("AGENT DONE"),
+           "T1: include_earlier returns the earlier text before the final message")
         ok("PERSON" not in text, "an MCP caller gets the agent rules, not the chat rules")
         text, err = tool(good, "delegate_task", {"task": "again", "files_from": aid, "wait_seconds": 60})
         ok(not err and "INHERITED" in text, "files_from: a follow-up starts with the earlier files")
@@ -2339,9 +2405,22 @@ def selftest() -> None:  # noqa: C901 - one linear script
         text, err = tool(good, "cancel_task", {"task_id": aid})
         ok(not err and "deleted" in text, "delete a finished agent task")
         # the queue: extra delegated tasks wait instead of being refused, behind people's chats
-        def agent_id(text):
-            m = re.search(r"(agent_[0-9a-f]+)", text)
-            return m.group(1) if m else ""
+        # review Q1: a queue tick while start() still prepares the folder must not start it
+        seen_q1 = []
+        real_prepare = mtplx_agent.AgentRunner._prepare
+        def tick_first(runner, t, *a, **kw):
+            runner._dispatch()
+            seen_q1.append(t.status)
+            return real_prepare(runner, t, *a, **kw)
+        mtplx_agent.AgentRunner._prepare = tick_first
+        try:
+            text, err = tool(good, "delegate_task", {"task": "NAP ready", "wait_seconds": 30})
+        finally:
+            mtplx_agent.AgentRunner._prepare = real_prepare
+        if "AGENT DONE" not in text and agent_id(text):
+            text, err = tool(good, "check_task", {"task_id": agent_id(text), "wait_seconds": 30})
+        ok(seen_q1 == ["queued"] and "AGENT DONE" in text,
+           "Q1: a queued task waits for its folder and prompt, then runs with them: %s %s" % (seen_q1, text[:80]))
         q = [tool(good, "delegate_task", {"task": "NAP %d" % i, "wait_seconds": 0})[0] for i in range(3)]
         ok(all(agent_id(x) for x in q) and "waiting in the host's queue (place 1" in q[2]
            and "queue" not in q[0] and "queue" not in q[1],

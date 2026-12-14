@@ -122,6 +122,7 @@ MAX_WORK_BYTES = 2 << 30
 MAX_RSS_KB = 8 << 20
 MAX_NET_BYTES = 2 << 30
 MAX_INPUT_BYTES = 20 << 20          # caller's files + context
+MAX_EARLIER_CHARS = 400_000         # text of the agent's messages before its last, kept with the result
 MAX_SEALED_FILES_BYTES = 200 << 20  # what is kept of the work folder
 MAX_INHERIT_TASKS = 4
 SESSION_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
@@ -193,7 +194,9 @@ which ones you made, and finish the task.
   the local network or this machine's own services, and you cannot see anyone's files.
 - This folder is deleted when you finish. Only its files are kept for the caller.
 - When you are done, reply with the complete result: the answer itself, then a short list
-  of the files you made, if any. The caller sees only your final message and the files.
+  of the files you made, if any. The caller sees only your final message and the files:
+  text you write before a tool call is not part of the answer. So after your last tool
+  call, write the WHOLE answer again in one final message, even parts you wrote earlier.
 """
 
 PERSON_RULES = """# You are chatting with a person
@@ -531,7 +534,8 @@ def public_address(host: str) -> Optional[str]:
 # Not the internet, though Python 3.9's is_global says so (audit A6): site-local IPv6, NAT64
 # (64:ff9b::7f00:1 can reach this host's loopback on a NAT64 network), 6to4, Tailscale.
 NOT_PUBLIC = tuple(ipaddress.ip_network(n) for n in (
-    "fec0::/10", "64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "100.64.0.0/10"))
+    "fec0::/10", "64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "100.64.0.0/10",
+    "::/96"))    # IPv4-compatible IPv6 (::127.0.0.1): macOS won't route it, but it is not the internet
 
 
 # ---------------------------------------------------------------- tasks
@@ -575,6 +579,7 @@ class Task:
         self.minutes = minutes
         self.started: Optional[float] = None
         self.message = ""                   # the prompt, kept while it is queued
+        self.ready = False                  # queued, and its folder and prompt are in place
         self.position = 0                   # place in the host's queue while queued
 
     def answer(self) -> str:
@@ -582,6 +587,21 @@ class Task:
             return strip_queue_notice("\n".join(self.texts[self.last_msg])).strip()
         allt = [t for v in self.texts.values() for t in v]
         return strip_queue_notice(allt[-1]).strip() if allt else ""
+
+    def earlier(self) -> list:
+        """The text of the agent's messages before its last, in order: a model that wrote part
+        of its answer before a tool call lost it with the work folder (review T1)."""
+        out, total = [], 0
+        for mid, parts in self.texts.items():
+            if mid == self.last_msg:
+                continue
+            txt = strip_queue_notice("\n".join(parts)).strip()
+            if txt:
+                out.append(txt[:MAX_EARLIER_CHARS - total])
+                total += len(out[-1])
+                if total >= MAX_EARLIER_CHARS:
+                    break
+        return out
 
     def view(self) -> dict:
         v = {"id": self.id, "status": self.status, "phase": self.phase, "model": self.model,
@@ -667,7 +687,7 @@ class AgentRunner:
     def _write_meta(self, meta: dict) -> None:
         d = self._dir(meta["id"])
         d.mkdir(mode=0o700, exist_ok=True)
-        tmp = d / "meta.json.tmp"
+        tmp = d / f"meta.json.{threading.get_ident()}.tmp"     # two threads may write at once
         tmp.write_text(json.dumps(meta))
         os.replace(tmp, d / "meta.json")
 
@@ -772,7 +792,14 @@ class AgentRunner:
             raise AgentError(500, f"could not prepare the task folder: {exc}")
         self._write_meta(self._meta_of(t))
         if queue:
-            t.message = message
+            # only now may the queue start it: before, it had no prompt and no folder (review Q1)
+            with self.lock:
+                gone = t.status != "queued"         # cancelled while its folder was made
+                if not gone:
+                    t.message, t.ready = message, True
+            if gone:
+                shutil.rmtree(t.ws, ignore_errors=True)
+                return t
             log.info("agent task %s queued (%s, %d min)", tid, model, minutes)
             self._dispatch()                # one with a free slot starts right away
             return t
@@ -819,7 +846,7 @@ class AgentRunner:
             active = [x for x in self.tasks.values() if x.status in ACTIVE]
             used = {x.oc_port for x in active}
             for t in queued:
-                if t.status != "queued":
+                if t.status != "queued" or not t.ready:
                     continue
                 if len(active) >= MAX_ACTIVE_TOTAL - PEOPLE_RESERVE:
                     break
@@ -836,11 +863,17 @@ class AgentRunner:
                 active.append(t)
                 go.append(t)
         for t in go:
-            # the sandbox profile names the task's OpenCode port, which it only has now
-            (t.ws / "profile.sb").write_text(profile(t.ws.resolve(), t.oc_port, GATEWAY_PORT))
-            self._write_meta(self._meta_of(t))
-            message, t.message = t.message, ""
-            threading.Thread(target=self._run, args=(t, message), name=t.id, daemon=True).start()
+            # one that can't start fails alone; the others still start
+            try:
+                # the sandbox profile names the task's OpenCode port, which it only has now
+                (t.ws / "profile.sb").write_text(profile(t.ws.resolve(), t.oc_port, GATEWAY_PORT))
+                self._write_meta(self._meta_of(t))
+                message, t.message = t.message, ""
+                threading.Thread(target=self._run, args=(t, message), name=t.id, daemon=True).start()
+            except Exception as exc:
+                log.exception("agent task %s could not start", t.id)
+                self._finish(t, "failed", f"could not start: {exc}")
+                continue
             log.info("agent task %s started after %ds in the queue", t.id, int(t.started - t.created))
 
     def _forget(self, t: Task) -> None:
@@ -1133,7 +1166,7 @@ class AgentRunner:
             t.files = files
             sealed_files = vault.seal(pub, blob, f"agent-files:{t.id}".encode())
             with t.lock:
-                result = {"answer": t.answer(), "status": status, "error": err,
+                result = {"answer": t.answer(), "earlier": t.earlier(), "status": status, "error": err,
                           "steps": t.steps, "tokens": t.tokens, "files": files,
                           "skipped_files": skipped,
                           "tools": [{"tool": a, "input": b, "status": c} for a, b, c in t.tools[-200:]],
@@ -1148,7 +1181,8 @@ class AgentRunner:
             status, err = "failed", f"could not store the result: {exc}"
         finally:
             shutil.rmtree(t.ws, ignore_errors=True)
-        t.status, t.phase, t.error, t.finished = status, status, err, now()
+        with self.lock:
+            t.status, t.phase, t.error, t.finished = status, status, err, now()
         self._write_meta(self._meta_of(t))
         t.key = ""                                # no longer needed in memory
         t.done.set()
@@ -1162,6 +1196,8 @@ class AgentRunner:
              "tokens": t.tokens, "files": len(t.files), "pub": vault.pub_for(t.key) if t.key else None}
         if t.finished:
             m["finished"] = t.finished
+        if t.started:
+            m["started"] = t.started        # "took" counts from here, not from the queue (review T3)
         if t.error:
             m["error"] = t.error
         if not m["pub"]:
@@ -1191,7 +1227,7 @@ class AgentRunner:
             if t.status in PENDING and seconds > 0:
                 t.done.wait(seconds)
             return t.view()
-        return {k: meta.get(k) for k in ("id", "status", "model", "created", "finished",
+        return {k: meta.get(k) for k in ("id", "status", "model", "created", "started", "finished",
                                           "steps", "tool_calls", "tokens", "error")}
 
     def result(self, tid: str, key: str) -> dict:
@@ -1225,14 +1261,16 @@ class AgentRunner:
     def cancel(self, tid: str, key: str) -> str:
         t, meta = self._own(tid, key)
         with self.lock:
-            was_queued = t is not None and t.status == "queued"
-            if was_queued:
+            # one look, under the lock _finish sets the end under: a task that is still
+            # finishing is cancelled (its result stays), not deleted (review Q6)
+            st = t.status if t is not None else ""
+            if st == "queued":
                 t.status = t.phase = "cancelled"    # the queue skips it from now on
-        if was_queued:
+        if st == "queued":
             t.message = ""
             self._finish(t, "cancelled", "cancelled before it started")
             return "cancelled"
-        if t is not None and t.status in ACTIVE:
+        if st in ACTIVE:
             t.cancel.set()
             t.done.wait(20)
             return "cancelled"
@@ -1248,8 +1286,8 @@ class AgentRunner:
             meta = self._meta(d.name)
             if meta and meta.get("owner") == owner:
                 out[meta["id"]] = {k: meta.get(k) for k in ("id", "status", "model", "created",
-                                                            "finished", "steps", "tool_calls",
-                                                            "error")}
+                                                            "started", "finished", "steps",
+                                                            "tool_calls", "error")}
         with self.lock:
             for t in self.tasks.values():
                 if t.owner == owner:
@@ -1506,7 +1544,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
         u = urllib.parse.urlsplit(self.path)
         if u.scheme != "http" or not u.hostname:
             return self._plain(400, "only http:// URLs (use CONNECT for https)")
-        port = u.port or 80
+        try:
+            port = u.port or 80
+        except ValueError:                  # a port past 65535 (review Q8)
+            return self._plain(400, "that URL's port is not a number from 1 to 65535")
         if port not in EGRESS_PORTS:
             return self._plain(403, f"only ports {EGRESS_PORTS} are reachable from agent tasks")
         addr = public_address(u.hostname)

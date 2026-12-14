@@ -1,4 +1,4 @@
-# ComfyUI speed benchmark: the full run, instructions for Sean
+# ComfyUI speed benchmark: the full run, instructions for S.
 
 Thanks for the quick run on 6 December. This time we would like **all 21 workflows**, images and
 videos, so every case has a time measured on your RTX 5090 instead of the kit's estimate. The Mac

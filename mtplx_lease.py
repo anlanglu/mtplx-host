@@ -27,6 +27,7 @@ wants any more (M13); `held=True` registers memory the caller already occupies
 from __future__ import annotations
 
 import fcntl
+import http.client
 import json
 import logging
 import threading
@@ -69,12 +70,16 @@ class MemoryLease:
         self.wait_timeout_s = wait_timeout_s
         self.lease_id: str | None = None
         self._stop = threading.Event()
+        self._lk = threading.Lock()          # release() and the heartbeat's re-register
         self._beat: threading.Thread | None = None
 
     # -- router calls ------------------------------------------------------
 
     def _call(self, method: str, path: str, body: dict | None = None,
               timeout: float = 10.0) -> dict:
+        """The router's JSON answer. Any reply that is cut off or not JSON is a URLError, like a
+        router that can't be reached: before 2026-12-13 a ValueError or http.client.HTTPException
+        escaped release() and a media job never unlocked the MLX lock (review Q2)."""
         try:
             key = ADMIN_KEY_FILE.read_text().strip()
         except OSError:
@@ -85,8 +90,18 @@ class MemoryLease:
             headers={"Authorization": f"Bearer {key}",
                      "Content-Type": "application/json"},
         )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read() or b"{}")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read()
+        except urllib.error.HTTPError:
+            raise
+        except http.client.HTTPException as exc:
+            raise urllib.error.URLError(f"the router's reply was cut off ({exc!r})")
+        try:
+            d = json.loads(raw or b"{}")
+        except ValueError as exc:
+            raise urllib.error.URLError(f"the router's reply is not JSON ({exc})")
+        return d if isinstance(d, dict) else {}
 
     # -- public ------------------------------------------------------------
 
@@ -97,7 +112,34 @@ class MemoryLease:
 
     def acquire(self) -> bool:
         """Block until the router grants the memory. False = timed out, refused, or cancelled."""
-        down_since = None
+        start = time.monotonic()
+        try:
+            while True:
+                got = self._acquire(start)
+                if got is not None:
+                    return got
+                # None: the router restarted while we queued (404 for our lease). Queue again,
+                # in this loop (it was a recursion); the wait limit still counts from the start.
+        except Exception:  # noqa: BLE001 — the caller unlocks the MLX lock on False
+            log.exception("%s: the memory lease failed", self.name)
+            self.release()
+            return False
+
+    def _run_without(self, why: str) -> bool:
+        log.warning("%s: %s; running without a lease, and registering once the router is back",
+                    self.name, why)
+        old = self.lease_id
+        self.lease_id = None
+        if old:                              # best effort: our queued lease would wait for its TTL
+            try:
+                self._call("DELETE", f"/router/lease/{old}", timeout=3)
+            except (urllib.error.URLError, OSError):
+                pass
+        self._start_beat()                   # 404 for no lease -> registers it as held
+        return True
+
+    def _acquire(self, start: float):
+        down_since, err = None, None
         while True:
             try:
                 info = self._call("POST", "/router/lease",
@@ -110,21 +152,16 @@ class MemoryLease:
                               "without one", self.name, self.gb, exc.code)
                     return False
                 err = exc
-            except (urllib.error.URLError, OSError, ValueError) as exc:
+            except (urllib.error.URLError, OSError) as exc:
                 err = exc
             down_since = down_since or time.monotonic()
             if time.monotonic() - down_since >= ROUTER_DOWN_S:
-                log.warning("%s: router lease unavailable for %.0f s (%s); running without, "
-                            "and registering once it is back", self.name, ROUTER_DOWN_S, err)
-                self.lease_id = None
-                self._start_beat()           # 404 for no lease -> registers it as held
-                return True
+                return self._run_without(f"router lease unavailable for {ROUTER_DOWN_S:.0f} s ({err})")
             if self.cancelled and self.cancelled():
                 return False
             self._stop.wait(2.0)
         self.lease_id = info.get("lease_id")
-        start = time.monotonic()
-        down_since = None
+        down_since, told = None, False
         while info.get("status") != "granted":
             asked = time.monotonic()
             if asked - start >= self.wait_timeout_s:
@@ -138,21 +175,28 @@ class MemoryLease:
                 info = self._call("GET", f"/router/lease/{self.lease_id}?wait={WAIT_S:g}",
                                   timeout=WAIT_S + 10)
                 down_since = None
+                if info.get("restarting") and not told:
+                    told = True
+                    log.info("%s: the router restarts first; the job queues again after it", self.name)
             except urllib.error.HTTPError as exc:
-                if exc.code == 404:      # router restarted while we queued
-                    return self.acquire()
-                log.warning("%s: lease poll failed: %s", self.name, exc)
+                if exc.code == 404:          # router restarted while we queued: queue again
+                    self.lease_id = None
+                    return None
+                if 400 <= exc.code < 500:
+                    log.error("%s: the router refused the lease (HTTP %d)", self.name, exc.code)
+                    self.release()
+                    return False
+                down_since, err = down_since or asked, exc     # a 5xx counts as down too
             except (urllib.error.URLError, OSError) as exc:
                 # A poll is now open for most of the wait, so a router restart usually
                 # cuts one. Keep asking: once the router is back it answers 404 for the
                 # old lease and we queue again. Run without only if it stays away.
-                down_since = down_since or asked
+                down_since, err = down_since or asked, exc
+            if down_since is not None:
                 if time.monotonic() - down_since >= ROUTER_DOWN_S:
-                    log.warning("%s: router unreachable for %.0f s (%s); running without",
-                                self.name, time.monotonic() - down_since, exc)
-                    self.lease_id = None
-                    return True
-                log.warning("%s: router unreachable (%s); retrying", self.name, exc)
+                    return self._run_without(f"router unreachable for "
+                                             f"{time.monotonic() - down_since:.0f} s ({err})")
+                log.warning("%s: router unreachable (%s); retrying", self.name, err)
             if info.get("status") != "granted":
                 # An old router (or an error) answered at once: wait out the rest of POLL_S.
                 self._stop.wait(max(0.0, POLL_S - (time.monotonic() - asked)))
@@ -166,41 +210,59 @@ class MemoryLease:
             return
         try:
             self._call("POST", f"/router/lease/{self.lease_id}/idle", {"idle": bool(idle)})
-        except (urllib.error.URLError, OSError, ValueError):
+        except (urllib.error.URLError, OSError):
             pass
 
     def _heartbeat(self) -> None:
         while not self._stop.wait(self.heartbeat_s):
             try:
-                if not self.lease_id:        # running without: register as held once it can
-                    raise urllib.error.HTTPError("", 404, "no lease yet", None, None)
-                info = self._call("GET", f"/router/lease/{self.lease_id}")
-                if info.get("release_requested") and callable(self.on_release_request):
-                    try:
-                        self.on_release_request()
-                    except Exception:  # noqa: BLE001 — a failing callback must not kill the beat
-                        log.exception("%s: release callback failed", self.name)
-            except urllib.error.HTTPError as exc:
-                if exc.code == 404:      # router restarted: re-register as held
-                    try:
-                        info = self._call(
-                            "POST", "/router/lease",
-                            {"name": self.name, "gb": self.gb, "held": True,
-                             "client": f"{self.name}-service"})
-                        self.lease_id = info.get("lease_id")
-                    except (urllib.error.URLError, OSError, ValueError):
-                        pass
+                self._beat_once()
+            except Exception as exc:  # noqa: BLE001 — one bad reply must not end the beat
+                log.warning("%s: lease heartbeat: %r", self.name, exc)
+
+    def _beat_once(self) -> None:
+        try:
+            if not self.lease_id:            # running without: register as held once it can
+                raise urllib.error.HTTPError("", 404, "no lease yet", None, None)
+            info = self._call("GET", f"/router/lease/{self.lease_id}")
+            if info.get("release_requested") and callable(self.on_release_request):
+                try:
+                    self.on_release_request()
+                except Exception:  # noqa: BLE001 — a failing callback must not kill the beat
+                    log.exception("%s: release callback failed", self.name)
+        except urllib.error.HTTPError as exc:
+            if exc.code != 404:
+                return
+            # router restarted (or we ran without): register as held
+            try:
+                info = self._call("POST", "/router/lease",
+                                  {"name": self.name, "gb": self.gb, "held": True,
+                                   "client": f"{self.name}-service"})
             except (urllib.error.URLError, OSError):
-                pass
+                return
+            with self._lk:
+                if not self._stop.is_set():
+                    self.lease_id = info.get("lease_id")
+                    return
+            # released meanwhile: give back what was just registered
+            if info.get("lease_id"):
+                try:
+                    self._call("DELETE", f"/router/lease/{info['lease_id']}")
+                except (urllib.error.URLError, OSError):
+                    pass
+        except (urllib.error.URLError, OSError):
+            pass
 
     def release(self) -> None:
-        self._stop.set()
-        if self.lease_id:
+        """Never raises: the caller unlocks the MLX lock right after (review Q2)."""
+        with self._lk:
+            self._stop.set()
+            lid, self.lease_id = self.lease_id, None
+        if lid:
             try:
-                self._call("DELETE", f"/router/lease/{self.lease_id}")
-            except (urllib.error.URLError, OSError):
-                pass
-            self.lease_id = None
+                self._call("DELETE", f"/router/lease/{lid}")
+            except Exception as exc:  # noqa: BLE001 — the router frees it after LEASE_TTL_S
+                log.warning("%s: could not release the lease (%r)", self.name, exc)
 
 
 def wait_flock(path, timeout_s: float, label: str = ""):

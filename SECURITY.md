@@ -111,7 +111,7 @@ made them, so they had seen them. Now a key can be made in the person's own brow
 
 ## ComfyUI kit
 
-The extra image/edit/upscale/video workflows (Sean's agent kit, served by
+The extra image/edit/upscale/video workflows (S.'s agent kit, served by
 `mtplx-comfy-mcp.py` at `/comfy/mcp`) follow the same rules as the image
 service. The kit itself was written for one person on their own machine (no
 sign-in, results as host file paths, prompts in plain manifests), so

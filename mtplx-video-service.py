@@ -37,7 +37,8 @@ committing a full render, not for final quality.
 API keys are the same as the router's: Authorization: Bearer <key>, checked
 against the sha256 hashes in ~/.mtplx/router-keys.json plus the admin key in
 ~/.mtplx/router.key. A job's MP4 is only served to the key that submitted
-it (or the admin key).
+it: it is sealed to that key (mtplx_vault), so the admin key sees the job's
+status but cannot open the clip.
 
 The service is stdlib-only and must be run from the host that has the
 minimax-h3-mlx clone, its venv, and the downloaded weights. On the MTPLX
@@ -242,12 +243,15 @@ class JobStore:
     # -- persistence -------------------------------------------------------
 
     def job_dir(self, job_id: str) -> Path:
+        # a job id from a URL: never ".." or a path (review Q18)
+        if not job_id or job_id.startswith(".") or "/" in job_id or "\\" in job_id:
+            raise ValueError(f"not a job id: {job_id!r}")
         return self.out / job_id
 
     def load(self, job_id: str) -> dict | None:
         try:
             data = json.loads((self.job_dir(job_id) / "job.json").read_text())
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError):
             return None
         if not isinstance(data, dict) or data.get("status") not in STATUSES:
             return None
@@ -299,7 +303,13 @@ class JobStore:
     def prune(self) -> None:
         """Drop job dirs older than the retention window."""
         now = time.time()
+        with self.lock:                      # never a job that is queued or running (review Q16)
+            live = set(self.queue)
+            if self.running_id:
+                live.add(self.running_id)
         for d in self.out.iterdir():
+            if not d.is_dir() or d.name in live:
+                continue
             try:
                 data = json.loads((d / "job.json").read_text())
             except (OSError, json.JSONDecodeError):
@@ -533,12 +543,14 @@ class JobStore:
             fail(f"could not run generate.py: {exc}")
             return
         finally:
-            lease.release()
             try:
-                fcntl.flock(lock, fcntl.LOCK_UN)
-                lock.close()
-            except OSError:
-                pass
+                lease.release()
+            finally:                         # the MLX lock is freed whatever release does (review Q2)
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_UN)
+                    lock.close()
+                except OSError:
+                    pass
         if proc.returncode != 0:
             tail = (proc.stderr or proc.stdout or "no output").strip()
             fail(f"generate.py exited {proc.returncode}: {tail[-1500:]}")
@@ -599,19 +611,6 @@ class JobStore:
             finally:
                 if job_id is not None:
                     self.finish()
-                continue
-            data["status"] = "running"
-            self.store(data)
-            try:
-                self.run(data)
-            except Exception:  # noqa: BLE001 — keep the worker alive
-                log.exception("job %s: unexpected worker error", job_id)
-                data = self.load(job_id) or data
-                data["status"] = "failed"
-                data["error"] = "internal service error"
-                self.store(data)
-            finally:
-                self.finish()
 
 
 # ---------------------------------------------------------------------------
@@ -620,7 +619,7 @@ class JobStore:
 
 
 def clamp(value: object, low: int, high: int, fallback: int) -> int:
-    raw = value if isinstance(value, int) else fallback
+    raw = value if isinstance(value, int) and not isinstance(value, bool) else fallback
     return min(high, max(low, raw))
 
 
@@ -710,6 +709,16 @@ class Handler(BaseHTTPRequestHandler):
     # -- routes -----------------------------------------------------------
 
     def do_GET(self) -> None:  # noqa: N802
+        try:
+            self._do_get()
+        except Exception as exc:  # noqa: BLE001 — always an answer, never a dropped connection
+            log.exception("GET %s failed", self.path.split("?")[0][:80])
+            try:
+                self._error(500, f"the service could not do that ({type(exc).__name__})", "server_error")
+            except Exception:  # noqa: BLE001 — the reply had already started
+                pass
+
+    def _do_get(self) -> None:
         path = urllib.parse.urlparse(self.path).path
         if path == "/health":
             with self.store.lock:
@@ -829,6 +838,16 @@ class Handler(BaseHTTPRequestHandler):
         self._error(404, "unknown path", "not_found")
 
     def do_POST(self) -> None:  # noqa: N802
+        try:
+            self._do_post()
+        except Exception as exc:  # noqa: BLE001 — always an answer, never a dropped connection
+            log.exception("POST %s failed", self.path.split("?")[0][:80])
+            try:
+                self._error(500, f"the service could not do that ({type(exc).__name__})", "server_error")
+            except Exception:  # noqa: BLE001 — the reply had already started
+                pass
+
+    def _do_post(self) -> None:
         path = urllib.parse.urlparse(self.path).path
         if not self._authorize():
             return
@@ -863,13 +882,13 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         duration = req.get("duration", 5)
-        if not isinstance(duration, int):
+        if isinstance(duration, bool) or not isinstance(duration, int):     # true is not 1
             self._error(400, "'duration' must be an integer")
             return
         duration = clamp(duration, MIN_DURATION, MAX_DURATION, 5)
 
         steps = req.get("steps", 8)
-        if not isinstance(steps, int):
+        if isinstance(steps, bool) or not isinstance(steps, int):
             self._error(400, "'steps' must be an integer")
             return
         steps = clamp(steps, MIN_STEPS, MAX_STEPS, 8)

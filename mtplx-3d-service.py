@@ -18,7 +18,8 @@ a memory lease from the router (mtplx_lease.py), so the router evicts idle
 chat models first and keeps chat from taking the memory while a job runs.
 
 Auth is the router's (hashed keys in ~/.mtplx/router-keys.json plus the admin
-key). A job's GLB is only served to the key that submitted it (or admin).
+key). A job's GLB is only served to the key that submitted it: it is sealed to
+that key (mtplx_vault), so the admin key sees the job's status but cannot open it.
 Managed by launchd (com.anlanglu.mtplx-3d) and exposed with
 `tailscale serve --bg --set-path /3d http://127.0.0.1:8009`.
 """
@@ -233,12 +234,15 @@ class JobStore:
     # -- persistence -------------------------------------------------------
 
     def job_dir(self, job_id: str) -> Path:
+        # a job id from a URL: never ".." or a path (review Q18)
+        if not job_id or job_id.startswith(".") or "/" in job_id or "\\" in job_id:
+            raise ValueError(f"not a job id: {job_id!r}")
         return self.out / job_id
 
     def load(self, job_id: str) -> dict | None:
         try:
             data = json.loads((self.job_dir(job_id) / "job.json").read_text())
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError):
             return None
         if not isinstance(data, dict) or data.get("status") not in STATUSES:
             return None
@@ -287,7 +291,13 @@ class JobStore:
 
     def prune(self) -> None:
         now = time.time()
+        with self.lock:                      # never a job that is queued or running (review Q16)
+            live = set(self.queue)
+            if self.running_id:
+                live.add(self.running_id)
         for d in self.out.iterdir():
+            if not d.is_dir() or d.name in live:
+                continue
             try:
                 data = json.loads((d / "job.json").read_text())
             except (OSError, json.JSONDecodeError):
@@ -445,12 +455,14 @@ class JobStore:
             fail(f"could not run trellis-silicon: {exc}")
             return
         finally:
-            lease.release()
             try:
-                fcntl.flock(lock, fcntl.LOCK_UN)
-                lock.close()
-            except OSError:
-                pass
+                lease.release()
+            finally:                         # the MLX lock is freed whatever release does (review Q2)
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_UN)
+                    lock.close()
+                except OSError:
+                    pass
         if proc.returncode != 0:
             tail = (proc.stderr or proc.stdout or "no output").strip()
             fail(f"trellis-silicon exited {proc.returncode}: {tail[-1500:]}")
@@ -492,19 +504,6 @@ class JobStore:
             finally:
                 if job_id is not None:
                     self.finish()
-                continue
-            data["status"] = "running"
-            self.store(data)
-            try:
-                self.run(data)
-            except Exception:  # noqa: BLE001 — keep the worker alive
-                log.exception("job %s: unexpected worker error", job_id)
-                data = self.load(job_id) or data
-                data["status"] = "failed"
-                data["error"] = "internal service error"
-                self.store(data)
-            finally:
-                self.finish()
 
 
 # ---------------------------------------------------------------------------
@@ -587,6 +586,16 @@ class Handler(BaseHTTPRequestHandler):
             return None
 
     def do_GET(self) -> None:  # noqa: N802
+        try:
+            self._do_get()
+        except Exception as exc:  # noqa: BLE001 — always an answer, never a dropped connection
+            log.exception("GET %s failed", self.path.split("?")[0][:80])
+            try:
+                self._error(500, f"the service could not do that ({type(exc).__name__})", "server_error")
+            except Exception:  # noqa: BLE001 — the reply had already started
+                pass
+
+    def _do_get(self) -> None:
         path = urllib.parse.urlparse(self.path).path
         if path == "/health":
             problem = self.store.preflight()
@@ -684,6 +693,16 @@ class Handler(BaseHTTPRequestHandler):
         self._error(404, "unknown path", "not_found")
 
     def do_POST(self) -> None:  # noqa: N802
+        try:
+            self._do_post()
+        except Exception as exc:  # noqa: BLE001 — always an answer, never a dropped connection
+            log.exception("POST %s failed", self.path.split("?")[0][:80])
+            try:
+                self._error(500, f"the service could not do that ({type(exc).__name__})", "server_error")
+            except Exception:  # noqa: BLE001 — the reply had already started
+                pass
+
+    def _do_post(self) -> None:
         path = urllib.parse.urlparse(self.path).path
         if not self._authorize():
             return

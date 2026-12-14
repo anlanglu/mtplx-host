@@ -742,9 +742,9 @@ cd ~/repos/mtplx-host
 Models belong to one of four access classes (`~/.mtplx/model-classes.json`;
 models missing from that file are `unrestricted`): `unrestricted` = every
 key holder may use it; `testing` = every key holder except those whose key
-is granted fewer classes (e.g. Brady, granted only `unrestricted`);
-`restricted` = only keys explicitly granted it (Sean, Anlang, and the
-admin key); `deprecated` = models on their way out, usable by the **admin key
+is granted fewer classes (e.g. a key granted only `unrestricted`);
+`restricted` = only keys explicitly granted it (two friends' keys, the
+owner's, and the admin key); `deprecated` = models on their way out, usable by the **admin key
 only**: it cannot be granted to a named key (`key add/classes --classes
 deprecated` is refused, and a hand-edited grant containing it is ignored).
 New models should be added to `testing` or `restricted` with `model set`. Key grants live
@@ -827,11 +827,11 @@ benchmark/run.sh fit          # recompute recommendations from stored results
 benchmark/run.sh apply        # ...and rewrite BASE_GB / KV_KIB / CONTEXT_WINDOW
 ```
 
-`benchmark/run.sh comfy` is a separate suite: it runs Sean's 21 ComfyUI
+`benchmark/run.sh comfy` is a separate suite: it runs S.'s 21 ComfyUI
 workflows (vendored from his comfyui-agent-kit-v2) against a ComfyUI on this
 host via torch MPS, to compare this machine with his RTX 5090 box on the same
-graphs. Setup, the macOS replacement table and Sean's-side instructions are
-in `benchmark/comfy/README.md`.
+graphs. Setup, the macOS replacement table and the instructions for his side
+are in `benchmark/comfy/README.md`.
 
 `fit.py` documents its rules at the top of the file: `KV_KIB` is the fitted
 per-token slope, `BASE_GB` is the smallest base that keeps the router's
@@ -909,9 +909,8 @@ A key can also be switched off without deleting it: `key disable NAME` sets
 `"disabled": true` on its entry and the router then rejects its requests like
 an unknown key's; `key enable NAME` brings it back — the key value never
 changes. `key list` marks disabled keys. On 2026-12-09 the owner's laptop key
-**Anlang** was disabled and his Mac Mini key was renamed (first **Anlang
-Key**, then **Anlang Lu**); the website merges all of the owner's names into
-one person (`MERGE_KEYS` in `generate_dashboard.py`).
+was disabled and his Mac Mini key renamed twice; the website merges all of the
+owner's names into one person (see the merged names below).
 
 Each key entry may carry a `"classes"` grant listing the model access
 classes it may use (entries without one default to `unrestricted` and
@@ -959,8 +958,8 @@ Details that matter:
   approver list flags requests that share a code (`same_code`).
 - Names are compared without case, spaces or punctuation (`Sam.` is `sam`), and names with
   invisible characters or no letter or digit are refused. Old names that the usage page counts
-  as someone else's (`MERGED_NAMES` in `mtplx_keys.py`, which `generate_dashboard.py` reads)
-  are never given to a new key.
+  as someone else's (`merged_names()` in `mtplx_keys.py`, which `generate_dashboard.py` reads)
+  are never given to a new key, nor are removed keys' names; `key add` checks the same.
 - Sending the same request again (same name and key, its answer lost) gets the same answer, so
   a page can resend safely. The limit of 3 requests a day per address counts only requests
   saved, and holds when requests arrive together.
@@ -1077,11 +1076,12 @@ What the Usage tab counts (2026-12-08):
   colours, from `users.<alias>.byModel`. A bar's length is chat requests plus
   media jobs.
 - **One person, several key names** are merged before any of the counting:
-  `MERGE_KEYS` in `generate_dashboard.py` folds the owner's three key names
-  ("Anlang", "Anlang (Mac Mini)", "Anlang Key") into "Anlang Lu", "Linda" and
-  "Grace" into "Yumeng", and his removed "test"/"testuser" keys into Admin,
-  so those people are one bar each across chat, media jobs and ComfyUI jobs.
-  Add future alias names there.
+  `generate_dashboard.py` folds each old name into the name it counts as, so
+  one person is one bar across chat, media jobs and ComfyUI jobs. People's
+  names stay out of this public repo: the map is `~/.mtplx/merged-names.json`
+  on the host (`{"old name": "name it counts as"}`; `merged_names()` in
+  `mtplx_keys.py` reads it and adds the owner's removed "test"/"testuser"
+  keys, counted as Admin). Add future alias names there.
 - **Colours** are the dataviz reference palette's dark slots in its tested
   order, given out in one fixed stacking order: qwen4ou blue, qwen4 orange,
   qwen4ou8 aqua, inkling yellow, images magenta, video green, 3D violet,

@@ -33,7 +33,8 @@ the CLI would refuse the flags anyway.
 API keys are the same as the router's: Authorization: Bearer <key>, checked
 against the sha256 hashes in ~/.mtplx/router-keys.json plus the admin key in
 ~/.mtplx/router.key. A job's PNG is only served to the key that submitted
-it (or the admin key).
+it: it is sealed to that key (mtplx_vault), so the admin key sees the job's
+status but cannot open the picture.
 
 The service is stdlib-only and must be run from the host that has the
 h3-image-mlx venv and weights. On the MTPLX host it is kept running by the
@@ -372,12 +373,15 @@ class JobStore:
     # -- persistence -------------------------------------------------------
 
     def job_dir(self, job_id: str) -> Path:
+        # a job id from a URL: never ".." or a path (review Q18)
+        if not job_id or job_id.startswith(".") or "/" in job_id or "\\" in job_id:
+            raise ValueError(f"not a job id: {job_id!r}")
         return self.out / job_id
 
     def load(self, job_id: str) -> dict | None:
         try:
             data = json.loads((self.job_dir(job_id) / "job.json").read_text())
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError):
             return None
         if not isinstance(data, dict) or data.get("status") not in STATUSES:
             return None
@@ -741,8 +745,10 @@ class JobStore:
                                        timeout_s=GENERATION_TIMEOUT_S,
                                        env=env, fail=fail)
         finally:
-            lease.release()
-            drop_lock()
+            try:
+                lease.release()
+            finally:                         # the MLX lock is freed whatever release does (review Q2)
+                drop_lock()
         if not ok:
             return
         if not out_path.exists():
@@ -896,8 +902,10 @@ class JobStore:
                                        timeout_s=GENERATION_TIMEOUT_S,
                                        env=env, fail=fail)
         finally:
-            lease.release()
-            drop_lock()
+            try:
+                lease.release()
+            finally:                         # the MLX lock is freed whatever release does (review Q2)
+                drop_lock()
         if not ok:
             return
         if not out_path.exists():
@@ -941,20 +949,6 @@ class JobStore:
             finally:
                 if job_id is not None:
                     self.finish()
-                continue
-            data["status"] = "running"
-            self.store(data)
-            try:
-                self.run(data)
-            except Exception:  # noqa: BLE001 — keep the worker alive
-                log.exception("job %s: unexpected worker error", job_id)
-                cur = self.load(job_id) or data
-                if cur.get("status") != "cancelled":
-                    cur["status"] = "failed"
-                    cur["error"] = "internal service error"
-                    self.store(cur)
-            finally:
-                self.finish()
 
 
 # ---------------------------------------------------------------------------
@@ -963,7 +957,7 @@ class JobStore:
 
 
 def clamp_dim(value: object, fallback: int) -> int:
-    raw = value if isinstance(value, int) else fallback
+    raw = value if isinstance(value, int) and not isinstance(value, bool) else fallback
     raw = min(MAX_DIM, max(MIN_DIM, raw))
     return max(MIN_DIM, round(raw / DIM_STEP) * DIM_STEP)
 
@@ -1044,6 +1038,16 @@ class Handler(BaseHTTPRequestHandler):
     # -- routes -----------------------------------------------------------
 
     def do_GET(self) -> None:  # noqa: N802
+        try:
+            self._do_get()
+        except Exception as exc:  # noqa: BLE001 — always an answer, never a dropped connection
+            log.exception("GET %s failed", self.path.split("?")[0][:80])
+            try:
+                self._error(500, f"the service could not do that ({type(exc).__name__})", "server_error")
+            except Exception:  # noqa: BLE001 — the reply had already started
+                pass
+
+    def _do_get(self) -> None:
         path = urllib.parse.urlparse(self.path).path
         if path == "/health":
             with self.store.lock:
@@ -1458,6 +1462,16 @@ class Handler(BaseHTTPRequestHandler):
         self._json(200, result)
 
     def do_POST(self) -> None:  # noqa: N802
+        try:
+            self._do_post()
+        except Exception as exc:  # noqa: BLE001 — always an answer, never a dropped connection
+            log.exception("POST %s failed", self.path.split("?")[0][:80])
+            try:
+                self._error(500, f"the service could not do that ({type(exc).__name__})", "server_error")
+            except Exception:  # noqa: BLE001 — the reply had already started
+                pass
+
+    def _do_post(self) -> None:
         path = urllib.parse.urlparse(self.path).path
         if not self._authorize():
             return

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate cases.json from Sean's comfyui-agent-kit registry.
+"""Generate cases.json from S.'s comfyui-agent-kit registry.
 
 The bench definition must be machine-independent: both machines run the same
 21 workflows with the same prompts, seeds and sizes, so the only variable is

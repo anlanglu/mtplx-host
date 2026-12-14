@@ -6,7 +6,7 @@ usage: compare.py OURS.json HIS.json [-o compare.json]
 Prints a markdown table (case, seconds each side, speed ratio, memory) and
 writes the same data as JSON. The two files come from different machines but
 must cover the same case names; a case missing on one side shows as "-".
-`friend_seconds` from cases.json (Sean's registry estimate) is shown as a
+`friend_seconds` from cases.json (S.'s registry estimate) is shown as a
 third column when present, so the table is useful even before his real run
 arrives. The comparable number is `exec_s` (ComfyUI's own clock: model load
 + sampling + decode, no upload/queue overhead) when both sides have it;

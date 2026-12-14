@@ -49,8 +49,8 @@ a markdown file."* It has five tools:
 
 | Tool | What it does |
 |---|---|
-| `delegate_task` | Starts a task and waits up to 45 s. A slower task gives back a task id. `mode`: `agent` (the default) or `text` (one quick reply, no tools). `files`: files to put in the agent's folder. `files_from`: an earlier agent task whose files the new one starts with, for follow-ups. `max_minutes`: time limit (default 20, at most 120). |
-| `check_task` | Collects the result, or shows progress: steps, tool calls, and the last thing it did. |
+| `delegate_task` | Starts a task and waits up to 45 s. A slower task gives back a task id. `mode`: `agent` (the default) or `text` (one quick reply, no tools). `files`: files to put in the agent's folder (20 MB in all). `files_from`: an earlier agent task whose files the new one starts with, for follow-ups. `max_minutes`: time limit (default 20, at most 120). |
+| `check_task` | Collects the result, or shows progress: steps, tool calls, and the last thing it did. The answer is the agent's final message. If it also wrote text between its tool calls, the result says so; `include_earlier: true` returns that text too. "took" counts from when the task started, not from when it was queued. |
 | `get_task_file` | Fetches a file the agent made. Text comes back as text, images as images. |
 | `cancel_task` | Stops a task, or deletes a finished one. |
 | `list_tasks` | Lists your recent tasks, in case the agent lost an id. |

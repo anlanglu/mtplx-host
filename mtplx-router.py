@@ -63,7 +63,7 @@ Usage
 
 Model access has four classes: unrestricted (every key), testing (every
 key except those granted fewer classes), restricted (only keys
-explicitly granted it, i.e. Sean, Anlang, and the admin key), and
+explicitly granted it, e.g. the owner's and the admin key), and
 deprecated (models on their way out: the admin key only; it can never be
 granted to a named key).
 
@@ -416,11 +416,25 @@ def _content_chars(content) -> tuple[int, int]:
     return chars, images
 
 
+def as_bool(v) -> bool:
+    """A JSON flag: true/false, 1/0, or the strings "true"/"false" (bool("false") is True: review Q12)."""
+    if isinstance(v, str):
+        return v.strip().lower() in ("1", "true", "yes", "on")
+    return bool(v)
+
+
+def _messages(body) -> list:
+    """The request's messages, or [] if it has none or they are not a list ("messages": 5 raised
+    a TypeError before the handler's try, and the caller got a dropped connection: review Q9)."""
+    m = body.get("messages") if isinstance(body, dict) else None
+    return m if isinstance(m, list) else []
+
+
 def count_images(body: dict) -> int:
     """Number of image parts across all chat messages in a request."""
     return sum(
         _content_chars(m.get("content"))[1]
-        for m in body.get("messages") or []
+        for m in _messages(body)
         if isinstance(m, dict)
     )
 
@@ -429,7 +443,7 @@ def estimate_tokens(body: dict, spec: Spec) -> tuple[int, int, int]:
     """Estimate (total tokens, prompt tokens, reserved output tokens)."""
     chars = images = 0
 
-    for msg in body.get("messages") or []:
+    for msg in _messages(body):
         if not isinstance(msg, dict):
             continue
         c, i = _content_chars(msg.get("content"))
@@ -609,15 +623,25 @@ def usage_extra(req: "Pending", *names: str) -> dict:
     return {n: req.meta[n] for n in names if n in req.meta}
 
 
+def _count(v) -> int:
+    """An engine's token count; anything that is not a number counts 0 (int("1,024") ended a
+    healthy stream: review Q13)."""
+    try:
+        return max(0, int(v or 0))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def take_usage(obj, tap: dict) -> None:
     """Remember the engine's own token counts from a response/SSE object."""
     u = obj.get("usage") if isinstance(obj, dict) else None
     if not isinstance(u, dict):
         return
-    tap["real_prompt"] = int(u.get("prompt_tokens") or 0)
-    tap["real_completion"] = int(u.get("completion_tokens") or 0)
-    d = u.get("prompt_tokens_details") or {}
-    tap["real_cached"] = int(d.get("cached_tokens") or u.get("cached_tokens") or 0)
+    tap["real_prompt"] = _count(u.get("prompt_tokens"))
+    tap["real_completion"] = _count(u.get("completion_tokens"))
+    d = u.get("prompt_tokens_details")
+    d = d if isinstance(d, dict) else {}
+    tap["real_cached"] = _count(d.get("cached_tokens") or u.get("cached_tokens"))
     # The oMLX engine reports its own timings; keep them for the speed log.
     if "generation_tokens_per_second" in u:
         tap["_eng"] = {k: u.get(k) for k in (
@@ -839,10 +863,8 @@ class UsageLogger:
                 done_count += 1
 
         avg_duration = total_duration / done_count if done_count else 0
-        avg_throughput = (
-            sum(r.get("throughput", 0) for r in records if r.get("throughput", 0) > 0)
-            / done_count if done_count else 0
-        )
+        tps = [r.get("throughput") or 0 for r in records if (r.get("throughput") or 0) > 0]
+        avg_throughput = sum(tps) / len(tps) if tps else 0     # over the rows summed (review Q5)
 
         return {
             "total_requests": total,
@@ -1184,36 +1206,53 @@ class Router:
 
         log.info("stopping %s to free memory", key)
         stopped = True
-        if not self.dry_run:
-            ok, msg = self._run_launcher(st.spec, "stop")
-            if not ok:
-                log.warning("launcher stop for %s failed: %s", key, msg)
-                _run(["mtplx", "stop", "--port", str(st.spec.port)], timeout=30)
+        try:
+            if not self.dry_run:
+                stopped = self._stop_process(st)
+        except Exception:  # noqa: BLE001 — never leave the model "stopping" for good (review Q10)
+            log.exception("stopping %s failed", key)
+            try:
+                stopped = not port_is_up(st.spec.port)
+            except Exception:  # noqa: BLE001
+                stopped = False
+        self._stopped(st, stopped)
 
-            deadline = time.time() + 60
-            while time.time() < deadline and port_is_up(st.spec.port):
+    def _stop_process(self, st: ModelState) -> bool:
+        """Stop the model's server; True once its port is down."""
+        key = st.spec.key
+        ok, msg = self._run_launcher(st.spec, "stop")
+        if not ok:
+            log.warning("launcher stop for %s failed: %s", key, msg)
+            _run(["mtplx", "stop", "--port", str(st.spec.port)], timeout=30)
+
+        deadline = time.time() + 60
+        while time.time() < deadline and port_is_up(st.spec.port):
+            time.sleep(0.5)
+
+        # Never subtract memory that is still mapped. Escalate if needed.
+        for sig, grace in ((signal.SIGTERM, 15), (signal.SIGKILL, 10)):
+            if not port_is_up(st.spec.port):
+                break
+            pid = listener_pid(st.spec.port)
+            if not pid:
+                break
+            log.warning("forcing %s down with %s (pid %d)", key, sig.name, pid)
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+            except OSError as exc:      # e.g. not ours to signal
+                log.warning("could not signal %s (pid %d): %s", key, pid, exc)
+            until = time.time() + grace
+            while time.time() < until and port_is_up(st.spec.port):
                 time.sleep(0.5)
 
-            # Never subtract memory that is still mapped. Escalate if needed.
-            for sig, grace in ((signal.SIGTERM, 15), (signal.SIGKILL, 10)):
-                if not port_is_up(st.spec.port):
-                    break
-                pid = listener_pid(st.spec.port)
-                if not pid:
-                    break
-                log.warning("forcing %s down with %s (pid %d)", key, sig.name, pid)
-                try:
-                    os.kill(pid, sig)
-                except ProcessLookupError:
-                    pass
-                until = time.time() + grace
-                while time.time() < until and port_is_up(st.spec.port):
-                    time.sleep(0.5)
+        if port_is_up(st.spec.port):
+            log.error("%s is still listening; keeping its memory reserved", key)
+            return False
+        return True
 
-            if port_is_up(st.spec.port):
-                stopped = False
-                log.error("%s is still listening; keeping its memory reserved", key)
-
+    def _stopped(self, st: ModelState, stopped: bool) -> None:
         with self.lock:
             if stopped:
                 st.status = "stopped"
@@ -1244,10 +1283,15 @@ class Router:
         self, key: str, tokens: int, body: bytes,
         backend_path: str, headers: dict[str, str], client: str = "local",
         provider: str = "", model_id: str = "", meta: dict | None = None,
-    ) -> Pending:
+        limit: bool = False,
+    ) -> Pending | None:
         """``meta`` is in place before the scheduler sees the request (a background chat
-        job's ``job`` / ``jobclass`` decide whether it counts as a chat; see _chat_going)."""
+        job's ``job`` / ``jobclass`` decide whether it counts as a chat; see _chat_going).
+        With ``limit``, None when the queue is full: checked under the same lock as the append,
+        so two requests can't both take the last place (review Q14)."""
         with self.lock:
+            if limit and len(self.pending) >= self.max_queue:
+                return None
             self.seq += 1
             req = Pending(
                 seq=self.seq, key=key, tokens=tokens, body=body,
@@ -1355,6 +1399,10 @@ class Router:
                 out["position"] = list(self.lease_queue).index(lease)
             out["idle"] = lease.idle
             out["release_requested"] = lease.reclaim
+            if self.draining is not None:
+                # a queued restart: a waiting lease is not granted before it, and after it the
+                # router answers 404 and the job queues again (mtplx_lease.py; review Q11)
+                out["restarting"] = True
             return out
 
     def lease_set_idle(self, lease_id: str, idle: bool) -> bool:
@@ -2402,7 +2450,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/v1/chat/jobs" or path.startswith("/v1/chat/jobs/"):
-            self._chat_jobs_get(path)
+            self._guarded("chat jobs GET", self._chat_jobs_get, path)
             return
 
         provider, backend = split_provider(path)
@@ -2438,7 +2486,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._error(404, "unknown or expired lease", "not_found")
             return
         if path.startswith("/v1/chat/jobs/"):
-            self._chat_jobs_delete(path)
+            self._guarded("chat jobs DELETE", self._chat_jobs_delete, path)
             return
         self._error(404, "unknown path", "not_found")
 
@@ -2555,6 +2603,18 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- background chat jobs (see mtplx_chatjobs.py) --------------------------
 
+    def _guarded(self, what: str, fn, *args) -> None:
+        """Always an answer, never a dropped connection (review Q14), as the key routes do."""
+        try:
+            fn(*args)
+        except Exception as e:  # noqa: BLE001
+            log.exception("%s failed", what)
+            try:
+                self._error(500, "the host could not do that (%s)" % type(e).__name__,
+                            "server_error")
+            except Exception:  # noqa: BLE001 — the reply had already started
+                pass
+
     def _jobs_service(self):
         if self.chat_jobs is None:
             self._error(503, "background chat is not enabled on this host",
@@ -2642,12 +2702,14 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if sub == "events":
                 start = int(qs.get("from", ["0"])[0])
+                last_epoch = None
                 last_id = (self.headers.get("Last-Event-ID") or "").strip()
-                if last_id.isdigit():
-                    start = int(last_id) + 1      # SSE reconnect convention
+                m = re.fullmatch(r"(?:([0-9]{1,6})-)?([0-9]{1,9})", last_id)
+                if m:                             # SSE reconnect convention
+                    start, last_epoch = int(m.group(2)) + 1, int(m.group(1) or 0)
                 svc.reader_check(job_id, self.client_key)
                 gen = svc.iter_events(job_id, self._bearer(), self.client_key,
-                                      start=start, with_ids=True)
+                                      start=start, with_ids=True, last_epoch=last_epoch)
                 self._stream_job_frames(gen, svc, job_id, counted=False,
                                         consume=False)
                 return
@@ -2774,10 +2836,10 @@ class Handler(BaseHTTPRequestHandler):
             body = json.dumps(parsed, ensure_ascii=False).encode("utf-8")
 
         if path == "/v1/chat/jobs":
-            self._chat_jobs_submit(parsed)
+            self._guarded("chat jobs submit", self._chat_jobs_submit, parsed)
             return
         if path in ("/v1/chat/jobs/cancel", "/v1/chat/jobs/background"):
-            self._chat_jobs_session_action(path, parsed)
+            self._guarded("chat jobs action", self._chat_jobs_session_action, path, parsed)
             return
 
         resume_hdr = self.headers.get("x-mtplx-resume")
@@ -2803,8 +2865,8 @@ class Handler(BaseHTTPRequestHandler):
             if not self._lease_authorized():
                 return
             lease_id = path[len("/router/lease/"):-len("/idle")]
-            if self.router.lease_set_idle(lease_id, bool(parsed.get("idle"))):
-                self._json(200, {"lease_id": lease_id, "idle": bool(parsed.get("idle"))})
+            if self.router.lease_set_idle(lease_id, as_bool(parsed.get("idle"))):
+                self._json(200, {"lease_id": lease_id, "idle": as_bool(parsed.get("idle"))})
             else:
                 self._error(404, "unknown or expired lease", "not_found")
             return
@@ -2817,7 +2879,7 @@ class Handler(BaseHTTPRequestHandler):
                     str(parsed.get("name") or "job")[:40],
                     float(parsed.get("gb", 0)),
                     str(parsed.get("client") or self.client_key)[:40],
-                    held=bool(parsed.get("held")),
+                    held=as_bool(parsed.get("held")),
                 )
             except (ValueError, TypeError) as exc:
                 self._error(400, str(exc), "invalid_request_error")
@@ -2941,8 +3003,13 @@ class Handler(BaseHTTPRequestHandler):
         enqueued = None
         try:
             # Re-check after the session wait: the queue can fill while a
-            # turn waits for its predecessor.
-            if self.router.queue_full():
+            # turn waits for its predecessor (enqueue checks it again, atomically).
+            tags = {k: v for k, v in (("purpose", purpose), ("job", job_hdr),
+                                      ("jobclass", jobclass_hdr), ("agent", agent_hdr)) if v}
+            req = self.router.enqueue(key, tokens, body, backend, headers, client,
+                                      provider=provider, model_id=spec.model_id, meta=tags,
+                                      limit=True)
+            if req is None:
                 message = (
                     f"queue is full ({self.router.max_queue} requests); "
                     "retry shortly"
@@ -2952,11 +3019,6 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     self._error(429, message, "queue_full")
                 return
-
-            tags = {k: v for k, v in (("purpose", purpose), ("job", job_hdr),
-                                      ("jobclass", jobclass_hdr), ("agent", agent_hdr)) if v}
-            req = self.router.enqueue(key, tokens, body, backend, headers, client,
-                                      provider=provider, model_id=spec.model_id, meta=tags)
             enqueued = req
             req.meta.update(
                 est_prompt=prompt, est_output=output, ctx_limit=spec.context,
@@ -2968,7 +3030,7 @@ class Handler(BaseHTTPRequestHandler):
             self.router.usage.record(UsageEntry(
                 seq=req.seq, key=self.usage_key, provider=provider,
                 model_id=spec.model_id, status="queued", client=client,
-                request_start=time.time(), prompt_tokens=tokens,
+                request_start=req.created, prompt_tokens=tokens,   # one request, one (seq, start) (review Q5)
                 **usage_extra(req, "est_prompt", "est_output", "ctx_limit",
                               "images", "queue_depth", "purpose"),
             ))
@@ -3165,6 +3227,7 @@ class Handler(BaseHTTPRequestHandler):
         first_chunk = True
         output_tokens = 0
         tap: dict = {}
+        failed = None       # why the stream failed: then its last usage line is "error", not "done"
         try:
             # Even with the per-session gate above, the engine can still see
             # the previous generation for a moment after its stream ends.
@@ -3207,12 +3270,7 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:
                     detail = raw.decode(errors="replace")[:500]
                 self._sse({"error": {"message": detail, "type": "upstream_error"}})
-                self.router.usage.record(UsageEntry(
-                    seq=req.seq, key=self.usage_key, provider=req.provider,
-                    model_id=req.model_id, status="error",
-                    client=req.client, request_start=req.created,
-                    error=detail, prompt_tokens=req.tokens,
-                ))
+                failed = detail
                 return
             reader = getattr(resp, "read1", resp.read)
             while True:
@@ -3255,6 +3313,7 @@ class Handler(BaseHTTPRequestHandler):
             log.info("client disconnected from %s", spec.key)
         except Exception as exc:  # noqa: BLE001
             log.warning("stream proxy to %s failed: %s", spec.key, exc)
+            failed = str(exc) or type(exc).__name__
             try:
                 self._sse({"error": {"message": str(exc), "type": "upstream_error"}})
             except Exception:
@@ -3262,24 +3321,35 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             if conn is not None:
                 conn.close()
-            # Record done
             write_engine_log(spec.port, tap)
-            req_start = req.created
-            resp_end = time.time()
-            duration = resp_end - req_start
-            throughput = output_tokens / duration if duration > 0 and output_tokens > 0 else 0
-            self.router.usage.record(UsageEntry(
-                seq=req.seq, key=self.usage_key, provider=req.provider,
-                model_id=req.model_id, status="done",
-                client=req.client, request_start=req_start,
-                response_end=resp_end, output_tokens=output_tokens,
-                total_tokens=req.tokens + output_tokens,
-                duration_s=round(duration, 2),
-                throughput=round(throughput, 2),
-                **tap, **usage_extra(req, "est_prompt", "est_output", "ctx_limit",
-                                     "images", "queue_depth", "cold_start",
-                                     "evicted", "purpose"),
-            ))
+            if failed is not None:
+                # an upstream error or a broken stream is not a request done with 0 tokens: the
+                # stats page counts "done" lines (review Q5)
+                self.router.usage.record(UsageEntry(
+                    seq=req.seq, key=self.usage_key, provider=req.provider,
+                    model_id=req.model_id, status="error",
+                    client=req.client, request_start=req.created,
+                    error=failed[:500], prompt_tokens=req.tokens,
+                    **usage_extra(req, "purpose"),
+                ))
+            else:
+                # Record done
+                req_start = req.created
+                resp_end = time.time()
+                duration = resp_end - req_start
+                throughput = output_tokens / duration if duration > 0 and output_tokens > 0 else 0
+                self.router.usage.record(UsageEntry(
+                    seq=req.seq, key=self.usage_key, provider=req.provider,
+                    model_id=req.model_id, status="done",
+                    client=req.client, request_start=req_start,
+                    response_end=resp_end, output_tokens=output_tokens,
+                    total_tokens=req.tokens + output_tokens,
+                    duration_s=round(duration, 2),
+                    throughput=round(throughput, 2),
+                    **tap, **usage_extra(req, "est_prompt", "est_output", "ctx_limit",
+                                         "images", "queue_depth", "cold_start",
+                                         "evicted", "purpose"),
+                ))
 
     # -- proxy ------------------------------------------------------------
 
@@ -3322,12 +3392,15 @@ class Handler(BaseHTTPRequestHandler):
         started = False
         output_tokens = 0
         tap: dict = {}
+        failed = None       # as in _proxy_stream: a failed request's last usage line is "error"
         try:
             conn = http.client.HTTPConnection(
                 "127.0.0.1", spec.port, timeout=DEFAULT_TIMEOUT_S
             )
             conn.request(method, path, body=body or None, headers=headers)
             resp = conn.getresponse()
+            if resp.status >= 400:
+                failed = f"the model answered HTTP {resp.status}"
 
             self.send_response(resp.status)
             for k, v in resp.getheaders():
@@ -3374,6 +3447,7 @@ class Handler(BaseHTTPRequestHandler):
             log.info("client disconnected from %s", spec.key)
         except Exception as exc:  # noqa: BLE001
             log.warning("proxy to %s failed: %s", spec.key, exc)
+            failed = str(exc) or type(exc).__name__
             if not started and not self.wfile.closed:
                 try:
                     self._error(502, f"backend {spec.model_id} error: {exc}", "upstream_error")
@@ -3382,7 +3456,16 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             if conn is not None:
                 conn.close()
-            if req is not None:
+            if req is not None and failed is not None:
+                write_engine_log(spec.port, tap)
+                self.router.usage.record(UsageEntry(
+                    seq=req.seq, key=self.usage_key, provider=req.provider,
+                    model_id=req.model_id, status="error",
+                    client=req.client, request_start=req.created,
+                    error=failed[:500], prompt_tokens=req.tokens,
+                    **usage_extra(req, "purpose"),
+                ))
+            elif req is not None:
                 write_engine_log(spec.port, tap)
                 req_start = req.created
                 resp_end = time.time()
@@ -4238,15 +4321,15 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     assert mc.class_of("inkling") == "testing"
     assert mc.class_of("qwen4") == "unrestricted"  # not in the mapping
     ks2 = KeyStore("mtr_admin", mc, loader=lambda: {
-        "brady": {"hash": "", "classes": ["unrestricted"]},
-        "sean": {"hash": "", "classes": ["unrestricted", "testing", "restricted"]},
+        "pat": {"hash": "", "classes": ["unrestricted"]},
+        "sam": {"hash": "", "classes": ["unrestricted", "testing", "restricted"]},
         "alice": {"hash": ""},  # default grant: unrestricted + testing
     })
     # Written against the mock's classes dynamically so a new model conf
     # does not silently break the suite (only inkling/qwen4ou/qwen4ou8 are
     # non-unrestricted in the mock mapping above).
-    assert ks2.allowed_models("brady") == set(BY_KEY) - {"inkling", "qwen4ou", "qwen4ou8"}
-    assert ks2.allowed_models("sean") == set(BY_KEY)
+    assert ks2.allowed_models("pat") == set(BY_KEY) - {"inkling", "qwen4ou", "qwen4ou8"}
+    assert ks2.allowed_models("sam") == set(BY_KEY)
     assert ks2.allowed_models("alice") == set(BY_KEY) - {"qwen4ou", "qwen4ou8"}
     assert ks2.allowed_models("admin") is None
     assert ks2.allowed_models("no-auth") is None
@@ -4507,7 +4590,7 @@ def _keys_selftest() -> int:
         ok(http("POST", "/v1/key-requests", body={"name": "friend", "hash": gh})[0] == 409, "a name in use is refused")
         ok(http("POST", "/v1/key-requests", body={"name": "F.riend ", "hash": gh})[0] == 409,
            "and a lookalike of it (case, spaces and punctuation do not count)")
-        ok(http("POST", "/v1/key-requests", body={"name": "linda", "hash": gh})[0] == 409,
+        ok(http("POST", "/v1/key-requests", body={"name": "Test-User", "hash": gh})[0] == 409,
            "an old name the usage page counts as someone else's is never handed out")
         ok(http("POST", "/v1/key-requests", body={"name": "Gina\u202e", "hash": gh})[0] == 400
            and http("POST", "/v1/key-requests", body={"name": "!!!", "hash": gh})[0] == 400,
@@ -4895,6 +4978,13 @@ def _cmd_key(args: argparse.Namespace) -> int:
         return 1
     if args.name in keys and not args.force:
         print(f"key {args.name} already exists; rm it first or pass --force", file=sys.stderr)
+        return 1
+    # the same checks a key request gets (review Q15): no lookalike of another key, no removed
+    # key's name, no name the usage page counts as someone else, none a request is waiting for
+    kr = mtplx_keys.Keys(KEYS_FILE)
+    why = kr._taken({n: m for n, m in keys.items() if n != args.name}, kr.load_requests(), args.name)
+    if why:
+        print(f"{args.name!r}: {why}", file=sys.stderr)
         return 1
 
     key = new_key()

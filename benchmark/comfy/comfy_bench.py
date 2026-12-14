@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Run Sean's 21 ComfyUI workflows against a local ComfyUI and record the numbers.
+"""Run S.'s 21 ComfyUI workflows against a local ComfyUI and record the numbers.
 
 The Mac-side twin of `benchmark/media.py`, same shape: one job at a time,
 fixed cases, wall time + memory per case, results JSON under
 `benchmark/results/<host>/comfy-*.json`. What is being compared is the
 HARDWARE: both machines run the identical workflow graphs (vendored from
 comfyui-agent-kit-v2) with the identical prompts, seeds and sizes from
-`cases.json`, so Sean's RTX 5090 box and this M5 Max host produce numbers
+`cases.json`, so S.'s RTX 5090 box and this M5 Max host produce numbers
 that differ only by system. `compare.py` joins the two result files.
 
-Runs on macOS (host) and Windows (Sean's box — he has the kit and OpenCode;
+Runs on macOS (host) and Windows (S.'s box — he has the kit and OpenCode;
 this script is stdlib-only, Python 3.10+). It talks to ComfyUI's HTTP API
 directly (default http://127.0.0.1:8188), the same API the comfyui MCP server
 uses; no MCP, no extra packages.
@@ -33,7 +33,7 @@ Fairness rules (same spirit as media.py):
     At the end, also on Ctrl+C, ComfyUI is unloaded, then the lease released;
   - without the lease client but with a router (this suite copied elsewhere on
     the host), the router must be idle at start (no active requests, empty
-    queue, no leases) unless --force; Sean's machine has no router, so both
+    queue, no leases) unless --force; S.'s machine has no router, so both
     skip themselves when port 8100 does not answer;
   - ComfyUI's own queue must be empty before each case;
   - cases run grouped by family (cases.json order) so model swaps are
@@ -45,7 +45,7 @@ import argparse, copy, hashlib, json, os, platform, re, subprocess, sys
 import threading, time, urllib.request, urllib.parse, uuid
 
 SUITE = os.path.dirname(os.path.abspath(__file__))
-try:   # the host's router lease client, at the repo root; Sean's package has none, so there it stays None
+try:   # the host's router lease client, at the repo root; S.'s package has none, so there it stays None
     sys.path.insert(0, os.path.normpath(os.path.join(SUITE, "..", "..")))
     from mtplx_lease import MemoryLease
 except ImportError:
@@ -238,7 +238,7 @@ class MemSampler(threading.Thread):
 
 def chat_overlap(t0, t1, path=os.path.expanduser("~/.mtplx/logs/usage.jsonl")):
     """How many chat requests on this host's router overlapped [t0, t1], from its usage log
-    (counts only; nothing else is read). None where there is no such log (Sean's box)."""
+    (counts only; nothing else is read). None where there is no such log (S.'s box)."""
     try:
         with open(path, "rb") as fh:
             fh.seek(0, 2)
@@ -388,7 +388,7 @@ def set_save_prefix(graph, label):
 
 
 def drop_zero_strength_loras(graph):
-    """Sean's graphs ship placeholder LoraLoader nodes at strength 0.0 ("no-op
+    """S.'s graphs ship placeholder LoraLoader nodes at strength 0.0 ("no-op
     by design") whose files are never in the kit's model tables — so on a
     machine without them the lora_name combo is empty and validation fails
     with "Value not in list". A strength-0 LoRA cannot change the sample, so
@@ -628,7 +628,7 @@ def environment(base):
 
 def router_status(base_router="http://127.0.0.1:8100"):
     """The host router's /router/status (it needs the admin key like everywhere else); None when no
-    router answers, as on Sean's machine."""
+    router answers, as on S.'s machine."""
     headers = {}
     try:
         key = open(os.path.expanduser("~/.mtplx/router.key")).read().strip()
@@ -669,7 +669,7 @@ class BenchLease:
     and then grants it; until it is released, chat requests, friends' ComfyUI jobs and the media
     services wait in the router's queue. A contended result would mean running the benchmark again,
     which disrupts more than one blocking run. Does nothing where there is no router or no lease
-    client (Sean's machine)."""
+    client (S.'s machine)."""
 
     def __init__(self, base):
         st = router_status() if MemoryLease else None
@@ -733,7 +733,7 @@ def main():
                          "later runs are stored under 'repeats' and summarised as warm_s")
     ap.add_argument("--no-video", action="store_true", help="skip the t2v/i2v cases (hours each on slow GPUs)")
     ap.add_argument("--quick", action="store_true",
-                    help="the 8 quick cases (first case of each image family; Sean's 2026-12-06 run)")
+                    help="the 8 quick cases (first case of each image family; S.'s 2026-12-06 run)")
     ap.add_argument("--mac-weights", action="store_true",
                     help="swap fp8/int8/w4a8/nvfp4 files for the Mac-native bf16 ones listed in mps_swaps.json "
                          "(same models; MPS has no kernels for the quantized formats). Default: the kit's exact files")

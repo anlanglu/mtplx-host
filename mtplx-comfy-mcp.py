@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sean's ComfyUI agent kit, served over streamable HTTP for the friends.
+"""S.'s ComfyUI agent kit, served over streamable HTTP for the friends.
 
 The kit's server (comfyui-mcp/server.py) is stdio-only and pins ComfyUI to
 the loopback address, so it cannot run on a friend's machine. This wrapper

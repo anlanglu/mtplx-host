@@ -189,7 +189,8 @@ TAILNET = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115
 # Not the internet, though Python 3.9's is_global says so (audit 2026-12-11, A6): site-local IPv6,
 # NAT64 (64:ff9b::7f00:1 can reach this host's loopback on a NAT64 network) and 6to4.
 NOT_PUBLIC = tuple(ipaddress.ip_network(n) for n in (
-    "fec0::/10", "64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "100.64.0.0/10"))
+    "fec0::/10", "64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "100.64.0.0/10",
+    "::/96"))    # IPv4-compatible IPv6 (::127.0.0.1): macOS won't route it, but it is not the internet
 
 
 def is_public(ip) -> bool:
@@ -366,6 +367,17 @@ def mcp_probe(url: str, headers: dict) -> dict:
         "params": {"protocolVersion": "2025-06-18", "capabilities": {},
                    "clientInfo": {"name": "mtplx-host", "version": "1"}}})
     out = {"status": st, "www": hget(rh, "WWW-Authenticate"), "tools": None, "error": ""}
+    loc = hget(rh, "Location")
+    if st in (307, 308) and loc:
+        # e.g. FastMCP's POST /mcp -> /mcp/ (review Q19): the caller probes the new address once.
+        # Only on the same server: the headers may carry a token.
+        new = urllib.parse.urljoin(url, loc)
+        a, b = urllib.parse.urlsplit(url), urllib.parse.urlsplit(new)
+        if (a.scheme, a.hostname, a.port) == (b.scheme, b.hostname, b.port) and new != url:
+            out["moved"] = new
+        else:
+            out["error"] = f"the server sends this address on to another server ({b.hostname})"
+        return out
     if st in (401, 403) or not 200 <= st < 300:
         if not 200 <= st < 300 and st not in (401, 403):
             out["error"] = f"the server answered HTTP {st}"
@@ -596,6 +608,14 @@ class ConnectService:
                "access": "full" if args.get("access") == "full" else "read",
                "created": int(time.time()), "tools": None}
         probe = mcp_probe(url, headers)
+        if probe.get("moved"):
+            url = probe["moved"]
+            u = check_url(url)
+            if home_base and u.path.rstrip("/") != "/browser/mcp":
+                raise ConnectError(400, "on a home base, only its browser can be connected "
+                                        "(https://<home base>/browser/mcp)")
+            rec["url"] = url
+            probe = mcp_probe(url, headers)
         if 200 <= probe["status"] < 300:
             rec["auth"] = "header" if headers else "none"
             rec["tools"] = len(probe["tools"] or [])
@@ -706,15 +726,28 @@ class ConnectService:
     def finish(self, query: str, owner: str = "", cid: str = "") -> tuple:
         """The service's redirect back, or a pasted one. Returns (ok, message)."""
         q = {k: v[0] for k, v in urllib.parse.parse_qs(query).items()}
+        state = q.get("state", "")
         with self.lock:
-            p = self.pending.get(q.get("state", ""))
+            p = self.pending.get(state)
             if p and ((owner and p["owner"] != owner) or (cid and p["rec"]["id"] != cid)):
                 p = None                         # someone else's sign-in: leave it alone
+            if p and p.get("used"):
+                p = None
             if p:
-                del self.pending[q["state"]]
+                # kept in `pending` until saved, so a change made meanwhile (update) reaches it
+                # and a removal (remove) stops it (review Q20)
+                p["used"] = True
         if not p or p["exp"] < time.time():
             return False, ("That does not match a sign-in in progress (it may have expired, been "
                            "used, or be from another try). Press Connect again.")
+        try:
+            return self._finish(p, q)
+        finally:
+            with self.lock:
+                if self.pending.get(state) is p:
+                    del self.pending[state]
+
+    def _finish(self, p: dict, q: dict) -> tuple:
         rec, o = p["rec"], p["rec"]["oauth"]
         if q.get("error"):
             return False, f"{rec['name']} did not connect: {q.get('error_description') or q['error']}."
@@ -737,7 +770,10 @@ class ConnectService:
                 rec["tools"] = len(probe["tools"])
         except ConnectError:
             pass
-        self._save(p["pub"], p["owner"], rec)
+        with self._conn_lock(p["owner"], rec["id"]):
+            if p.get("gone"):
+                return False, f"{rec['name']} was removed while you signed in."
+            self._save(p["pub"], p["owner"], rec)
         log.info("connection %s signed in for key %s", rec["id"], p["name"])
         return True, f"{rec['name']} is connected."
 
@@ -777,18 +813,30 @@ class ConnectService:
         if args.get("name"):
             rec["name"] = str(args["name"]).strip()[:60]
         self._save(vault.pub_for(key), owner, rec)
+        with self.lock:                     # a sign-in in progress saves these too (review Q20)
+            for p in self.pending.values():
+                if p["owner"] == owner and p["rec"].get("id") == cid:
+                    for k in ("access", "model_access", "name"):
+                        if k in rec:
+                            p["rec"][k] = rec[k]
         return self.view(rec)
 
     def remove(self, key: str, cid: str) -> None:
         owner = self._need(key)
-        try:
-            rec = self._load(key, cid)
-        except ConnectError:
-            rec = None
-        try:
-            self._file(owner, cid).unlink()
-        except OSError:
-            pass
+        with self._conn_lock(owner, cid):
+            try:
+                rec = self._load(key, cid)
+            except ConnectError:
+                rec = None
+            try:
+                self._file(owner, cid).unlink()
+            except OSError:
+                pass
+            with self.lock:                 # a sign-in in progress does not bring it back
+                for st in [st for st, p in self.pending.items()
+                           if p["owner"] == owner and p["rec"].get("id") == cid]:
+                    self.pending[st]["gone"] = True
+                    del self.pending[st]
         o, tok = (rec or {}).get("oauth") or {}, (rec or {}).get("tokens") or {}
         if o.get("revocation_endpoint"):
             for kind in ("refresh_token", "access_token"):
