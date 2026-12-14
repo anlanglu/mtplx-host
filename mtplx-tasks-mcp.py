@@ -994,6 +994,25 @@ class App:
         self.lock = threading.Lock()
         self.used_codes: dict = {}
         self.failures: dict = {}
+        self.names: dict = {}           # sha256(key) -> (until, the router's name for it)
+
+    def key_name(self, key: str) -> str:
+        """The name the router gives a key (GET /v1/key), cached for 10 minutes; "" if unknown."""
+        h = hashlib.sha256(key.encode()).hexdigest()
+        with self.lock:
+            hit = self.names.get(h)
+        if hit and hit[0] > time.time():
+            return hit[1]
+        try:
+            status, v = self.router.call("GET", "/v1/key", key, timeout=10)
+        except Exception:  # noqa: BLE001 — the router not answering: no name this time
+            return ""
+        name = str(v.get("name") or "") if status == 200 and isinstance(v, dict) else ""
+        with self.lock:
+            if len(self.names) > 1000:
+                self.names.clear()
+            self.names[h] = (time.time() + 600, name)
+        return name
 
     def use_code(self, jti: str, exp: float) -> bool:
         """Authorization codes are single-use: remember spent ones until they expire."""
@@ -1321,6 +1340,18 @@ class Handler(BaseHTTPRequestHandler):
         rest = self._route()[0].split("/")[3:]
         method, runner = self.command, self.app.agents
         try:
+            if rest == ["queue"] and method == "GET":
+                # the host's status page (update_status.py): every unfinished agent task, owners by
+                # key name. The admin key only: it names other people's keys.
+                if self.app.key_name(key) != "admin":
+                    return self._json(403, {"error": {"message": "only the host's admin key may list the queue"}})
+                jobs = []
+                for j in runner.queue_view():
+                    k = j.pop("key", "")
+                    j.pop("owner", None)
+                    j["key"] = self.app.key_name(k) if k else ""
+                    jobs.append(j)
+                return self._json(200, {"jobs": jobs})
             if rest == ["info"] and method == "GET":
                 why = runner.available()
                 comfy = not why and self.app.keys.comfy_ok(key)
@@ -1840,7 +1871,9 @@ def selftest() -> None:  # noqa: C901 - one linear script
     good, other = "mtr_" + "g" * 32, "mtr_" + "o" * 32
     allowed = {good: ["mtplx-qwen4-35b-a3b"],
                other: ["mtplx-qwen4-35b-a3b", "mtplx-qwen4-35b-a3b-openuncensored"]}
-    names = {good: "alice", other: "bob"}
+    admin = "mtr_" + "a" * 32
+    allowed[admin] = ["mtplx-qwen4-35b-a3b"]
+    names = {good: "alice", other: "bob", admin: "admin"}
     jobs: dict = {}
     jlock = threading.Lock()
     seen: list = []
@@ -1887,6 +1920,8 @@ def selftest() -> None:  # noqa: C901 - one linear script
             if owner is None:
                 return
             key = (self.headers.get("Authorization") or "")[7:]
+            if u.path == "/v1/key":
+                return self._j(200, {"name": owner})
             if u.path == "/v1/models":
                 return self._j(200, {"object": "list", "data": [
                     {"id": m, "context_length": 458752, "max_output_tokens": 16384}
@@ -2312,6 +2347,14 @@ def selftest() -> None:  # noqa: C901 - one linear script
            and "queue" not in q[0] and "queue" not in q[1],
            "queue: a third delegated task waits instead of a 429: %s" % q[2][:120])
         H = {"Authorization": "Bearer " + good}
+        st, _, qv = req("GET", "/tasks/v1/agent/queue", headers={"Authorization": "Bearer " + admin})
+        qjobs = qv.get("jobs") or []        # (not `jobs`: the fake router's own table)
+        ok(st == 200 and [j["status"] for j in qjobs].count("queued") == 1 and len(qjobs) == 3
+           and all(j["key"] == "alice" and j["delegated"] for j in qjobs)
+           and next(j for j in qjobs if j["status"] == "queued")["position"] == 1
+           and good not in json.dumps(qv) and "owner" not in json.dumps(qv),
+           "queue: the admin key lists every unfinished task, owners by key name, no keys: %s" % qjobs)
+        ok(req("GET", "/tasks/v1/agent/queue", headers=H)[0] == 403, "queue: other keys may not list it")
         st, _, v = req("POST", "/tasks/v1/agent/tasks", {"task": "web while delegating", "session": "conv-q"}, headers=H)
         ok(st == 202, "queue: the person's own Tools task still starts while delegated ones fill their slots")
         web_q = v.get("id", "")

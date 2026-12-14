@@ -1256,6 +1256,22 @@ class AgentRunner:
                     out[t.id] = t.view()
         return sorted(out.values(), key=lambda v: v.get("created") or 0, reverse=True)[:limit]
 
+    def queue_view(self) -> list:
+        """Every agent task not finished yet, for the host's status page (update_status.py, through
+        the task server's admin-only /v1/agent/queue): running first, then the queue in order.
+        `key` is for naming the owner there and never leaves the task server."""
+        with self.lock:
+            live = [x for x in self.tasks.values() if x.status in PENDING]
+        out = []
+        for x in sorted(live, key=lambda x: (x.status == "queued", x.position or 0, x.created)):
+            started = x.started or now()
+            out.append({"status": "queued" if x.status == "queued" else "running", "owner": x.owner,
+                        "key": x.key, "delegated": x.audience != "person", "model": x.model,
+                        "position": x.position if x.status == "queued" else 0,
+                        "age_s": int(now() - x.created), "wait_s": int(started - x.created),
+                        "run_s": int(now() - x.started) if x.started else None})
+        return out
+
     def task_for_token(self, token: str) -> Optional[Task]:
         with self.lock:
             t = self.by_token.get(token)

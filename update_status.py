@@ -79,6 +79,28 @@ def fetch_jobs(port: int) -> list[dict]:
             for j in jobs][:20]
 
 
+TASKS_QUEUE = "http://127.0.0.1:8202/v1/agent/queue"
+
+
+def fetch_agents() -> list[dict]:
+    """Agent tasks not finished yet (running, then the queue in order), from the task server's
+    admin-only list. Owners are published as initials, like the chat queue; nothing else about a
+    task is (no prompt, no id). `delegated`: another AI handed it over (MCP), and it waits in the
+    background behind people's chats; otherwise a person's own Tools reply."""
+    try:
+        key = KEY_FILE.read_text().strip()
+        req = urllib.request.Request(TASKS_QUEUE, headers={"Authorization": f"Bearer {key}"})
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            jobs = json.loads(resp.read()).get("jobs") or []
+    except Exception:  # noqa: BLE001 — an older task server, or it is down: no list
+        return []
+    return [{"status": j.get("status"), "client": abbreviate(j.get("key") or ""),
+             "delegated": bool(j.get("delegated")), "model": j.get("model") or "",
+             "position": j.get("position") or 0, "age_s": j.get("age_s", 0),
+             "wait_s": j.get("wait_s"), "run_s": j.get("run_s")}
+            for j in jobs][:60]
+
+
 def fetch_media(leases: list[dict]) -> dict:
     """Snapshot of the media services for the status page.
 
@@ -157,6 +179,7 @@ def main() -> int:
             if item.get("client"):
                 item["client"] = abbreviate(item["client"])
         status["media"] = fetch_media(status.pop("leases", []))
+        status["agents"] = fetch_agents()
         # conversation ids are private (and were enough to stall someone's chat): never public
         # (audit M6); the page shows no sessions
         status.pop("sessions", None)
