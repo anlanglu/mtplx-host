@@ -685,9 +685,12 @@ def dig(rec, path):
 # (a model loading, the system). Keys match the Usage tab's model keys.
 OTHER = "other"
 LEASE_KEYS = {"image": "media-image", "video": "media-video", "3d": "media-3d", "comfy": "media-comfy"}
-# BASE_GB of models since removed, for samples from before their removal
+# BASE_GB of models since removed, for samples from before their removal. Add a model here when its
+# conf is deleted: without it, its memory in the samples counts as 0 and its share of the bar goes
+# to "other" (2026-12-14: qwen4 and qwen4ou were missing, so the week's memory chart showed their
+# ~56 GB as macOS/other while the GPU chart showed them as retired; owner noticed).
 RETIRED_BASE_GB = {"9b": 17, "27b": 37, "35b": 38.5, "flashnext": 87, "sushi": 71.5,
-                   "qwen4u": 38, "qwen35u": 9}
+                   "qwen4u": 38, "qwen35u": 9, "qwen4": 58, "qwen4ou": 56}
 KEY_PROVIDER, KEY_BASE_GB = {}, {}
 for _p in glob.glob(os.path.join(os.path.dirname(os.path.abspath(__file__)), "model-config", "*.conf")):
     _t = open(_p).read()

@@ -312,7 +312,9 @@ admin-only. The `deprecated` class is only for the few days before removal.
 Check first that nothing depends on it (`git grep` the key, provider and
 model id in all three repos; the image service's `REVIEW_MODELS`). Then:
 
-- `mtplx-host`: delete the conf; drop it from `DISPLAY_NAMES` and
+- `mtplx-host`: delete the conf; add its key and BASE_GB to `RETIRED_BASE_GB` in
+  `generate_dashboard.py` (else the Usage tab's memory chart files its past memory as "other");
+  drop it from `DISPLAY_NAMES` and
   `setup/model-classes.default.json`; fix any selftest that names it (they
   use inkling / qwen48 / qwen4ou8); README models table and its
   section. Router restart when idle (specs load at start).
