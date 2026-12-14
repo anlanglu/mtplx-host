@@ -45,6 +45,16 @@ connection, adds its credentials (OAuth token or header), forwards over a connec
 to the server's checked public address, and for read-only connections filters tools/list
 and refuses other tools/call before they leave the host.
 
+Queue (owner, 2026-12-13: "make the host queue extra agent tasks instead of refusing. but i think
+this shouldnt be blocking the chat traffic. so maybe in the background queue"): a task another AI
+delegates over MCP (audience "agent") is never refused for being one too many. It waits as
+"queued" and starts, oldest first, when a slot is free: 2 delegated tasks at once per key (apart
+from the person's own 2, so a backlog never blocks their Tools chats) and the host's total less
+one kept for people. While a person's chat waits in the router (its status marks those "chat"),
+queued tasks do not start, unless they have waited QUEUE_PROMOTE_S. Its time limit starts when it
+starts. A person's own tasks (web chat, home base) still get 429 past their 2, as the chat page
+expects. A queued task keeps its key in memory like a running one, so a restart fails it too.
+
 Limits: 2 running tasks per key, 6 on the host, 20 min wall clock by default (120 max),
 2 GB of files in the work folder, 8 GB of memory for the task's processes, 2 GB of
 internet traffic. A task-server restart fails running tasks (the key was only in memory)
@@ -97,8 +107,15 @@ SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 ID_PREFIX = "agent_"
 ID_RE = re.compile(r"^agent_[A-Za-z0-9]{8,40}$")
 ACTIVE = ("starting", "running")
-MAX_ACTIVE_PER_OWNER = 2
+PENDING = ("queued",) + ACTIVE      # not finished yet
+MAX_ACTIVE_PER_OWNER = 2            # a person's own tasks (web chat, home base) per key
+MAX_DELEGATED_PER_OWNER = 2         # tasks other AIs delegated over MCP, per key, besides those
 MAX_ACTIVE_TOTAL = 6
+PEOPLE_RESERVE = 1                  # host slots delegated tasks leave free for people
+MAX_QUEUED_PER_OWNER = 50
+MAX_QUEUED_TOTAL = 200
+QUEUE_PROMOTE_S = 900               # a queued task starts after this even while chats wait
+QUEUE_TICK_S = 2.0
 DEFAULT_MINUTES = 20
 MAX_MINUTES = 120
 MAX_WORK_BYTES = 2 << 30
@@ -555,6 +572,10 @@ class Task:
         self.sched: Optional[dict] = None   # the person's home base (sched_conf): schedules tools on
         self.sched_ops: list = []           # what the schedules tools recorded (see sched_call)
         self.start_files: dict = {}         # path -> sha256 of what the folder held at the start
+        self.minutes = minutes
+        self.started: Optional[float] = None
+        self.message = ""                   # the prompt, kept while it is queued
+        self.position = 0                   # place in the host's queue while queued
 
     def answer(self) -> str:
         if self.last_msg and self.texts.get(self.last_msg):
@@ -571,6 +592,11 @@ class Task:
             v["last_tool"] = f"{self.tools[-1][0]} {self.tools[-1][1]}".strip()
         if self.finished:
             v["finished"] = int(self.finished)
+        if self.started:
+            v["started"] = int(self.started)
+        if self.status == "queued":
+            v["position"] = self.position
+            v["waiting_s"] = int(now() - self.created)
         if self.error:
             v["error"] = self.error
         return v
@@ -594,6 +620,7 @@ class AgentRunner:
         self.tasks: dict = {}        # id -> Task (running ones, plus recently finished)
         self.by_token: dict = {}     # token -> Task (running only)
         self.gateway: Optional[ThreadingHTTPServer] = None
+        self.wake = threading.Event()    # the queue looks again now (a task was queued or ended)
         self.ca_pem = ""
         self.connect = None              # mtplx_connect.ConnectService, set by the task server
 
@@ -623,6 +650,7 @@ class AgentRunner:
         threading.Thread(target=self.gateway.serve_forever, name="agent-gateway",
                          daemon=True).start()
         threading.Thread(target=self._prune_loop, name="agent-prune", daemon=True).start()
+        threading.Thread(target=self._queue_loop, name="agent-queue", daemon=True).start()
         log.info("agent gateway on 127.0.0.1:%d, OpenCode %s", GATEWAY_PORT, OPENCODE)
 
     # -- storage ------------------------------------------------------------------
@@ -649,7 +677,7 @@ class AgentRunner:
         sweep_processes(ID_PREFIX)
         for d in STORE.glob(ID_PREFIX + "*"):
             meta = self._meta(d.name)
-            if meta and meta.get("status") in ACTIVE:
+            if meta and meta.get("status") in PENDING:
                 meta.update(status="failed", finished=now(),
                             error="interrupted by a restart of the task server")
                 self._write_meta(meta)
@@ -688,16 +716,29 @@ class AgentRunner:
         if why:
             raise AgentError(503, "agent tasks are unavailable: " + why)
         owner = owner_of(key)
+        queue = audience != "person"        # delegated over MCP: queued, never refused (see the top)
         with self.lock:
-            mine = [t for t in self.tasks.values() if t.owner == owner and t.status in ACTIVE]
-            if len(mine) >= MAX_ACTIVE_PER_OWNER:
-                raise AgentError(429, f"you already have {len(mine)} agent tasks running; "
-                                      "wait for one or cancel one")
-            if sum(1 for t in self.tasks.values() if t.status in ACTIVE) >= MAX_ACTIVE_TOTAL:
-                raise AgentError(429, "the host is running as many agent tasks as it allows; "
-                                      "try again in a few minutes")
+            if queue:
+                waiting = [t for t in self.tasks.values() if t.status == "queued"]
+                mine = [t for t in waiting if t.owner == owner]
+                if len(mine) >= MAX_QUEUED_PER_OWNER:
+                    raise AgentError(429, f"you already have {len(mine)} agent tasks waiting in the "
+                                          "host's queue; wait for some to finish")
+                if len(waiting) >= MAX_QUEUED_TOTAL:
+                    raise AgentError(429, "the host's agent queue is full; try again later")
+            else:
+                mine = [t for t in self.tasks.values() if t.owner == owner and t.status in ACTIVE
+                        and t.audience == "person"]
+                if len(mine) >= MAX_ACTIVE_PER_OWNER:
+                    raise AgentError(429, f"you already have {len(mine)} agent tasks running; "
+                                          "wait for one or cancel one")
+                if sum(1 for t in self.tasks.values() if t.status in ACTIVE) >= MAX_ACTIVE_TOTAL:
+                    raise AgentError(429, "the host is running as many agent tasks as it allows; "
+                                          "try again in a few minutes")
             tid = ID_PREFIX + secrets.token_hex(10)
             t = Task(tid, key, model, provider, max(1, min(MAX_MINUTES, minutes)))
+            if queue:
+                t.status = t.phase = "queued"
             t.comfy = bool(comfy)
             t.vision = bool(vision)
             t.session = session if SESSION_RE.match(session or "") else ""
@@ -710,10 +751,12 @@ class AgentRunner:
                     t.connections.append(cid)
                     t.conn_info[cid] = {"name": (c.get("name") if isinstance(c, dict) else cid) or cid,
                                         "access": (c.get("access") if isinstance(c, dict) else "read") or "read"}
-            used = {x.oc_port for x in self.tasks.values() if x.status in ACTIVE}
-            t.oc_port = next((p for p in OC_PORTS if p not in used and _port_free(p)), 0)
-            if not t.oc_port:
-                raise AgentError(503, "no free port for another agent task")
+            if not queue:
+                used = {x.oc_port for x in self.tasks.values() if x.status in ACTIVE}
+                t.oc_port = next((p for p in OC_PORTS if p not in used and _port_free(p)), 0)
+                if not t.oc_port:
+                    raise AgentError(503, "no free port for another agent task")
+                t.started, t.deadline = now(), now() + t.minutes * 60
             self.tasks[tid] = t
             self.by_token[t.token] = t
         inherit = [i for i in (inherit or []) if isinstance(i, str)][:MAX_INHERIT_TASKS]
@@ -728,9 +771,77 @@ class AgentRunner:
             self._forget(t)
             raise AgentError(500, f"could not prepare the task folder: {exc}")
         self._write_meta(self._meta_of(t))
+        if queue:
+            t.message = message
+            log.info("agent task %s queued (%s, %d min)", tid, model, minutes)
+            self._dispatch()                # one with a free slot starts right away
+            return t
         threading.Thread(target=self._run, args=(t, message), name=tid, daemon=True).start()
         log.info("agent task %s started (%s, %d min)", tid, model, minutes)
         return t
+
+    # -- the queue (see the top) ----------------------------------------------------
+
+    def _queue_loop(self) -> None:
+        while True:
+            self.wake.wait(QUEUE_TICK_S)
+            self.wake.clear()
+            try:
+                self._dispatch()
+            except Exception:
+                log.exception("agent queue failed")
+
+    def _chat_waiting(self, key: str) -> bool:
+        """Is a person's chat waiting in the router's queue? Asked with a queued task's own key; a
+        router from before the queue (no "chat" in its status), or one that can't be asked, says no."""
+        try:
+            conn = http.client.HTTPConnection(*self.router, timeout=5)
+            conn.request("GET", "/router/status", headers={"Authorization": "Bearer " + key})
+            r = conn.getresponse()
+            st = json.loads(r.read() or b"{}") if r.status == 200 else {}
+            conn.close()
+        except (OSError, ValueError):
+            return False
+        return any(isinstance(q, dict) and q.get("chat") for q in st.get("queue") or [])
+
+    def _dispatch(self) -> None:
+        """Start the queued tasks that may start now, oldest first."""
+        with self.lock:
+            queued = sorted((t for t in self.tasks.values() if t.status == "queued"), key=lambda t: t.created)
+            for i, t in enumerate(queued):
+                t.position = i + 1
+        if not queued:
+            return
+        fresh = [t for t in queued if now() - t.created < QUEUE_PROMOTE_S and t.key]
+        chat = self._chat_waiting(fresh[0].key) if fresh else False
+        go = []
+        with self.lock:
+            active = [x for x in self.tasks.values() if x.status in ACTIVE]
+            used = {x.oc_port for x in active}
+            for t in queued:
+                if t.status != "queued":
+                    continue
+                if len(active) >= MAX_ACTIVE_TOTAL - PEOPLE_RESERVE:
+                    break
+                if sum(1 for x in active if x.owner == t.owner and x.audience != "person") >= MAX_DELEGATED_PER_OWNER:
+                    continue
+                if chat and now() - t.created < QUEUE_PROMOTE_S:
+                    continue                # a person's chat goes first
+                port = next((p for p in OC_PORTS if p not in used and _port_free(p)), 0)
+                if not port:
+                    break
+                t.oc_port, t.status, t.phase = port, "starting", "starting"
+                t.started, t.deadline, t.position = now(), now() + t.minutes * 60, 0
+                used.add(port)
+                active.append(t)
+                go.append(t)
+        for t in go:
+            # the sandbox profile names the task's OpenCode port, which it only has now
+            (t.ws / "profile.sb").write_text(profile(t.ws.resolve(), t.oc_port, GATEWAY_PORT))
+            self._write_meta(self._meta_of(t))
+            message, t.message = t.message, ""
+            threading.Thread(target=self._run, args=(t, message), name=t.id, daemon=True).start()
+            log.info("agent task %s started after %ds in the queue", t.id, int(t.started - t.created))
 
     def _forget(self, t: Task) -> None:
         with self.lock:
@@ -1041,6 +1152,7 @@ class AgentRunner:
         self._write_meta(self._meta_of(t))
         t.key = ""                                # no longer needed in memory
         t.done.set()
+        self.wake.set()                           # a slot is free: the queue looks again
         log.info("agent task %s %s after %ds, %d steps, %d tool calls%s", t.id, status,
                  int(t.finished - t.created), t.steps, len(t.tools), f": {err}" if err else "")
 
@@ -1076,7 +1188,7 @@ class AgentRunner:
     def wait(self, tid: str, key: str, seconds: float) -> dict:
         t, meta = self._own(tid, key)
         if t is not None:
-            if t.status in ACTIVE and seconds > 0:
+            if t.status in PENDING and seconds > 0:
                 t.done.wait(seconds)
             return t.view()
         return {k: meta.get(k) for k in ("id", "status", "model", "created", "finished",
@@ -1085,7 +1197,7 @@ class AgentRunner:
     def result(self, tid: str, key: str) -> dict:
         t, meta = self._own(tid, key)
         status = t.status if t is not None else meta.get("status")
-        if status in ACTIVE:
+        if status in PENDING:
             raise AgentError(409, "the task has not finished")
         try:
             blob = (self._dir(tid) / "result.sealed").read_bytes()
@@ -1112,6 +1224,14 @@ class AgentRunner:
 
     def cancel(self, tid: str, key: str) -> str:
         t, meta = self._own(tid, key)
+        with self.lock:
+            was_queued = t is not None and t.status == "queued"
+            if was_queued:
+                t.status = t.phase = "cancelled"    # the queue skips it from now on
+        if was_queued:
+            t.message = ""
+            self._finish(t, "cancelled", "cancelled before it started")
+            return "cancelled"
         if t is not None and t.status in ACTIVE:
             t.cancel.set()
             t.done.wait(20)

@@ -466,7 +466,9 @@ def tool_defs(app: "App", models: list, key: str = "") -> list:
                 "see your files or this conversation, so put everything it needs in `task`, "
                 "`context` and `files`. Text mode is one model reply with no tools. Tasks run in "
                 "the background: if one is not done within wait_seconds you get a task id to "
-                "collect later with check_task."),
+                "collect later with check_task. You can delegate many agent tasks at once: two run "
+                "at a time per key and the rest wait in the host's queue (people's live chats go "
+                "first), so send them all and collect them with check_task."),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -736,7 +738,7 @@ class Tools:
             v = self.app.agents.wait(tid, key, wait)
         except mtplx_agent.AgentError as exc:
             raise ToolError(f"Task {tid}: {exc.message}")
-        if v.get("status") in mtplx_agent.ACTIVE:
+        if v.get("status") in mtplx_agent.PENDING:
             return self._agent_progress(tid, v)
         try:
             res = self.app.agents.result(tid, key)
@@ -746,13 +748,20 @@ class Tools:
 
     @staticmethod
     def _agent_progress(tid: str, v: dict) -> str:
+        if v.get("status") == "queued":
+            return (f"Agent task {tid} is waiting in the host's queue (place {v.get('position') or '?'}, for "
+                    f"{fmt_dur(v.get('waiting_s') or 0)}). It starts when one of your "
+                    f"{mtplx_agent.MAX_DELEGATED_PER_OWNER} agent slots is free and no one's live chat is "
+                    "waiting for the host; its time limit starts then.\n"
+                    f'Call check_task with task_id="{tid}" later to collect the result; each call waits up '
+                    f"to {DEFAULT_WAIT_S}s. You can do other work, or delegate more tasks, meanwhile.")
         if v.get("status") == "starting":
             where = "starting up"
         else:
             where = (f"working: {v.get('steps', 0)} steps and {v.get('tool_calls', 0)} tool "
                      "calls so far" + (f", last: {v['last_tool']}" if v.get("last_tool") else ""))
         return (f"Agent task {tid} is still {where} (running for "
-                f"{fmt_dur(time.time() - (v.get('created') or time.time()))}).\n"
+                f"{fmt_dur(time.time() - (v.get('started') or v.get('created') or time.time()))}).\n"
                 f'Call check_task with task_id="{tid}" to collect the result; each call waits up '
                 f"to {DEFAULT_WAIT_S}s. You can do other work in the meantime.")
 
@@ -1815,6 +1824,8 @@ else:
     note = " NO COMFY"
 if "SLEEP" in msg:
     time.sleep(120)
+if "NAP" in msg:
+    time.sleep(3)
 ev("text", messageID="m2", text="AGENT DONE: " + reply + note + " websearch="
    + str((cfg.get("websearch") or {}).get("provider")) + inh + aud + bnote + snote)
 ev("step_finish", messageID="m2", reason="stop", tokens={"input": 3, "output": 4, "cache": {"read": 0}})
@@ -1833,6 +1844,7 @@ def selftest() -> None:  # noqa: C901 - one linear script
     jobs: dict = {}
     jlock = threading.Lock()
     seen: list = []
+    rstate = {"chat": False}               # the fake router says a person's chat is waiting
 
     class FakeRouter(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -1860,6 +1872,11 @@ def selftest() -> None:  # noqa: C901 - one linear script
 
         def do_GET(self):
             u = urllib.parse.urlsplit(self.path)
+            if u.path == "/router/status":         # the agent queue asks whether a person's chat waits
+                if self._owner() is None:
+                    return
+                return self._j(200, {"queue": [{"seq": 1, "chat": True}] if rstate["chat"] else
+                                     [{"seq": 2, "chat": False}]})
             if u.path == "/router/models":
                 return self._j(200, {"providers": [
                     {"prefix": "mtplx-qwen4", "id": "mtplx-qwen4-35b-a3b", "display": "Qwen4",
@@ -2240,7 +2257,7 @@ def selftest() -> None:  # noqa: C901 - one linear script
         text, err = tool(good, "delegate_task", {"task": "build it", "wait_seconds": 60,
                                                  "files": [{"path": "in/a.txt", "content": "hi"}]})
         ok(not err and "AGENT DONE: ROUTER SAW alice" in text and "out.txt" in text
-           and "in/a.txt" in text and "write ×1" in text, "agent task: answer, files, tool counts")
+           and "in/a.txt" in text and "write ×1" in text, "agent task: answer, files, tool counts: " + text[:300])
         ok("websearch=random" in text, "web search provider preset (headless runs cannot pick one)")
         ok(seen and seen[-1][0] == "alice" and seen[-1][1] == "/mtplx-qwen4/v1/chat/completions"
            and seen[-1][2].startswith("agent_") and seen[-1][3] == "tasks-agent",
@@ -2286,6 +2303,50 @@ def selftest() -> None:  # noqa: C901 - one linear script
         ok(aid in text and "· agent ·" in text, "list_tasks shows agent tasks")
         text, err = tool(good, "cancel_task", {"task_id": aid})
         ok(not err and "deleted" in text, "delete a finished agent task")
+        # the queue: extra delegated tasks wait instead of being refused, behind people's chats
+        def agent_id(text):
+            m = re.search(r"(agent_[0-9a-f]+)", text)
+            return m.group(1) if m else ""
+        q = [tool(good, "delegate_task", {"task": "NAP %d" % i, "wait_seconds": 0})[0] for i in range(3)]
+        ok(all(agent_id(x) for x in q) and "waiting in the host's queue (place 1" in q[2]
+           and "queue" not in q[0] and "queue" not in q[1],
+           "queue: a third delegated task waits instead of a 429: %s" % q[2][:120])
+        H = {"Authorization": "Bearer " + good}
+        st, _, v = req("POST", "/tasks/v1/agent/tasks", {"task": "web while delegating", "session": "conv-q"}, headers=H)
+        ok(st == 202, "queue: the person's own Tools task still starts while delegated ones fill their slots")
+        web_q = v.get("id", "")
+        text, err = tool(good, "check_task", {"task_id": agent_id(q[2]), "wait_seconds": 40})
+        if "AGENT DONE" not in text:
+            text, err = tool(good, "check_task", {"task_id": agent_id(q[2]), "wait_seconds": 40})
+        ok(not err and "AGENT DONE" in text, "queue: it starts once a slot frees, and finishes")
+        for x in q[:2]:
+            tool(good, "check_task", {"task_id": agent_id(x), "wait_seconds": 30})
+        for _ in range(30):
+            st, _, v = req("GET", f"/tasks/v1/agent/tasks/{web_q}?wait=5", headers=H)
+            if v.get("status") not in ("starting", "running"):
+                break
+        rstate["chat"] = True
+        text, err = tool(good, "delegate_task", {"task": "NAP held", "wait_seconds": 3})
+        held = agent_id(text)
+        ok(not err and "waiting in the host's queue" in text, "queue: while a person's chat waits, it does not start")
+        text, err = tool(good, "cancel_task", {"task_id": held})
+        ok(not err and "cancelled" in text, "queue: a waiting task can be cancelled")
+        text, err = tool(good, "check_task", {"task_id": held, "wait_seconds": 0})
+        ok("cancelled before it started" in text, "queue: and says so: %s" % text[:120])
+        text, err = tool(good, "delegate_task", {"task": "NAP later", "wait_seconds": 2})
+        later = agent_id(text)
+        ok("waiting in the host's queue" in text, "queue: held again")
+        rstate["chat"] = False
+        text, err = tool(good, "check_task", {"task_id": later, "wait_seconds": 40})
+        ok(not err and "AGENT DONE" in text, "queue: starts once the chat is through")
+        rstate["chat"], promote = True, mtplx_agent.QUEUE_PROMOTE_S
+        mtplx_agent.QUEUE_PROMOTE_S = 2
+        try:
+            text, err = tool(good, "delegate_task", {"task": "NAP promoted", "wait_seconds": 1})
+            text, err = tool(good, "check_task", {"task_id": agent_id(text), "wait_seconds": 40})
+            ok(not err and "AGENT DONE" in text, "queue: a task that waited long enough starts even while chats wait")
+        finally:
+            mtplx_agent.QUEUE_PROMOTE_S, rstate["chat"] = promote, False
         # the web chat's API
         H = {"Authorization": "Bearer " + good}
         st, _, info = req("GET", "/tasks/v1/agent/info", headers=H)

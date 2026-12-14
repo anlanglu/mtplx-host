@@ -58,8 +58,15 @@ a markdown file."* It has five tools:
 Agent tasks run on the same queue as everyone's chats. They keep running if your agent
 disconnects, and the result and files are locked to your key and deleted after 48 hours.
 
-Limits per task: 2 running at once per key, 2 GB of files, 8 GB of memory and 2 GB of internet
-traffic. The agent can reach websites on ports 80 and 443 only. Web search goes through
+**Many tasks at once.** You can hand over as many agent tasks as you like (up to 50 waiting per
+key): two run at a time per key, and the rest wait in the host's queue, oldest first, instead of
+being refused. A waiting task doesn't start while someone's live chat is waiting for the host, so
+a batch of delegated work never slows people's chats down; after 15 minutes of waiting it starts
+anyway. `check_task` shows its place in the queue. Its time limit (`max_minutes`) starts when it
+starts. These two slots are separate from the two your own Tools chats on the chat page use, so a
+batch never blocks those. Text-mode tasks don't queue here: up to 16 run at once per key.
+
+Limits per task: 2 GB of files, 8 GB of memory and 2 GB of internet traffic. The agent can reach websites on ports 80 and 443 only. Web search goes through
 OpenCode's free providers (Exa or Parallel; it switches when one is rate limited), so search
 queries leave the host. It cannot reach the host's own
 services, your network, or the tailnet.

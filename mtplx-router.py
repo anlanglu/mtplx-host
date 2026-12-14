@@ -1792,6 +1792,9 @@ class Router:
                     "tokens": p.tokens,
                     "waiting_s": round(now - p.created, 1),
                     "client": p.client,
+                    # a person's chat (not background work, not a delegated agent task): the task
+                    # server holds queued agent tasks back while one of these waits
+                    "chat": not self._background(p.meta) and not p.meta.get("agent"),
                 }
                 for p in self.pending
             ]
@@ -2810,12 +2813,16 @@ class Handler(BaseHTTPRequestHandler):
         # Background chat jobs tag their loopback requests so the job manager
         # can tell its own requests from real chats (see mtplx_chatjobs.py).
         # Not a trust boundary: a client can only demote or mislabel itself.
-        job_hdr = jobclass_hdr = ""
+        job_hdr = jobclass_hdr = agent_hdr = ""
         for hname, hval in headers.items():
             if hname.lower() == "x-mtplx-job":
                 job_hdr = re.sub(r"[^A-Za-z0-9_-]", "", hval)[:48]
             elif hname.lower() == "x-mtplx-class":
                 jobclass_hdr = re.sub(r"[^a-z]", "", hval.lower())[:12]
+            elif hname.lower() == "x-mtplx-client" and hval.strip().lower() == "tasks-agent":
+                # an agent task another AI delegated (mtplx_agent.py): not a person waiting, so
+                # the task server's queue does not count it as a chat (see status "chat")
+                agent_hdr = "1"
         deadline = time.time() + self.router.max_wait_s
 
         # Streaming clients get headers and keepalives immediately, so a long
@@ -2864,7 +2871,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
             tags = {k: v for k, v in (("purpose", purpose), ("job", job_hdr),
-                                      ("jobclass", jobclass_hdr)) if v}
+                                      ("jobclass", jobclass_hdr), ("agent", agent_hdr)) if v}
             req = self.router.enqueue(key, tokens, body, backend, headers, client,
                                       provider=provider, model_id=spec.model_id, meta=tags)
             enqueued = req
@@ -3995,6 +4002,14 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     r3.enqueue("qwen4ou", 1000, b"{}", "/v1/chat/completions", {},
                provider=ou.provider, model_id=ou.model_id)
     assert r3.queue_full()
+
+    # status "chat": which queued requests are a person's chat (the agent task queue waits for
+    # those), not background chat jobs or agent tasks another AI delegated
+    rq = Router(dry_run=True, adopt=False)
+    for meta in ({}, {"agent": "1"}, {"job": "j9", "jobclass": "background"}):
+        rq.enqueue("qwen4ou", 1000, b"{}", "/v1/chat/completions", {}, provider=ou.provider,
+                   model_id=ou.model_id, meta=meta)
+    assert [q["chat"] for q in rq.status()["queue"]] == [True, False, False], rq.status()["queue"]
 
     # head_blockers(): why the head of the queue cannot start (read by the
     # background chat job policy)
