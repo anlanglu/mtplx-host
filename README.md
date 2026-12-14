@@ -140,8 +140,9 @@ retained at BF16; an image request was verified through the router on
 conf `qwen48.conf`, class `unrestricted`), is mlx-community's oQ8e build of the
 plain Qwen4 checkpoint, the 8-bit counterpart of `qwen4` (added 2026-12-13; the
 owner means to retire both oQ6e packs once the 8-bit ones prove themselves). Its
-Python files are byte-identical to the other three packs'. Its memory numbers
-start as qwen4ou8's (same format and size) until its own benchmark replaces them.
+Python files are byte-identical to the other three packs'. Benchmarked 2026-12-14
+(`results/M5Max-128GB/qwen48{,_long}.json`): within 1 GB of qwen4ou8 at every size,
+every needle found to 520k, 138 tok/s on prose with MTP; window 458752, BASE 69, KV 48.
 
 ### Image generation (host-side job service)
 
@@ -778,7 +779,7 @@ only to intervene manually. Each conf declares its memory estimate
 (`BASE_GB` for weights plus runtime overhead, `KV_KIB` per token, plus
 `PARALLEL`/`CONTEXT_WINDOW`); the router and the launcher both read those
 numbers instead of hardcoding any per-model rule. The figures come from the
-benchmarks below, so qwen4ou8 and qwen48 reserve 68 GB (+ KV) against the router's
+benchmarks below, so qwen4ou8 and qwen48 reserve 68 and 69 GB (+ KV) against the router's
 100 GB budget and no other chat model fits beside it; that falls out of the
 estimates, and you stop the other daemons first only if memory gets tight.
 The router never lowers a model's configured base to its idle footprint: the
