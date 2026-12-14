@@ -61,18 +61,18 @@ def check(label, cond, detail=""):
     print(("PASS " if cond else "FAIL ") + label + ((" -- " + str(detail)) if not cond else ""))
     if not cond: fails.append(label)
 
-SMALLEST, NEXT, LARGEST = "mtplx-qwen4-35b-a3b-openuncensored", "mtplx-qwen4-35b-a3b", "mtplx-qwen4-35b-a3b-openuncensored-8bit"  # allowed vision models by size
+FIRST, SECOND = "mtplx-qwen4-35b-a3b-8bit", "mtplx-qwen4-35b-a3b-openuncensored-8bit"  # allowed vision models, preference order
 
 # 1. model choice
 state["models"] = {}
 st, out = review(alice, image_base64=B64, question="q1")
-check("nothing loaded -> the smallest vision model", st == 200 and out["model"] == SMALLEST, out)
-state["models"] = {"qwen4ou8": {"model_id": LARGEST, "status": "ready"}}
+check("nothing loaded -> the first vision model", st == 200 and out["model"] == FIRST, out)
+state["models"] = {"qwen4ou8": {"model_id": SECOND, "status": "ready"}}
 st, out = review(alice, image_base64=B64, question="q2")
-check("a loaded vision model is used (no new load)", out.get("model") == LARGEST, out)
-state["models"] = {"qwen4": {"model_id": NEXT, "status": "ready"}, "qwen4ou8": {"model_id": LARGEST, "status": "ready"}}
+check("a loaded vision model is used (no new load)", out.get("model") == SECOND, out)
+state["models"] = {"qwen48": {"model_id": FIRST, "status": "ready"}, "qwen4ou8": {"model_id": SECOND, "status": "ready"}}
 st, out = review(alice, image_base64=B64, question="q3")
-check("two loaded: the smaller one", out.get("model") == NEXT, out)
+check("two loaded: the first in the preference", out.get("model") == FIRST, out)
 st, out = review(alice, image_base64=B64, question="q4", model="mtplx-untested-model")
 check("an untested model is refused", st == 400, (st, out))
 

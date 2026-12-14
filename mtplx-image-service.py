@@ -108,13 +108,12 @@ CANCEL_RETENTION_S = 24 * 3600
 # here, by the media class that gates image jobs). Cold vision banks can
 # take minutes to load; that is the timeout, not a hang.
 ROUTER_URL = "http://127.0.0.1:8100"
-# Vision models a review may use. Every one passed the vision check on this host on 2026-12-06
-# (colours of two halves, reading "HOTEL 42", a small yellow circle; benchmark/vision_check.py).
-# Smallest first (BASE_GB from model-config), which is also the load preference; Qwen4
-# OpenUncensored is the default chat model, so it is usually already loaded.
+# Vision models a review may use. Each passed the vision check on this host (colours of two
+# halves, reading "HOTEL 42", a small yellow circle; benchmark/vision_check.py): qwen4ou8 on
+# 2026-12-06, qwen48 through the router on 2026-12-14. qwen48 first: the default chat model since
+# the 6-bit packs were retired (2026-12-14), so it is usually already loaded.
 REVIEW_MODELS = (
-    ("mtplx-qwen4-35b-a3b-openuncensored", 54.0),        # qwen4ou (the default chat model)
-    ("mtplx-qwen4-35b-a3b", 58.0),                       # qwen4
+    ("mtplx-qwen4-35b-a3b-8bit", 69.0),                  # qwen48 (the default chat model)
     ("mtplx-qwen4-35b-a3b-openuncensored-8bit", 68.0),   # qwen4ou8
 )
 REVIEW_MODEL_ALLOW = tuple(m for m, _ in REVIEW_MODELS)

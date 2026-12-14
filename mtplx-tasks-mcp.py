@@ -90,9 +90,9 @@ SCOPE = "tasks"
 ACTIVE = ("queued", "running")
 JOB_ID_RE = re.compile(r"^chatjob_[A-Za-z0-9_-]{4,64}$")
 KEY_RE = re.compile(r"^mtr_[A-Za-z0-9_-]{8,128}$")
-# Default model: the installer's default chat model, else the unrestricted one.
-PREFERRED = ("mtplx-qwen4-35b-a3b-openuncensored", "mtplx-qwen4-35b-a3b",
-             "mtplx-qwen4-35b-a3b-openuncensored-8bit", "mtplx-qwen4-35b-a3b-8bit")
+# Default model: qwen48 (owner, 2026-12-14: "make qwen48 default"), else qwen4ou8. The 6-bit
+# packs were retired that day.
+PREFERRED = ("mtplx-qwen4-35b-a3b-8bit", "mtplx-qwen4-35b-a3b-openuncensored-8bit")
 DEFAULT_WAIT_S = 45        # under Codex's 60 s default tool timeout
 MAX_WAIT_S = 120
 PAGE_CHARS = 60_000        # ~15k tokens: under Claude Code's 25k-token tool output cap
@@ -1917,10 +1917,10 @@ def selftest() -> None:  # noqa: C901 - one linear script
     import tempfile
 
     good, other = "mtr_" + "g" * 32, "mtr_" + "o" * 32
-    allowed = {good: ["mtplx-qwen4-35b-a3b"],
-               other: ["mtplx-qwen4-35b-a3b", "mtplx-qwen4-35b-a3b-openuncensored"]}
+    allowed = {good: ["mtplx-qwen4-35b-a3b-8bit"],
+               other: ["mtplx-qwen4-35b-a3b-8bit", "mtplx-qwen4-35b-a3b-openuncensored-8bit"]}
     admin = "mtr_" + "a" * 32
-    allowed[admin] = ["mtplx-qwen4-35b-a3b"]
+    allowed[admin] = ["mtplx-qwen4-35b-a3b-8bit"]
     names = {good: "alice", other: "bob", admin: "admin"}
     jobs: dict = {}
     jlock = threading.Lock()
@@ -1960,9 +1960,9 @@ def selftest() -> None:  # noqa: C901 - one linear script
                                      [{"seq": 2, "chat": False}]})
             if u.path == "/router/models":
                 return self._j(200, {"providers": [
-                    {"prefix": "mtplx-qwen4", "id": "mtplx-qwen4-35b-a3b", "display": "Qwen4",
+                    {"prefix": "mtplx-qwen48", "id": "mtplx-qwen4-35b-a3b-8bit", "display": "Qwen4",
                      "context_length": 458752},
-                    {"prefix": "mtplx-qwen4ou", "id": "mtplx-qwen4-35b-a3b-openuncensored",
+                    {"prefix": "mtplx-qwen4ou8", "id": "mtplx-qwen4-35b-a3b-openuncensored-8bit",
                      "display": "Qwen4 OpenUncensored"}]})
             owner = self._owner()
             if owner is None:
@@ -2284,7 +2284,7 @@ def selftest() -> None:  # noqa: C901 - one linear script
     ok(set(tools) == {"delegate_task", "check_task", "cancel_task", "list_tasks",
                       "get_task_file"}, "tools/list")
     ok(tools["delegate_task"]["inputSchema"]["properties"]["model"]["enum"]
-       == ["mtplx-qwen4-35b-a3b"], "model enum follows the key")
+       == ["mtplx-qwen4-35b-a3b-8bit"], "model enum follows the key")
     ok("Leave it unset unless" in tools["delegate_task"]["inputSchema"]["properties"]["model"]
        ["description"], "model description says to keep the default")
     _cat = {"q": {"fast_lane": False}, "f": {"fast_lane": True, "vision": False}}
@@ -2303,11 +2303,11 @@ def selftest() -> None:  # noqa: C901 - one linear script
     # the tools
     text, err = tool(good, "delegate_task", {"task": "say hi", "context": "CTX", "wait_seconds": 10, "mode": "text"})
     ok(not err and text.startswith("ECHO:say hi") and "<context>\nCTX\n</context>" in text
-       and "mtplx-qwen4-35b-a3b" in text and "7 output tokens" in text, "delegate + answer")
+       and "mtplx-qwen4-35b-a3b-8bit" in text and "7 output tokens" in text, "delegate + answer")
     body = list(jobs.values())[-1]["body"]
     ok(body["messages"][0]["content"] == DEFAULT_SYSTEM and body["max_tokens"] == 16384,
        "default system prompt and max_tokens")
-    text, err = tool(good, "delegate_task", {"task": "x", "model": "mtplx-qwen4-35b-a3b-openuncensored"})
+    text, err = tool(good, "delegate_task", {"task": "x", "model": "mtplx-qwen4-35b-a3b-openuncensored-8bit"})
     ok(err and "not available to your key" in text, "model outside the key's classes")
     text, err = tool(good, "delegate_task", {"task": "   "})
     ok(err and "`task` is required" in text, "empty task")
@@ -2346,7 +2346,7 @@ def selftest() -> None:  # noqa: C901 - one linear script
         ok(not err and "AGENT DONE: ROUTER SAW alice" in text and "out.txt" in text
            and "in/a.txt" in text and "write ×1" in text, "agent task: answer, files, tool counts: " + text[:300])
         ok("websearch=random" in text, "web search provider preset (headless runs cannot pick one)")
-        ok(seen and seen[-1][0] == "alice" and seen[-1][1] == "/mtplx-qwen4/v1/chat/completions"
+        ok(seen and seen[-1][0] == "alice" and seen[-1][1] == "/mtplx-qwen48/v1/chat/completions"
            and seen[-1][2].startswith("agent_") and seen[-1][3] == "tasks-agent",
            "gateway swapped the task token for the caller's key")
         ok("COMFY SAW alice /mcp" in text and "pic.png" in text,
@@ -2677,7 +2677,7 @@ def selftest() -> None:  # noqa: C901 - one linear script
         ok(v["access"] == "read" and "CONN broker: tools=get_portfolio portfolio" in text
            and broker_state["orders"] == 1, "connect: switching to read-only takes effect at once")
         # per-model levels (the broker's default is read-only by now)
-        M4 = "mtplx-qwen4-35b-a3b"
+        M4 = "mtplx-qwen4-35b-a3b-8bit"
         st, _, v = req("POST", CU + "/broker/settings", {"model_access": {M4: "full"}}, headers=H)
         text, err = tool(good, "delegate_task", {"task": "per model full", "wait_seconds": 60})
         ok(not err and v["model_access"] == {M4: "full"}
@@ -2686,7 +2686,7 @@ def selftest() -> None:  # noqa: C901 - one linear script
            "per model: a model set to full access gets every tool though the default is read-only")
         desc_m = [t for t in rpc(good, "tools/list")[2]["result"]["tools"]
                   if t["name"] == "delegate_task"][0]["description"]
-        ok("Broker (read-only; full access with mtplx-qwen4-35b-a3b)" in desc_m,
+        ok("Broker (read-only; full access with mtplx-qwen4-35b-a3b-8bit)" in desc_m,
            "per model: the caller's AI is told which model gets which level")
         st, _, v = req("POST", CU + "/broker/settings", {"model_access": {M4: "none"}}, headers=H)
         text, err = tool(good, "delegate_task", {"task": "per model none", "wait_seconds": 60})

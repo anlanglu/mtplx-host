@@ -58,7 +58,7 @@ Usage
     mtplx-router.py models
     mtplx-router.py model list|set <key> <class>   (per-model access class)
     mtplx-router.py key add|rm|list|show|classes    (per-key class grants)
-    mtplx-router.py estimate --model qwen4ou --prompt-tokens 60000 --max-tokens 16000
+    mtplx-router.py estimate --model qwen48 --prompt-tokens 60000 --max-tokens 16000
     mtplx-router.py selftest
 
 Model access has four classes: unrestricted (every key), testing (every
@@ -68,7 +68,7 @@ deprecated (models on their way out: the admin key only; it can never be
 granted to a named key).
 
 OpenCode should point each provider at http://127.0.0.1:8100/<provider>/v1,
-for example http://127.0.0.1:8100/mtplx-qwen4ou/v1. The router strips the provider
+for example http://127.0.0.1:8100/mtplx-qwen48/v1. The router strips the provider
 prefix, maps the model id to a pack, and queues or forwards from there.
 """
 
@@ -270,6 +270,16 @@ def load_specs(
 SPECS: tuple[Spec, ...] = load_specs()
 
 BY_KEY = {s.key: s for s in SPECS}
+# The 6-bit Qwen4 packs were retired 2026-12-14 (owner: "retire both of the 6 bit models ... make
+# qwen48 default"). A request that still names one (by provider path or model id: an OpenCode
+# config from before the installer that removed them) is answered by its 8-bit successor, the same
+# base model in the same access class, under the successor's own id (oMLX answers to no other),
+# until the person re-runs the installer with --update. Never listed in /router/models.
+RETIRED_TO = {k: v for k, v in {
+    "mtplx-qwen4": "qwen48", "mtplx-qwen4-35b-a3b": "qwen48",
+    "mtplx-qwen4ou": "qwen4ou8", "mtplx-qwen4-35b-a3b-openuncensored": "qwen4ou8",
+}.items() if v in BY_KEY}
+DEFAULT_KEY = "qwen48" if "qwen48" in BY_KEY else (SPECS[0].key if SPECS else "")  # bare GETs
 BY_PROVIDER = {s.provider: s for s in SPECS}
 BY_MODEL_ID = {s.model_id: s for s in SPECS}
 # Accept a "provider/model" body too.
@@ -1989,14 +1999,36 @@ ENGINE_POST_PATHS = frozenset({
 
 
 def split_provider(path: str) -> tuple[str | None, str]:
+    """(provider, the rest). A retired model's provider comes back as its successor's."""
     parts = path.split("/", 2)
     if (
         len(parts) == 3
-        and parts[1] in BY_PROVIDER
+        and (parts[1] in BY_PROVIDER or parts[1] in RETIRED_TO)
         and (parts[2] == "v1" or parts[2].startswith("v1/"))
     ):
-        return parts[1], "/" + parts[2]
+        prov = parts[1] if parts[1] in BY_PROVIDER else BY_KEY[RETIRED_TO[parts[1]]].provider
+        return prov, "/" + parts[2]
     return None, path
+
+
+_RETIRED_SEEN: set = set()
+
+
+def retired_rewrite(body: dict) -> bool:
+    """A body naming a retired model gets its successor's model id (see RETIRED_TO). True if it
+    changed. The provider path is mapped by split_provider."""
+    model = body.get("model") if isinstance(body, dict) else None
+    if not isinstance(model, str) or not model or model in BY_MODEL_ID \
+            or model.rsplit("/", 1)[-1] in BY_MODEL_ID:
+        return False
+    target = RETIRED_TO.get(model) or RETIRED_TO.get(model.rsplit("/", 1)[-1])
+    if not target:
+        return False
+    body["model"] = BY_KEY[target].model_id
+    if model not in _RETIRED_SEEN:
+        _RETIRED_SEEN.add(model)
+        log.info("retired model %s answered by %s (re-run the installer with --update)", model, target)
+    return True
 
 
 def resolve_key(body: dict, provider: str | None) -> str | None:
@@ -2079,8 +2111,6 @@ def models_payload(specs: list[Spec]) -> dict:
 # so the client installer can discover model IDs at install time.
 DISPLAY_NAMES: dict[str, str] = {
     "mtplx-inkling":   "Inkling 2 Mini",
-    "mtplx-qwen4":     "Qwen4 35B-A3B",
-    "mtplx-qwen4ou":   "Qwen4 35B-A3B OpenUncensored",
     "mtplx-qwen4ou8":  "Qwen4 35B-A3B OpenUncensored 8-bit",
     "mtplx-qwen48":    "Qwen4 35B-A3B 8-bit",
 }
@@ -2833,7 +2863,7 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(parsed, dict):
             self._error(400, "request body must be a JSON object", "invalid_request_error")
             return
-        if strip_queue_notices(parsed):     # see QUEUE_NOTICE_RE; every path below gets the clean copy
+        if strip_queue_notices(parsed) | retired_rewrite(parsed):   # every path below gets the clean copy
             body = json.dumps(parsed, ensure_ascii=False).encode("utf-8")
 
         if path == "/v1/chat/jobs":
@@ -3361,7 +3391,7 @@ class Handler(BaseHTTPRequestHandler):
         if req is None:
             # GETs that are not queued still need a model to talk to.
             # bare GETs (no provider prefix) go to the unrestricted default model
-            key = BY_PROVIDER[provider].key if provider else "qwen4"
+            key = BY_PROVIDER[provider].key if provider else DEFAULT_KEY
             spec = BY_KEY[key]
         else:
             spec = BY_KEY[req.key]
@@ -3787,9 +3817,9 @@ def _fast_lane_selftest() -> int:
 
 def _fast_lane_checks() -> int:
     fast = next((sp for sp in SPECS if sp.fast_lane), None)
-    if fast is None or "qwen4ou" not in BY_KEY or "inkling" not in BY_KEY:
+    if fast is None or "qwen48" not in BY_KEY or "inkling" not in BY_KEY:
         return 0
-    big, mid = BY_KEY["qwen4ou"], BY_KEY["inkling"]
+    big, mid = BY_KEY["qwen48"], BY_KEY["inkling"]
     assert fast.base_bytes + 1e9 < mid.base_bytes <= big.base_bytes
     checks = 0
 
@@ -4081,7 +4111,8 @@ def _fast_lane_checks() -> int:
     #     asked to hand the memory back while a chat is going, and not before.
     r = router()
     ready(r, big.key)
-    held = r.lease_request("comfy", 32.0, "comfy-service", held=True)
+    # 20 GB: the big model (69 GB since the 8-bit packs) and the 9 GB stand-in fit beside it
+    held = r.lease_request("comfy", 20.0, "comfy-service", held=True)
     r.lease_set_idle(held.id, True)
     r.start()
     time.sleep(0.7)
@@ -4145,8 +4176,8 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     import tempfile as _tf
     USAGE_LOG_FILE = Path(_tf.mkdtemp(prefix="mtplx-selftest-usage-")) / "usage.jsonl"
     # The checks below use the models on the host today: Inkling (34.5 GB,
-    # small), qwen4 / qwen4ou (58 / 56 GB) and qwen4ou8 (68 GB, large).
-    ink, ou, ou8 = BY_KEY["inkling"], BY_KEY["qwen4ou"], BY_KEY["qwen4ou8"]
+    # small), qwen48 and qwen4ou8 (69 / 68 GB, large).
+    ink, ou, ou8 = BY_KEY["inkling"], BY_KEY["qwen48"], BY_KEY["qwen4ou8"]
 
     # estimation is monotonic and caps at context
     body = {"messages": [{"role": "user", "content": "x" * (ink.context * 5)}], "max_tokens": 16384}
@@ -4164,13 +4195,13 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     # lookup paths
     assert resolve_key({"model": ink.model_id}, None) == "inkling"
     assert resolve_key({"model": f"{ink.provider}/{ink.model_id}"}, None) == "inkling"
-    assert resolve_key({}, ou.provider) == "qwen4ou"
+    assert resolve_key({}, ou.provider) == "qwen48"
 
     # FIFO order is preserved by the queue
     r = Router(dry_run=True, adopt=False)
     a = r.enqueue("inkling", 1000, b"{}", "/v1/chat/completions", {},
                   provider=ink.provider, model_id=ink.model_id)
-    b = r.enqueue("qwen4ou", 1000, b"{}", "/v1/chat/completions", {},
+    b = r.enqueue("qwen48", 1000, b"{}", "/v1/chat/completions", {},
                   provider=ou.provider, model_id=ou.model_id)
     assert [p.seq for p in r.pending] == [a.seq, b.seq]
     assert r.pending[0].key == "inkling"
@@ -4178,10 +4209,20 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     assert b.model_id == ou.model_id
 
     # provider prefix parsing
-    assert split_provider("/mtplx-qwen4ou/v1/chat/completions") == (
-        "mtplx-qwen4ou", "/v1/chat/completions"
+    assert split_provider("/mtplx-qwen48/v1/chat/completions") == (
+        "mtplx-qwen48", "/v1/chat/completions"
     )
-    assert split_provider("/mtplx-qwen4ou/v1") == ("mtplx-qwen4ou", "/v1")
+    assert split_provider("/mtplx-qwen48/v1") == ("mtplx-qwen48", "/v1")
+    # a retired 6-bit model (an OpenCode config from before its retirement) reaches its successor
+    if "mtplx-qwen4ou" in RETIRED_TO:
+        assert split_provider("/mtplx-qwen4ou/v1/chat/completions") == ("mtplx-qwen4ou8", "/v1/chat/completions")
+        _rb = {"model": "mtplx-qwen4-35b-a3b-openuncensored"}
+        assert retired_rewrite(_rb) and _rb["model"] == BY_KEY["qwen4ou8"].model_id
+        _rb = {"model": "mtplx-qwen4/mtplx-qwen4-35b-a3b"}
+        assert retired_rewrite(_rb) and _rb["model"] == BY_KEY["qwen48"].model_id
+        _rb = {"model": BY_KEY["qwen48"].model_id}
+        assert not retired_rewrite(_rb) and not retired_rewrite({"model": "nope"})
+        assert "mtplx-qwen4" not in BY_PROVIDER and DEFAULT_KEY == "qwen48"
     assert split_provider("/v1/models") == (None, "/v1/models")
 
     # ledger math. Pin the OS probes so the test is deterministic on a busy box.
@@ -4244,16 +4285,16 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
 
     # LRU victim choice skips busy models and the head's own model
     r3 = Router(dry_run=True, adopt=False, max_queue=1)
-    for k, used_at in (("inkling", 100.0), ("qwen4", 200.0), ("qwen4ou", 300.0)):
+    for k, used_at in (("inkling", 100.0), ("qwen4ou8", 200.0), ("qwen48", 300.0)):
         s = r3.models[k]
         s.status = "ready"
         s.base_bytes = BY_KEY[k].base_bytes
         s.last_used = used_at                      # inkling is the least recently used
-    r3.models["qwen4"].active = 1
-    assert r3._victim(exclude="qwen4ou").spec.key == "inkling"
+    r3.models["qwen4ou8"].active = 1
+    assert r3._victim(exclude="qwen48").spec.key == "inkling"
     r3.models["inkling"].active = 1
-    assert r3._victim(exclude="qwen4ou") is None
-    r3.enqueue("qwen4ou", 1000, b"{}", "/v1/chat/completions", {},
+    assert r3._victim(exclude="qwen48") is None
+    r3.enqueue("qwen48", 1000, b"{}", "/v1/chat/completions", {},
                provider=ou.provider, model_id=ou.model_id)
     assert r3.queue_full()
 
@@ -4261,7 +4302,7 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     # those), not background chat jobs or agent tasks another AI delegated
     rq = Router(dry_run=True, adopt=False)
     for meta in ({}, {"agent": "1"}, {"job": "j9", "jobclass": "background"}):
-        rq.enqueue("qwen4ou", 1000, b"{}", "/v1/chat/completions", {}, provider=ou.provider,
+        rq.enqueue("qwen48", 1000, b"{}", "/v1/chat/completions", {}, provider=ou.provider,
                    model_id=ou.model_id, meta=meta)
     assert [q["chat"] for q in rq.status()["queue"]] == [True, False, False], rq.status()["queue"]
 
@@ -4269,24 +4310,24 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     # background chat job policy)
     rb = Router(dry_run=True, adopt=False)
     assert rb.head_blockers() is None
-    for k in ("inkling", "qwen4ou"):
+    for k in ("inkling", "qwen48"):
         rb.models[k].status = "ready"
         rb.models[k].base_bytes = BY_KEY[k].base_bytes
         rb.models[k].last_used = 1.0
     sp = ou
-    rb.enqueue("qwen4ou", 1000, b"{}", "/v1/chat/completions", {},
+    rb.enqueue("qwen48", 1000, b"{}", "/v1/chat/completions", {},
                provider=sp.provider, model_id=sp.model_id)
-    rb.models["qwen4ou"].active = sp.parallel
+    rb.models["qwen48"].active = sp.parallel
     hb = rb.head_blockers()
-    assert hb["kind"] == "slots" and hb["models"] == ["qwen4ou"], hb
-    rb.models["qwen4ou"].active = 0
+    assert hb["kind"] == "slots" and hb["models"] == ["qwen48"], hb
+    rb.models["qwen48"].active = 0
     rb._fits = lambda need: False                  # no room, and...
     rb.models["inkling"].active = 1                # ...the only other model is busy
     hb = rb.head_blockers()
     assert hb["kind"] == "memory" and hb["models"] == ["inkling"], hb
     rb.models["inkling"].active = 0                # an idle model can be evicted
     assert rb.head_blockers()["kind"] == "ok"
-    rb.models["qwen4ou"].status = "starting"
+    rb.models["qwen48"].status = "starting"
     assert rb.head_blockers()["kind"] == "loading"
 
     # an unfinished download is rejected before anything is evicted
@@ -4317,32 +4358,31 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     # model classes: models without an entry are unrestricted; a key's
     # class grant gates which models it can use; admin/no-auth see all
     mc = ModelClassStore(loader=lambda: {"inkling": "testing",
-                                          "qwen4ou": "restricted",
                                           "qwen4ou8": "restricted"})
     assert mc.class_of("inkling") == "testing"
-    assert mc.class_of("qwen4") == "unrestricted"  # not in the mapping
+    assert mc.class_of("qwen48") == "unrestricted"  # not in the mapping
     ks2 = KeyStore("mtr_admin", mc, loader=lambda: {
         "pat": {"hash": "", "classes": ["unrestricted"]},
         "sam": {"hash": "", "classes": ["unrestricted", "testing", "restricted"]},
         "alice": {"hash": ""},  # default grant: unrestricted + testing
     })
     # Written against the mock's classes dynamically so a new model conf
-    # does not silently break the suite (only inkling/qwen4ou/qwen4ou8 are
+    # does not silently break the suite (only inkling/qwen4ou8 are
     # non-unrestricted in the mock mapping above).
-    assert ks2.allowed_models("pat") == set(BY_KEY) - {"inkling", "qwen4ou", "qwen4ou8"}
+    assert ks2.allowed_models("pat") == set(BY_KEY) - {"inkling", "qwen4ou8"}
     assert ks2.allowed_models("sam") == set(BY_KEY)
-    assert ks2.allowed_models("alice") == set(BY_KEY) - {"qwen4ou", "qwen4ou8"}
+    assert ks2.allowed_models("alice") == set(BY_KEY) - {"qwen4ou8"}
     assert ks2.allowed_models("admin") is None
     assert ks2.allowed_models("no-auth") is None
 
     # deprecated models: admin only, even if a key's grant names the class
-    mc3 = ModelClassStore(loader=lambda: {"qwen4": "deprecated", "qwen4ou8": "deprecated"})
+    mc3 = ModelClassStore(loader=lambda: {"qwen48": "deprecated", "qwen4ou8": "deprecated"})
     ks3 = KeyStore("mtr_admin", mc3, loader=lambda: {
         "plain": {"hash": ""},
         "everything": {"hash": "", "classes": list(MODEL_CLASSES)},
     })
-    assert ks3.allowed_models("plain") == set(BY_KEY) - {"qwen4", "qwen4ou8"}
-    assert ks3.allowed_models("everything") == set(BY_KEY) - {"qwen4", "qwen4ou8"}
+    assert ks3.allowed_models("plain") == set(BY_KEY) - {"qwen48", "qwen4ou8"}
+    assert ks3.allowed_models("everything") == set(BY_KEY) - {"qwen48", "qwen4ou8"}
     assert ks3.allowed_models("admin") is None
 
     # `model set` changes one entry and keeps the rest, unknown ones included
@@ -4352,14 +4392,14 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     with tempfile.TemporaryDirectory() as td:
         MODEL_CLASSES_FILE = Path(td) / "model-classes.json"
         MODEL_CLASSES_FILE.write_text(json.dumps({"models": {
-            "comfy": "restricted", "some-other-service": "restricted", "qwen4": "unrestricted"}}))
+            "comfy": "restricted", "some-other-service": "restricted", "qwen48": "unrestricted"}}))
         try:
-            cmd_model(argparse.Namespace(action="set", key="qwen4", klass="testing"))
+            cmd_model(argparse.Namespace(action="set", key="qwen48", klass="testing"))
             kept = json.loads(MODEL_CLASSES_FILE.read_text())["models"]
         finally:
             MODEL_CLASSES_FILE = real_classes_file
     assert kept == {"comfy": "restricted", "some-other-service": "restricted",
-                    "qwen4": "testing"}, kept
+                    "qwen48": "testing"}, kept
 
     # usage logger: basic round-trip
     ul = UsageLogger()
@@ -4471,7 +4511,7 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
         {"type": "text", "text": "x"},
         {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}}]}]}
     assert count_images(img) == 1 and count_images({"messages": []}) == 0
-    assert all(BY_KEY[k].vision for k in ("qwen4", "qwen4ou", "qwen4ou8"))
+    assert all(BY_KEY[k].vision for k in ("qwen48", "qwen4ou8"))
     assert queue_notice_wanted({}) and queue_notice_wanted({"x-mtplx-quiet": "0"})
     assert not queue_notice_wanted({"x-mtplx-quiet": "1"})
     _n = ("[mtplx] Queued for mtplx-qwen4-35b-a3b-openuncensored (position 2 in queue). The model may "
@@ -4510,7 +4550,7 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
         c.close()
         return r.status, {k.lower(): v for k, v in r.getheaders()}
 
-    st, h = _req("OPTIONS", "/mtplx-qwen4/v1/chat/completions", CORS_ORIGINS[0])
+    st, h = _req("OPTIONS", "/mtplx-qwen48/v1/chat/completions", CORS_ORIGINS[0])
     assert st == 204 and h.get("access-control-allow-origin") == CORS_ORIGINS[0], (st, h)
     assert "x-mtplx-resume" in h.get("access-control-allow-headers", ""), h
     st, h = _req("OPTIONS", "/v1/chat/completions", "https://evil.example")
@@ -4528,11 +4568,11 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
         r.read()
         c.close()
         return r.status
-    m = {"model": BY_KEY["qwen4"].model_id}
-    for _p in ("/admin/api/models/x/unload", "/mtplx-qwen4/v1/models/x/unload", "/v1/models/x/load",
-               "/api/hf/models", "/mtplx-qwen4/v1/systemone", "/mtplx-qwen4/admin/api/settings"):
+    m = {"model": BY_KEY["qwen48"].model_id}
+    for _p in ("/admin/api/models/x/unload", "/mtplx-qwen48/v1/models/x/unload", "/v1/models/x/load",
+               "/api/hf/models", "/mtplx-qwen48/v1/systemone", "/mtplx-qwen48/admin/api/settings"):
         assert _post(_p, m) == 404, _p
-    for _p in ("/admin/api/models", "/mtplx-qwen4/metrics", "/mtplx-qwen4/v1/models/x", "/api/status"):
+    for _p in ("/admin/api/models", "/mtplx-qwen48/metrics", "/mtplx-qwen48/v1/models/x", "/api/status"):
         assert _req("GET", _p, CORS_ORIGINS[0])[0] == 404, _p
     assert _post("/v1/chat/completions", {"model": "nope"}) == 400      # an inference path gets past the gate
     _srv.shutdown()
@@ -4625,8 +4665,8 @@ def _keys_selftest() -> int:
         ok(st == 200 and me["name"] == "Owner" and me["approver"], "the page learns it is an approver")
         st, ml = http("GET", "/v1/models", FRIEND)
         ids = [x["id"] for x in ml.get("data", [])]
-        ok(st == 200 and ids and http("GET", "/mtplx-qwen4/v1/models", FRIEND)[0] == 200
-           and http("GET", "/mtplx-qwen4/metrics", FRIEND)[0] == 404, "the model list still answers; engine pages do not")
+        ok(st == 200 and ids and http("GET", "/mtplx-qwen48/v1/models", FRIEND)[0] == 200
+           and http("GET", "/mtplx-qwen48/metrics", FRIEND)[0] == 404, "the model list still answers; engine pages do not")
         # usage behind a key, and each key sees only its own (audit R2); one line per request (R9)
         t0 = time.time()
         for seq, who, start in ((1, "Friend", t0 - 30), (1, "Owner", t0 - 20), (2, "Owner", t0 - 10)):

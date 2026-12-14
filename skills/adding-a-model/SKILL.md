@@ -37,9 +37,9 @@ every 10 minutes. Host shell: `mtplx` and `brew` are not on the SSH PATH —
 ## 2. Port
 
 Allocate the next free port above the media services. In use:
-8003 inkling, 8005 video service, 8006 image service, 8008 qwen4, 8009 3D
-service, 8011 qwen4ou, 8012 qwen4ou8, 8014 qwen48, 8100 router, 8199 static site. Ports of
-removed models (8000-8002, 8004, 8007, 8010, 8013) are not reused, so old logs
+8003 inkling, 8005 video service, 8006 image service, 8009 3D service, 8012 qwen4ou8,
+8014 qwen48, 8100 router, 8199 static site. Ports of removed models (8000-8002, 8004, 8007,
+8008 qwen4 and 8011 qwen4ou since 2026-12-14, 8010, 8013) are not reused, so old logs
 (`request-log-<port>.jsonl`) never mix two models. Next free: **8015+**.
 (`setup/newhost.py` starter confs also count up from 8013, skipping ports in use.)
 Verify on the host: `lsof -iTCP:<port> -sTCP:LISTEN`.
@@ -146,7 +146,7 @@ and measure memory with it on: on the Qwen4 packs it adds under 1 GB loaded but 
 at 250k tokens, and makes four simultaneous requests about a quarter slower in total while
 one request alone is 13-20% faster on prose. Benchmark both ways with
 `bench.py <key> --set MTP=no --tag _mtpoff`), plus launcher-required
-`SCHED_MODE PROFILE DEPTH`. Copy `inkling.conf` (mtplx) / `qwen4ou.conf` (omlx)
+`SCHED_MODE PROFILE DEPTH`. Copy `inkling.conf` (mtplx) / `qwen4ou8.conf` (omlx)
 as the template.
 
 Memory numbers: `BASE_GB` = resident under load, `KV_KIB` = KiB per token —
@@ -314,7 +314,7 @@ model id in all three repos; the image service's `REVIEW_MODELS`). Then:
 
 - `mtplx-host`: delete the conf; drop it from `DISPLAY_NAMES` and
   `setup/model-classes.default.json`; fix any selftest that names it (they
-  use inkling / qwen4 / qwen4ou / qwen4ou8); README models table and its
+  use inkling / qwen48 / qwen4ou8); README models table and its
   section. Router restart when idle (specs load at start).
 - Installers: drop it from lists 2-6 above, and add its provider to
   `RETIRED_PROVIDERS` in both installers. That list keeps old OpenCode configs

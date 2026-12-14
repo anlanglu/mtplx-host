@@ -11,10 +11,17 @@ so only prompts and token streams cross the wire (~1.2 MB/s upload).
 | Provider ID | Model | Session Bank |
 |---|---|---|
 | `mtplx-inkling` | Inkling 2 Mini | 6 GB |
-| `mtplx-qwen4` | Qwen4 35B-A3B *(unrestricted: every key)* | 6 GB |
-| `mtplx-qwen4ou` | Qwen4 35B-A3B OpenUncensored *(restricted; the installer's default)* | 6 GB |
+| `mtplx-qwen48` | Qwen4 35B-A3B 8-bit *(unrestricted: every key; the default)* | 6 GB |
 | `mtplx-qwen4ou8` | Qwen4 35B-A3B OpenUncensored 8-bit *(restricted)* | 6 GB |
-| `mtplx-qwen48` | Qwen4 35B-A3B 8-bit *(unrestricted: every key)* | 6 GB |
+
+**The 6-bit Qwen4 packs were retired 2026-12-14** (owner: "retire both of the 6 bit models
+... make qwen48 default. keep the 6 bit model files on the host though. we can come back to
+delete them in a few days"): `qwen4` (port 8008) and `qwen4ou` (8011) have no conf any more, so
+the router no longer serves them, but their packs stay in `~/.mtplx/models/` until the owner
+says to delete them. A request that still names one (an OpenCode config from before the
+installer that removed them) is answered by its 8-bit successor, same base model and class:
+`mtplx-qwen4` -> qwen48, `mtplx-qwen4ou` -> qwen4ou8 (`RETIRED_TO` in `mtplx-router.py`; the
+router rewrites the model id, logs the first use of each, and never lists them).
 
 **Retired models are removed (2026-12-08, owner's rule).** The 9B, 27B, 35B,
 Flash-Next, Flash-Next Uncensored (Sushi), Qwen4 Uncensored and the 9B
@@ -143,6 +150,8 @@ owner means to retire both oQ6e packs once the 8-bit ones prove themselves). Its
 Python files are byte-identical to the other three packs'. Benchmarked 2026-12-14
 (`results/M5Max-128GB/qwen48{,_long}.json`): within 1 GB of qwen4ou8 at every size,
 every needle found to 520k, 138 tok/s on prose with MTP; window 458752, BASE 69, KV 48.
+**Since 2026-12-14 the two oQ6e packs (the first two above) are retired** (see the Models
+table): qwen48 is the default model and qwen4ou8 the OpenUncensored one.
 
 ### Image generation (host-side job service)
 
@@ -757,8 +766,8 @@ deprecated` is refused, and a hand-edited grant containing it is ignored).
 New models should be added to `testing` or `restricted` with `model set`. Key grants live
 in `~/.mtplx/router-keys.json` (`classes` per key entry; keys without a
 grant default to `unrestricted` + `testing`). The admin key and `--no-auth`
-bypass class gating. As of 2026-12-13: `qwen4`, `qwen48`, `inkling` unrestricted; `qwen4ou`,
-`qwen4ou8`, image, video, 3D, comfy restricted. `deprecated` is only for the few days
+bypass class gating. As of 2026-12-14: `qwen48`, `inkling` unrestricted; `qwen4ou8`, image,
+video, 3D, comfy restricted. `deprecated` is only for the few days
 before a retired model is removed. Run `./mtplx-router.sh model list` for the current
 assignment (the live `~/.mtplx/model-classes.json` is not in git).
 
@@ -768,8 +777,8 @@ Every model daemon is started by one script; per-model settings live in
 `model-config/<model>.conf`:
 
 ```bash
-./mtplx-serve.sh qwen4ou start       # start a model (args from its conf)
-./mtplx-serve.sh qwen4 status        # check one daemon
+./mtplx-serve.sh qwen48 start        # start a model (args from its conf)
+./mtplx-serve.sh qwen4ou8 status     # check one daemon
 ./mtplx-serve.sh inkling parallel=off  # start with 1 decode (serial; mtplx engine)
 ./mtplx-serve.sh inkling session-cache=16 parallel=agent
 ```
@@ -828,7 +837,7 @@ results.
 ```bash
 benchmark/run.sh quick        # 1k-64k ladder on every conf: sanity check, ~1 h
 benchmark/run.sh              # the full ladder to ~250k tokens, all confs (hours)
-benchmark/run.sh qwen4,inkling  # only some confs
+benchmark/run.sh qwen48,inkling  # only some confs
 benchmark/run.sh media        # image + 3D jobs: peak memory, time, lease size
 benchmark/run.sh fit          # recompute recommendations from stored results
 benchmark/run.sh apply        # ...and rewrite BASE_GB / KV_KIB / CONTEXT_WINDOW
@@ -1090,8 +1099,8 @@ What the Usage tab counts (2026-12-08):
   `mtplx_keys.py` reads it and adds the owner's removed "test"/"testuser"
   keys, counted as Admin). Add future alias names there.
 - **Colours** are the dataviz reference palette's dark slots in its tested
-  order, given out in one fixed stacking order: qwen4ou blue, qwen4 orange,
-  qwen4ou8 aqua, inkling yellow, images magenta, video green, 3D violet,
+  order, given out in one fixed stacking order: qwen48 orange (qwen4's, which it
+  took over when the 6-bit packs were retired), qwen4ou8 aqua, inkling yellow, images magenta, video green, 3D violet,
   ComfyUI red, retired grey (`app.css`, `CHAT_ORDER` / `modelOrder` in
   `usage.js`). Neighbours pass the colour-blind and normal-vision checks
   against the card surface; a new model or colour means re-running the
