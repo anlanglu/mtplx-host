@@ -1101,7 +1101,7 @@ What the Usage tab counts (2026-12-08):
 - **Colours** are the dataviz reference palette's dark slots in its tested
   order, given out in one fixed stacking order: qwen48 orange (qwen4's, which it
   took over when the 6-bit packs were retired), qwen4ou8 aqua, inkling yellow, images magenta, video green, 3D violet,
-  ComfyUI red, retired grey (`app.css`, `CHAT_ORDER` / `modelOrder` in
+  ComfyUI red, Studio blue (the slot qwen4ou freed; validated 2026-12-14), retired grey (`app.css`, `CHAT_ORDER` / `modelOrder` in
   `usage.js`). Neighbours pass the colour-blind and normal-vision checks
   against the card surface; a new model or colour means re-running the
   validator on the new order.

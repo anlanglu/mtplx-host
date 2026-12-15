@@ -382,9 +382,11 @@ class Studio:
         lease = None
         if not self.cfg["no_lease"]:
             from mtplx_lease import MemoryLease
-            lease = MemoryLease(LEASE_NAME, gb, wait_timeout_s=1800, cancelled=lambda: bool(job.get("_cancel")))
+            # 15 minutes, like the other media jobs (the website says so): chats go first
+            lease = MemoryLease(LEASE_NAME, gb, wait_timeout_s=900, cancelled=lambda: bool(job.get("_cancel")))
             if not lease.acquire():
-                raise ToolError("the host had no memory free for this step within 30 minutes")
+                raise ToolError("the host had no memory free for this step within 15 minutes (chats go first); "
+                                "try again later")
         try:
             if job.get("_cancel"):
                 raise ToolError("cancelled")
