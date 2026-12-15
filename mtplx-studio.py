@@ -888,6 +888,15 @@ class Handler(BaseHTTPRequestHandler):
         caller = self._caller()
         if caller is None:
             return
+        m = re.match(r"^/v1/jobs/(st_[a-f0-9]{16})$", p)
+        if m:                                   # the plugin's studio_download lists a job's files here
+            try:
+                job = self.st.own(caller, m.group(1))
+            except ToolError as e:
+                return self._err(404, str(e), "not_found")
+            return self._json(200, {"job_id": job["job_id"], "tool": job["tool"], "status": job["status"],
+                                    "error": job.get("error"),
+                                    "files": [{"name": f} for f in job.get("files") or []]})
         m = re.match(r"^/v1/jobs/(st_[a-f0-9]{16})/files/([A-Za-z0-9._-]{1,120})$", p)
         if m:
             try:
@@ -1177,6 +1186,10 @@ def selftest() -> int:
         st_, data = http("GET", "/studio/v1/jobs/%s/files/transcript.srt" % jid, A)
         ok(st_ == 200 and b"00:00:00,000 --> 00:00:01,400" in data and b"Speaker 1" in data, "download: owner gets the SRT")
         ok(http("GET", "/studio/v1/jobs/%s/files/transcript.srt" % jid, B)[0] == 404, "download: another key gets 404")
+        st_, info = http("GET", "/studio/v1/jobs/%s" % jid, A)
+        ok(st_ == 200 and info["status"] == "done" and [f["name"] for f in info["files"]] ==
+           ["transcript.txt", "transcript.srt", "transcript.json"] and http("GET", "/studio/v1/jobs/%s" % jid, B)[0] == 404,
+           "job info: the owner gets the file list, others 404")
         ok(http("GET", "/studio/v1/jobs/%s/files/..%%2Fjob.json" % jid, A)[0] in (404, 400), "download: no path tricks")
         txt, err, _ = call(B, "get_job", {"id": jid})
         ok(err and "unknown job" in txt, "another key: unknown job")
