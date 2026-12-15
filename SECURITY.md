@@ -134,6 +134,26 @@ ComfyUI's own process also holds the model weights and your last images in memor
 until it is told to unload them (`COMFY_UNLOAD_ON_IDLE`). Results made before this
 scheme existed were plain files and are not touched automatically.
 
+## Studio
+
+Studio (`mtplx-studio.py`, `/studio/mcp`; how-to: `STUDIO.md`) is our own server, built with the same rules
+as the ComfyUI kit's wrapper from the start:
+
+| What | Rule |
+|---|---|
+| Sign-in | Every request except `/health` and `/v1/queue` (tool names and ages; owners only for the admin key) needs a router key whose class allows `studio` (`~/.mtplx/model-classes.json`). 401 without a key, 403 without the class. |
+| Ownership | A job belongs to the key that made it. Other people's job ids are "unknown" in every tool and on the download route; `list_jobs` lists your own. |
+| Inputs | Never host paths. Files arrive with `POST /v1/uploads` (sealed to your key at once, deleted after 24 h) and are passed as `upload:<id>/<file>`, or as a finished job's `job:<id>/<file>` (your own only), or as a `data:` URL (up to 25 MB). A plain copy exists only in the job's `work/` folder while it runs, and that folder is deleted when it finishes. |
+| Engines | Each step runs as its own process in a venv under `~/.mtplx/studio` with `HF_HUB_OFFLINE=1` and local model copies, so nothing is downloaded while your job runs. Third-party code: mlx-audio, mlx-vlm, parakeet-mlx (PyPI), pyannote.audio (PyPI; its model fetched once with the host's Hugging Face token, which jobs never use), ACE-Step 1.5 (official repo at a fixed commit), rife-mlx (a 35 KB GitHub project, read before install and installed from that reviewed copy, commit 764b89b, with the owner's OK 2026-12-14). The MOSS diarization repo's bundled Python files were deleted unused. |
+| Sealing | When a job finishes, its result files, `result.json` (transcripts, recognised text, video descriptions) and the request (`prompt`: your text, lyrics, questions) are sealed to the owner's key (MTXV1) in `~/.mtplx/studio-jobs/<id>/`. |
+| Downloads | `GET /v1/jobs/<id>/files/<file>` (Bearer, owner) streams the decrypted file; `fetch_output` returns audio and images up to 8 MB inline. |
+| Lifetime | Deleted 48 h after the job finished, or 1 h after the owner's last download. A restart marks jobs that were running as failed. |
+| look_at_video | The frames and transcript go to qwen48 through the router with *your own* key (usage counts to you, the router's rules apply); the router keeps no transcript, as for any chat request. |
+
+Not protected, as for every job: while a job is queued or running its inputs are plain in its `work/` folder
+and in memory, and the host sees your key and text while it handles the request (the raw key is kept in
+memory until your job has run, for opening your uploads and for look_at_video).
+
 ## Vision reviews
 
 `POST /image/v1/review` (the `review_image` tool) shows an image to one of the host's vision
