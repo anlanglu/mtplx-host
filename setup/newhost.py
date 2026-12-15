@@ -52,10 +52,10 @@ MTPLX_VENV = HOME / "Library" / "Application Support" / "MTPLX" / "runtime-venv"
 LAUNCH_AGENTS = HOME / "Library" / "LaunchAgents"
 UID = os.getuid()
 
-STACKS = ("chat", "image", "video", "3d", "comfy")
+STACKS = ("chat", "image", "video", "3d", "comfy", "studio")
 # Memory each media stack leases from the router for one job (GB). A stack whose lease does
 # not fit the budget is left out. ComfyUI: 32 for image workflows, 64 for video workflows.
-LEASES = {"image": 52, "video": 92, "3d": 30, "comfy": 32}
+LEASES = {"image": 52, "video": 92, "3d": 30, "comfy": 32, "studio": 30}
 COMFY_VIDEO_LEASE = 64
 # How the kit's MCP server starts ComfyUI. On MPS, ComfyUI's defaults are slow: sub-quadratic
 # attention, and every text encoder / prompt enhancer on the CPU in fp16. These two flags gave
@@ -63,7 +63,7 @@ COMFY_VIDEO_LEASE = 64
 COMFY_START_CMD = "{python} main.py --listen 127.0.0.1 --port {port} --use-pytorch-cross-attention --gpu-only"
 # launchd services that belong to a stack (the rest are always installed)
 SERVICE_STACK = {"image": "image", "video": "video", "3d": "3d", "comfy-mcp": "comfy",
-                 "tasks-mcp": "chat"}
+                 "tasks-mcp": "chat", "studio": "studio"}
 # launchd services never installed on a new host (the tps-8001/8002 watchers for
 # retired models were here until their plists were removed, 2026-12-08)
 SKIP_SERVICES: set[str] = set()
@@ -76,6 +76,7 @@ ROUTES = [
     ("/video", "http://127.0.0.1:8005", "video"),
     ("/3d", "http://127.0.0.1:8009", "3d"),
     ("/comfy", "http://127.0.0.1:8200", "comfy"),
+    ("/studio", "http://127.0.0.1:8204", "studio"),        # mtplx-studio.py (STUDIO.md)
     ("/status", "http://127.0.0.1:8198/", None),
     ("/mtplx-install", "http://127.0.0.1:8199", None),
     # task server (MCP) for other AI agents; OAuth clients look for its metadata at the root
@@ -91,6 +92,7 @@ HEALTH = [  # name, url, stack
     ("video", "http://127.0.0.1:8005/health", "video"),
     ("3d", "http://127.0.0.1:8009/health", "3d"),
     ("comfy", "http://127.0.0.1:8200/health", "comfy"),
+    ("studio", "http://127.0.0.1:8204/health", "studio"),
     ("tasks (MCP)", "http://127.0.0.1:8202/health", "chat"),
     ("status site", "http://127.0.0.1:8198/", None),
     ("installer files", "http://127.0.0.1:8199/mtplx-client-install.sh", None),
@@ -299,6 +301,8 @@ def build_items(plan: Plan) -> list:
              excludes=["/ComfyUI/output/", "/ComfyUI/input/", "/ComfyUI/temp/"]),
         Item("comfyui-kit-v3", MT / "comfyui-kit-v3", "comfy", 0.1, venvs=[".venv"],
              excludes=["/outputs/", "/runs/", "/settings_snapshots/"]),
+        Item("studio", MT / "studio", "studio", 41, venvs=[".venv", ".venv-pyannote", ".venv-ace"],
+             excludes=["/bench/", "/test-jobs/", "/svc/", "/hf/"]),
         Item("h3-image-mlx", MT / "h3-image-mlx", "image", 64, venvs=[".venv"],
              excludes=["/out/", "/service-out/"]),
         Item("upscaler", MT / "upscaler", "image", 0.4, venvs=[".venv"]),
@@ -914,6 +918,27 @@ def install_3d() -> None:
         run(["bash", "setup.sh"], cwd=d, quiet=True)
 
 
+def install_studio() -> None:
+    """Studio (STUDIO.md): three venvs under ~/.mtplx/studio. The models (~40 GB; pyannote's needs its
+    Hugging Face licence accepted) and the reviewed rife-mlx and ACE-Step source come with --copy-from."""
+    st = MT / "studio"
+    if not (st / "models").exists():
+        log("  Studio models missing: copy ~/.mtplx/studio with --copy-from (STUDIO.md)")
+        return
+    if not venv_ok(st / ".venv", "import mlx_audio, mlx_vlm, parakeet_mlx"):
+        pip = fresh_venv(st / ".venv")
+        run([pip, "install", "-q", "mlx-audio==0.6.10", "mlx-vlm==0.8.4", "parakeet-mlx==0.8.1",
+             "pyobjc-framework-Vision", "pyobjc-framework-Quartz"], quiet=True)
+        if (st / "rife-mlx-src").exists():           # the reviewed copy (764b89b), never GitHub HEAD
+            run([pip, "install", "-q", st / "rife-mlx-src"], quiet=True)
+    if not venv_ok(st / ".venv-pyannote", "import pyannote.audio"):
+        pip = fresh_venv(st / ".venv-pyannote")
+        run([pip, "install", "-q", "pyannote.audio==4.2.0"], quiet=True)
+    if (st / "ace-step-src").exists() and not venv_ok(st / ".venv-ace", "import acestep"):
+        pip = fresh_venv(st / ".venv-ace")
+        run([pip, "install", "-q", "-e", st / "ace-step-src"], quiet=True)
+
+
 def install_comfy() -> None:
     root = MT / "comfyui"
     git_clone_into("https://github.com/comfyanonymous/ComfyUI.git", root / "ComfyUI", "v0.47.0")
@@ -948,7 +973,7 @@ def install_engines(plan: Plan) -> None:
         if install_mtplx_runtime():
             log("  ok: MTPLX runtime")
     steps = [("image", install_image), ("video", install_video), ("3d", install_3d),
-             ("comfy", install_comfy)]
+             ("comfy", install_comfy), ("studio", install_studio)]
     for name, fn in steps:
         if name not in st:
             continue
@@ -1513,7 +1538,7 @@ def main(argv=None) -> None:
     p.add_argument("--place", action="append", help="one folder elsewhere: name=path (repeatable)")
     p.add_argument("--models", help="file of Hugging Face links: the chat models to set up")
     p.add_argument("--include-retired", action="store_true", help="also bring the retired models")
-    p.add_argument("--skip", default="", help="leave out stacks: image,video,3d,comfy")
+    p.add_argument("--skip", default="", help="leave out stacks: image,video,3d,comfy,studio")
     p.add_argument("--kit", help="(with --download) folder holding a copy of the ComfyUI kit")
     p.add_argument("--hostname", default="mtplx-host", help="Tailscale machine name")
     p.add_argument("--benchmark", action="store_true", help="run the quick benchmark at the end")

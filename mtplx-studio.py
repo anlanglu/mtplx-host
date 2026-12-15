@@ -71,6 +71,7 @@ MAX_INLINE = 25 * 1024 * 1024                       # data: URLs inside a tool c
 INLINE_OUT = 8 * 1024 * 1024                        # fetch_output returns smaller files inline
 UPLOAD_RETENTION_S = 24 * 3600
 WAIT_MAX_S = 50                                     # a tool call waits at most this long, then gives the id
+MAX_PER_OWNER = 8                                   # queued + running jobs one key may have, like the image service
 OPEN_PATHS = ("/health", "/v1/queue")
 NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 HANDLE_RE = re.compile(r"^(upload|job):([a-z0-9]{8,40})/([A-Za-z0-9._-]{1,120})$")
@@ -275,6 +276,11 @@ class Studio:
             return job
 
     def submit(self, caller: Caller, tool: str, plan: list, params: dict, inputs: dict, summary: str) -> dict:
+        with self.lock:
+            mine = sum(1 for j in self.jobs.values() if j.get("owner") == caller.name
+                       and j.get("status") in ("queued", "running"))
+        if mine >= MAX_PER_OWNER and not caller.admin:
+            raise ToolError("you have %d studio jobs waiting or running; wait for one to finish" % mine)
         jid = "st_" + uuid.uuid4().hex[:16]
         d = self.jdir(jid)
         work = d / "work"
@@ -1218,6 +1224,11 @@ def selftest() -> int:
         ok(queued and len(q["jobs"]) == 2 and "key" not in q["jobs"][0], "queue: one running, one waiting, no names")
         st_, q = http("GET", "/v1/queue", "mtr_test_admin_000000000")
         ok(q["jobs"][0].get("key") == "ann", "queue: the admin key sees owners")
+        extra = [call(A, "make_sound", {"prompt": "x", "wait_seconds": 0}) for _ in range(6)]
+        txt, err, _ = call(A, "make_sound", {"prompt": "x", "wait_seconds": 0})
+        ok(err and "8 studio jobs" in txt, "at most 8 waiting or running per key")
+        for t_, e_, _r in extra:
+            call(A, "cancel_job", {"id": re.search(r"(st_[a-f0-9]{16})", t_).group(1)})
         time.sleep(1.0)
         txt, err, _ = call(A, "cancel_job", {"id": queued.group(1)})
         ok("cancelled" in txt, "cancel a queued job")
@@ -1236,7 +1247,7 @@ def selftest() -> int:
            "look_at_video: with the caller's own key and question")
 
         # list, usage, prune, restart
-        txt, err, _ = call(A, "list_jobs", {})
+        txt, err, _ = call(A, "list_jobs", {"limit": 50})
         ok(txt.count("st_") >= 6 and "transcribe" in txt, "list_jobs: mine")
         txt, err, _ = call(B, "list_jobs", {})
         ok("no studio jobs" in txt, "list_jobs: not other people's")

@@ -55,6 +55,7 @@ MEDIA = {
     "video": 8005,
     "3d": 8009,
     "comfy": 8200,
+    "studio": 8204,    # mtplx-studio.py: speech, sound, music, text in images, video (lease "studio" per step)
 }
 
 

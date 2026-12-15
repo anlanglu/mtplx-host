@@ -6,6 +6,7 @@
     "image": "restricted",
     "video": "restricted",
     "3d": "restricted",
-    "comfy": "restricted"
+    "comfy": "restricted",
+    "studio": "restricted"
   }
 }

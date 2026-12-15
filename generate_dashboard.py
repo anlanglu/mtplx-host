@@ -336,6 +336,19 @@ try:
                                    float(_r.get("run_s") or 0)))
 except OSError:
     pass
+# Studio (mtplx-studio.py) writes one line per finished job the same way, since 2026-12-14.
+try:
+    with open(f"{LOG_DIR}/studio-usage.jsonl") as _f:
+        for _line in _f:
+            try:
+                _r = json.loads(_line)
+            except json.JSONDecodeError:
+                continue
+            if _r.get("status") == "done" and _r.get("owner"):
+                media_jobs.append(("media-studio", merge_key(_r["owner"]),
+                                   float(_r.get("ts") or 0), float(_r.get("run_s") or 0)))
+except OSError:
+    pass
 
 # ── per-user stats ───────────────────────────────────────────────────────────
 
@@ -399,7 +412,7 @@ for m, ms in model_stats.items():
         "avg_duration": sum(d) / len(d) if d else 0,
         "total_output": sum(ms["output_tokens"]),
     }
-for _entry in [e for e, _ in MEDIA_LOGS] + ["media-comfy"]:
+for _entry in [e for e, _ in MEDIA_LOGS] + ["media-comfy", "media-studio"]:
     _secs = [x[3] for x in media_jobs if x[0] == _entry]
     if _secs:
         model_summary[_entry] = {
@@ -684,7 +697,8 @@ def dig(rec, path):
 # jobs (their logs, running to done). Nothing running counts as "other"
 # (a model loading, the system). Keys match the Usage tab's model keys.
 OTHER = "other"
-LEASE_KEYS = {"image": "media-image", "video": "media-video", "3d": "media-3d", "comfy": "media-comfy"}
+LEASE_KEYS = {"image": "media-image", "video": "media-video", "3d": "media-3d", "comfy": "media-comfy",
+              "studio": "media-studio"}
 # BASE_GB of models since removed, for samples from before their removal. Add a model here when its
 # conf is deleted: without it, its memory in the samples counts as 0 and its share of the bar goes
 # to "other" (2026-12-14: qwen4 and qwen4ou were missing, so the week's memory chart showed their
