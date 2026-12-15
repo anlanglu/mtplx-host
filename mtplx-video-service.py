@@ -62,13 +62,16 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import threading
 import time
 import urllib.parse
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -130,6 +133,105 @@ DRAFT_SIZES = {
 }
 
 SEED_LIMIT = 2 ** 32          # the CLI's seed range; requests wrap into it
+
+# Pausing for chat (2026-12-15, the owner's choice: a chat must not wait behind a running video).
+# The engine saves its progress after every step (patches/minimax-h3-mlx-pause.patch, --state).
+# The lease is pausable: when a chat is queued and cannot fit, the router asks for the memory
+# back, and the service stops the engine, releases the lease, queues a new one (which waits
+# while chat is going, like any media lease) and runs the same command again, which carries on
+# from the last saved step. A run granted over a chat (it had waited its turn) finishes at least
+# one step before it may be paused again, so a video always gets done.
+PAUSE_EXIT = 75                  # the engine stopped after a step because it was asked (SIGUSR1)
+# A pause waits for the step in flight when it should end within this long (nothing is lost);
+# otherwise the engine is stopped at once and that step is done again later.
+PAUSE_FINISH_STEP_S = 20.0
+PAUSE_KILL_AFTER_S = 15.0        # SIGTERM, then SIGKILL after this
+STATE_DIR = "resume"             # in the job's folder; deleted when the job ends
+STEP_RE = re.compile(r"^\s*step (\d+)/(\d+)\s+([0-9.]+)s")
+RESUME_RE = re.compile(r"^resuming at step (\d+)/(\d+)")
+
+
+class EngineRun:
+    """One run of the engine: its process, the tail of its output, and how far it is."""
+
+    def __init__(self, proc: subprocess.Popen) -> None:
+        self.proc = proc
+        self.tail: deque = deque(maxlen=80)
+        self.phase = "loading"          # loading | steps | decoding
+        self.done = 0                   # steps saved so far (carried over ones included)
+        self.total = 0
+        self.steps_here = 0             # steps finished in this run
+        self.step_s = 0.0               # how long the last one took
+        self.step_end = 0.0             # when it ended (monotonic)
+        self.lock = threading.Lock()
+        self.reader = threading.Thread(target=self._read, daemon=True, name="video-engine-out")
+        self.reader.start()
+
+    def _read(self) -> None:
+        try:
+            for line in self.proc.stdout:
+                self._line(line.rstrip("\n"))
+        except (OSError, ValueError):
+            pass
+
+    def _line(self, line: str) -> None:
+        with self.lock:
+            self.tail.append(line)
+            m = STEP_RE.match(line)
+            if m:
+                self.done, self.total = int(m.group(1)), int(m.group(2))
+                self.steps_here += 1
+                self.step_s = float(m.group(3))
+                self.step_end = time.monotonic()
+                self.phase = "steps"
+                return
+            m = RESUME_RE.match(line)
+            if m:
+                self.done, self.total = int(m.group(1)), int(m.group(2))
+            elif line.startswith("decoding"):
+                self.phase = "decoding"
+
+    def progress(self) -> tuple[int, int]:
+        with self.lock:
+            return self.done, self.total
+
+    def pausable(self, forced: bool) -> bool:
+        """May the run be stopped now? Not while it decodes (its last minutes), and after a
+        grant over a chat not before it has finished a step."""
+        with self.lock:
+            if self.phase == "decoding":
+                return False
+            return not forced or self.steps_here > 0
+
+    def stop(self) -> None:
+        """Stop for a chat: let the step in flight finish if it ends soon (and is not the last),
+        else stop at once; the next run redoes that step from the last saved one."""
+        with self.lock:
+            left = None
+            if self.phase == "steps" and self.step_s > 0 and self.done + 1 < self.total:
+                left = self.step_s - (time.monotonic() - self.step_end)
+        if left is not None and left <= PAUSE_FINISH_STEP_S:
+            try:
+                self.proc.send_signal(signal.SIGUSR1)
+                self.proc.wait(timeout=max(0.0, left) + PAUSE_FINISH_STEP_S)
+                return
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+        self.kill()
+
+    def kill(self) -> None:
+        try:
+            self.proc.terminate()
+            self.proc.wait(timeout=PAUSE_KILL_AFTER_S)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait()
+        except OSError:
+            pass
+
+    def output(self) -> str:
+        with self.lock:
+            return "\n".join(self.tail)
 
 
 # ---------------------------------------------------------------------------
@@ -489,7 +591,7 @@ class JobStore:
             data.get("canvas", "16x9"), CANVAS_OPTIONS["16x9"],
         )
         args = [
-            str(self.venv / "bin" / "python3"),
+            str(self.venv / "bin" / "python3"), "-u",
             str(self.repo / "scripts" / "generate.py"),
             str(data["prompt"]),
             "-o", str(out_path),
@@ -517,43 +619,25 @@ class JobStore:
                  f"held it for over {LOCK_WAIT_TIMEOUT_S // 3600} h)")
             return
 
-        lease = MemoryLease("video", LEASE_GB)
-        if not lease.acquire():
-            fcntl.flock(lock, fcntl.LOCK_UN)
-            lock.close()
-            fail("timed out waiting for the router to free memory for video "
-                 "generation")
-            return
-
-        env = {**os.environ}
-        log.info("job %s: running generation (%s, %s s, %s steps%s)",
-                 job_id, data.get("canvas", "16x9"), data.get("duration", 5),
-                 data.get("steps", 8),
-                 ", keyframe" if data.get("keyframe") else "")
+        state_dir = d / STATE_DIR
+        resumable = self.engine_can_pause()
+        if resumable:
+            args += ["--state", str(state_dir)]
         try:
-            proc = subprocess.run(
-                args, env=env, capture_output=True, text=True,
-                timeout=GENERATION_TIMEOUT_S,
-                cwd=str(self.repo),
-            )
-        except subprocess.TimeoutExpired:
-            fail(f"generation timed out after {GENERATION_TIMEOUT_S}s")
-            return
-        except OSError as exc:
-            fail(f"could not run generate.py: {exc}")
-            return
+            outcome, detail = self._generate(job_id, data, args, resumable)
         finally:
             try:
-                lease.release()
-            finally:                         # the MLX lock is freed whatever release does (review Q2)
-                try:
-                    fcntl.flock(lock, fcntl.LOCK_UN)
-                    lock.close()
-                except OSError:
-                    pass
-        if proc.returncode != 0:
-            tail = (proc.stderr or proc.stdout or "no output").strip()
-            fail(f"generate.py exited {proc.returncode}: {tail[-1500:]}")
+                fcntl.flock(lock, fcntl.LOCK_UN)
+                lock.close()
+            except OSError:
+                pass
+            # the saved rows come from the person's prompt: never kept past the job (a service
+            # restart mid-job skips this, so the job carries on when it is re-queued)
+            shutil.rmtree(state_dir, ignore_errors=True)
+        for k in ("paused", "progress"):
+            data.pop(k, None)
+        if outcome != "ok":
+            fail(detail)
             return
         if not out_path.exists():
             fail("generate.py finished without writing a file")
@@ -582,6 +666,97 @@ class JobStore:
         self.store(data)
         log.info("job %s: done (%s, %.1fs)", job_id, out_path,
                  time.time() - float(data.get("created", time.time())))
+
+    def engine_can_pause(self) -> bool:
+        """The engine saves its progress (patches/minimax-h3-mlx-pause.patch is applied)."""
+        return (self.repo / "minimax_h3_mlx" / "resume.py").exists()
+
+    def _generate(self, job_id: str, data: dict, args: list, resumable: bool) -> tuple[str, str]:
+        """Run the engine to the end, pausing whenever a chat needs the memory (only if
+        ``resumable``). Returns ("ok", "") or ("failed", why)."""
+        ran_s, pauses = 0.0, 0
+        while True:
+            lease = MemoryLease("video", LEASE_GB, pausable=resumable)
+            asked = threading.Event()
+            lease.on_release_request = asked.set
+            if not lease.acquire():
+                return "failed", ("timed out waiting for the router to free memory for video "
+                                  "generation")
+            if pauses:
+                data["paused"] = False
+                self.store(data)
+                log.info("job %s: memory is back after pause %d; carrying on", job_id, pauses)
+            else:
+                log.info("job %s: running generation (%s, %s s, %s steps%s)",
+                         job_id, data.get("canvas", "16x9"), data.get("duration", 5),
+                         data.get("steps", 8),
+                         ", keyframe" if data.get("keyframe") else "")
+            started = time.monotonic()
+            try:
+                outcome, detail = self._engine_once(job_id, data, args, lease, asked,
+                                                    GENERATION_TIMEOUT_S - ran_s, resumable)
+            finally:
+                lease.release()
+            ran_s += time.monotonic() - started
+            if outcome != "paused":
+                return outcome, detail
+            pauses += 1
+            data["pauses"] = pauses
+            data["paused"] = True
+            self.store(data)
+
+    def _engine_once(self, job_id: str, data: dict, args: list, lease: MemoryLease,
+                     asked: threading.Event, budget_s: float,
+                     resumable: bool) -> tuple[str, str]:
+        """One run of the engine under one lease: ("ok" | "paused" | "failed", why)."""
+        try:
+            proc = subprocess.Popen(args, env={**os.environ}, cwd=str(self.repo), text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        except OSError as exc:
+            return "failed", f"could not run generate.py: {exc}"
+        eng = EngineRun(proc)
+        deadline = time.monotonic() + max(0.0, budget_s)
+        said, shown = None, None
+        try:
+            while True:
+                rc = proc.poll()
+                if rc is not None:
+                    break
+                asked.wait(0.5)                  # wakes at once when a chat needs the memory
+                if time.monotonic() > deadline:
+                    eng.kill()
+                    return "failed", f"generation timed out after {GENERATION_TIMEOUT_S}s"
+                done, total = eng.progress()
+                if total and (done, total) != shown:
+                    shown = (done, total)
+                    data["progress"] = {"done": done, "total": total}
+                    self.store(data)
+                if not resumable:
+                    continue
+                ok = eng.pausable(lease.forced)
+                if ok != said:
+                    lease.set_pausable(ok)
+                    said = ok
+                if asked.is_set():
+                    asked.clear()
+                    if ok:
+                        log.info("job %s: a chat needs the memory; pausing at step %d/%d",
+                                 job_id, done, total)
+                        eng.stop()
+                        eng.reader.join(5)
+                        log.info("job %s: paused with %d/%d steps saved", job_id,
+                                 *eng.progress())
+                        return "paused", ""
+        finally:
+            if proc.poll() is None:          # anything unexpected: never leave it running
+                eng.kill()
+        eng.reader.join(5)
+        if rc == PAUSE_EXIT:
+            return "paused", ""
+        if rc != 0:
+            tail = eng.output().strip() or "no output"
+            return "failed", f"generate.py exited {rc}: {tail[-1500:]}"
+        return "ok", ""
 
     def worker(self) -> None:
         """One job at a time, for ever: nothing a job does (a full disk while recording its
@@ -809,6 +984,12 @@ class Handler(BaseHTTPRequestHandler):
                 pos = self.store.position(job_id)
                 if pos is not None:
                     out["position"] = pos
+            if data.get("status") == "running":
+                if data.get("progress"):
+                    out["progress"] = data["progress"]      # {"done": steps saved, "total"}
+                if data.get("pauses"):
+                    out["pauses"] = data["pauses"]          # times it stepped aside for a chat
+                    out["paused"] = bool(data.get("paused"))  # waiting for memory now
             if data.get("error"):
                 out["error"] = data["error"]
             self._json(200, out)

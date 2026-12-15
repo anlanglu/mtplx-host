@@ -36,8 +36,11 @@ answered in the last CHAT_GRACE_S (2 min). It joins the regular queue in
 arrival order once it has waited lease_promote_s (15 min, the same as
 --chat-job-promote), so it always runs. Background chat jobs and leases go in
 arrival order among themselves. An idle lease (ComfyUI between jobs) is asked
-to hand its memory back while a chat is going. A running media job is never
-stopped.
+to hand its memory back while a chat is going. A running media job is not
+stopped, except a video (2026-12-15, the owner's choice): a lease whose holder
+says it may be paused is asked to step aside when a chat is queued and cannot
+fit, and its job carries on later from its last saved step (see
+_request_pause).
 Model loads and unloads run on a worker thread, one at a time, so requests to
 models that are already loaded keep being admitted while another one loads.
 
@@ -740,6 +743,15 @@ class Lease:
     idle: bool = False
     reclaim: bool = False
     yielded: bool = False           # logged once that it let chat go first
+    # A holder that can stop its job and carry on later (the video service: the engine saves
+    # its progress after every step) says when stopping now would be acceptable. While a chat
+    # is queued and cannot fit, the router sets ``reclaim`` on such a lease; the holder stops
+    # the job, releases the lease and queues a new one (see Router._request_pause).
+    pausable: bool = False
+    # Granted while a chat was going, because it had waited lease_promote_s. The holder should
+    # then make some progress before it says it may be paused again, or a steady trickle of
+    # chats could keep it from ever finishing.
+    forced: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -1360,15 +1372,16 @@ class Router:
     # -- memory leases for non-LLM jobs ------------------------------------
 
     def lease_request(self, name: str, gb: float, client: str,
-                      held: bool = False) -> Lease:
+                      held: bool = False, pausable: bool = False) -> Lease:
         """Queue a lease. ``held`` re-registers memory the caller already
-        occupies (e.g. after a router restart): granted at once, no eviction."""
+        occupies (e.g. after a router restart): granted at once, no eviction.
+        ``pausable``: the holder may be asked to stop its job (lease_set_pausable)."""
         if not (0 < gb <= MAX_LEASE_GB) or gb * 1_000_000_000 > self.budget:
             raise ValueError(
                 f"lease of {gb} GB is outside the 0-{self.budget / 1e9:.0f} GB budget")
         with self.lock:
             lease = Lease(id="lease_" + secrets.token_urlsafe(9), name=name,
-                          need=int(gb * 1_000_000_000), client=client)
+                          need=int(gb * 1_000_000_000), client=client, pausable=bool(pausable))
             if held:
                 self._grant_lease(lease)
             else:
@@ -1384,11 +1397,14 @@ class Router:
         self.leases[lease.id] = lease
         self.used += lease.need
 
-    def lease_poll(self, lease_id: str, wait_s: float = 0.0) -> dict | None:
+    def lease_poll(self, lease_id: str, wait_s: float = 0.0,
+                   until_reclaim: bool = False) -> dict | None:
         """Report (and keep alive) a lease; None if unknown or expired. With ``wait_s``
         a queued lease answers as soon as it is granted (or released or expired), or
         after at most ``wait_s`` (capped at LEASE_POLL_MAX_WAIT_S) if it is still queued.
-        The grant calls notify_all, which ends the wait."""
+        The grant calls notify_all, which ends the wait. With ``until_reclaim`` it answers
+        instead as soon as the holder is asked to give the memory back (a pausable holder
+        polls this way, so a waiting chat gets the memory within moments)."""
         wait_s = min(wait_s, LEASE_POLL_MAX_WAIT_S) if wait_s > 0 else 0.0  # also drops NaN
         deadline = time.monotonic() + wait_s
         with self.lock:
@@ -1400,7 +1416,8 @@ class Router:
                     return None
                 lease.last_seen = time.time()
                 left = deadline - time.monotonic()
-                if lease.status == "granted" or left <= 0 or not self.running:
+                ready = lease.reclaim if until_reclaim else lease.status == "granted"
+                if ready or left <= 0 or not self.running:
                     break
                 self.lock.wait(left)
             out = {"lease_id": lease.id, "status": lease.status,
@@ -1408,6 +1425,8 @@ class Router:
             if lease.status == "queued":
                 out["position"] = list(self.lease_queue).index(lease)
             out["idle"] = lease.idle
+            out["pausable"] = lease.pausable
+            out["forced"] = lease.forced
             out["release_requested"] = lease.reclaim
             if self.draining is not None:
                 # a queued restart: a waiting lease is not granted before it, and after it the
@@ -1427,6 +1446,39 @@ class Router:
                 lease.reclaim = False       # it is busy again: withdraw the request
             return True
 
+    def lease_set_pausable(self, lease_id: str, pausable: bool) -> bool:
+        """The holder says whether its job may be stopped now. False if the lease is unknown."""
+        with self.lock:
+            lease = self.leases.get(lease_id) or next(
+                (l for l in self.lease_queue if l.id == lease_id), None)
+            if lease is None:
+                return False
+            lease.last_seen = time.time()
+            lease.pausable = bool(pausable)
+            if not lease.pausable and not lease.idle:
+                lease.reclaim = False       # it can't stop now: withdraw the request
+            return True
+
+    def _request_pause(self, why: str) -> bool:
+        """Caller holds self.lock: a chat (not a background chat job) is queued, the head of
+        the queue cannot fit and no model can be stopped for it. Ask every granted lease whose
+        holder says it may be paused to stop its job and hand the memory back (the video
+        service saves its progress after every step). Never for another lease or a background
+        chat job: those wait their turn. True if a pause is pending (asked now or earlier)."""
+        if not any(not self._background(p.meta) for p in self.pending):
+            return False
+        pending = False
+        for lease in self.leases.values():
+            if lease.pausable and not lease.idle:
+                if not lease.reclaim:
+                    lease.reclaim = True
+                    self.lock.notify_all()          # ends the holder's waiting poll
+                    log.info("asking lease %s %s (%.1f GB, held %.0f s) to pause: %s",
+                             lease.id, lease.name, lease.need / 1e9,
+                             time.time() - lease.granted_at, why)
+                pending = True
+        return pending
+
     def _request_idle_lease_release(self, why: str = "a request is waiting") -> bool:
         """Caller holds self.lock and has nothing left to evict, or a chat is going (an idle
         lease would let the holder's next job start beside it). Ask every idle lease holder to
@@ -1436,6 +1488,7 @@ class Router:
             if lease.idle:
                 if not lease.reclaim:
                     lease.reclaim = True
+                    self.lock.notify_all()
                     log.info("asking idle lease %s %s (%.1f GB) to release: %s",
                              lease.id, lease.name, lease.need / 1e9, why)
                 pending = True
@@ -1657,6 +1710,8 @@ class Router:
                         if due is not None:
                             if self._fits(due.need):
                                 self.lease_queue.popleft()
+                                # granted over a chat because it waited lease_promote_s
+                                due.forced = bool(self._chat_going(now))
                                 self._grant_lease(due)
                                 self.lock.notify_all()
                                 log.info("lease %s %s granted after %.0f s (used %.1f GB)",
@@ -1706,6 +1761,7 @@ class Router:
                             if stop_model is None:
                                 if not self._fast_draining(head.key, need):
                                     self._request_idle_lease_release()
+                                    self._request_pause("a chat is waiting for memory")
                                 self.lock.wait(0.5)
                                 continue
                             head.meta["evicted"] = ",".join(filter(None, [
@@ -1741,6 +1797,7 @@ class Router:
                                 if stop_model is None:
                                     if not self._fast_draining(head.key, need):
                                         self._request_idle_lease_release()
+                                        self._request_pause("a chat is waiting for memory")
                                     self.lock.wait(0.5)
                                     continue
                                 head.meta["evicted"] = ",".join(filter(None, [
@@ -1969,6 +2026,7 @@ class Router:
                 "leases": [
                     {"id": l.id, "name": l.name, "gb": round(l.need / 1e9, 1),
                      "client": l.client, "status": l.status, "idle": l.idle,
+                     "pausable": l.pausable, "pause_asked": l.reclaim and not l.idle,
                      "held_s": round(now - (l.granted_at or l.created))}
                     for l in [*self.leases.values(), *self.lease_queue]
                 ],
@@ -2473,7 +2531,8 @@ class Handler(BaseHTTPRequestHandler):
                 wait_s = float(qs.get("wait", ["0"])[0])
             except ValueError:
                 wait_s = 0.0
-            info = self.router.lease_poll(path.rsplit("/", 1)[-1], wait_s)
+            info = self.router.lease_poll(path.rsplit("/", 1)[-1], wait_s,
+                                          until_reclaim=as_bool(qs.get("reclaim", [""])[0]))
             if info is None:
                 self._error(404, "unknown or expired lease", "not_found")
             else:
@@ -2892,6 +2951,17 @@ class Handler(BaseHTTPRequestHandler):
             self._json(202, self.router.request_restart("admin", max(0.0, min(limit, 3600.0))))
             return
 
+        if path.startswith("/router/lease/") and path.endswith("/pausable"):
+            if not self._lease_authorized():
+                return
+            lease_id = path[len("/router/lease/"):-len("/pausable")]
+            if self.router.lease_set_pausable(lease_id, as_bool(parsed.get("pausable"))):
+                self._json(200, {"lease_id": lease_id,
+                                 "pausable": as_bool(parsed.get("pausable"))})
+            else:
+                self._error(404, "unknown or expired lease", "not_found")
+            return
+
         if path.startswith("/router/lease/") and path.endswith("/idle"):
             if not self._lease_authorized():
                 return
@@ -2911,6 +2981,7 @@ class Handler(BaseHTTPRequestHandler):
                     float(parsed.get("gb", 0)),
                     str(parsed.get("client") or self.client_key)[:40],
                     held=as_bool(parsed.get("held")),
+                    pausable=as_bool(parsed.get("pausable")),
                 )
             except (ValueError, TypeError) as exc:
                 self._error(400, str(exc), "invalid_request_error")
@@ -4121,6 +4192,93 @@ def _fast_lane_checks() -> int:
     assert until(lambda: r.lease_poll(held.id)["release_requested"]), \
         "an idle media lease was kept while a chat ran"
     assert until(lambda: h.admitted)
+    r.shutdown()
+    checks += 1
+
+    # 16) A video job (pausable lease) holds the memory and a chat arrives that cannot fit
+    #     beside it: the holder is asked to pause, its waiting poll answers at once, and
+    #     once it releases, the chat runs; the job's next lease waits for the chat as usual.
+    r = router(fast_lane=False)
+    held = r.lease_request("video", 92.0, "video-service", held=True, pausable=True)
+    r.start()
+    time.sleep(0.6)
+    assert not r.lease_poll(held.id)["release_requested"], "a video was asked to pause with no chat"
+    r.lease_set_pausable(held.id, False)          # say it is loading on a forced grant
+    h = ask(r, big)
+    time.sleep(0.6)
+    answer: list = []
+    waiter = threading.Thread(target=lambda: answer.append(
+        (time.monotonic(), r.lease_poll(held.id, 10.0, until_reclaim=True))))
+    waiter.start()
+    time.sleep(0.3)
+    assert not answer, "a pausable holder's poll answered before anything was asked"
+    with r.lock:
+        held.pausable = True                      # no notify here: only the request may wake it
+    asked_at = time.monotonic()
+    waiter.join(5.0)
+    assert answer and answer[0][1]["release_requested"], "a chat waiting behind a video did not pause it"
+    assert answer[0][0] - asked_at < 2.0, "the pause request reached the holder late"
+    assert not h.admitted
+    r.lease_release(held.id)
+    assert until(lambda: h.admitted), "the chat did not run after the video paused"
+    again = r.lease_request("video", 92.0, "video-service", pausable=True)
+    time.sleep(0.6)
+    assert r.lease_poll(again.id)["status"] == "queued", "a paused video came back during the chat"
+    r.shutdown()
+    checks += 1
+
+    # 17) Nothing else pauses a video: not a lease that can't pause (or says it can't
+    #     right now, e.g. while it decodes, which also withdraws an earlier request), not a
+    #     background chat job, not another media lease.
+    r = router(fast_lane=False)
+    still = r.lease_request("video", 92.0, "video-service", held=True)
+    r.start()
+    h = ask(r, big)
+    time.sleep(0.8)
+    assert not r.lease_poll(still.id)["release_requested"], "a lease that can't pause was asked to"
+    r.lease_set_pausable(still.id, True)
+    assert until(lambda: r.lease_poll(still.id)["release_requested"])
+    r.lease_set_pausable(still.id, False)
+    assert not r.lease_poll(still.id)["release_requested"], "the request outlived the holder's no"
+    r.shutdown()
+    r = router(fast_lane=False)
+    held = r.lease_request("video", 92.0, "video-service", held=True, pausable=True)
+    r.start()
+    b = r.enqueue(big.key, 1000, b"{}", "/v1/chat/completions", {}, provider=big.provider,
+                  model_id=big.model_id, meta={"job": "job1", "jobclass": "background"})
+    time.sleep(0.8)
+    assert not r.lease_poll(held.id)["release_requested"], "a background chat job paused a video"
+    assert not b.admitted
+    r.shutdown()
+    r = router(fast_lane=False)
+    held = r.lease_request("video", 92.0, "video-service", held=True, pausable=True)
+    r.start()
+    other = r.lease_request("image", 52.0, "image-service")
+    other.created -= r.lease_promote_s
+    time.sleep(0.8)
+    assert not r.lease_poll(held.id)["release_requested"], "a media job paused a video"
+    r.shutdown()
+    checks += 1
+
+    # 18) A lease granted over a chat (it had waited lease_promote_s) is marked forced, so
+    #     its holder makes progress before it may be paused again; one granted when chat is
+    #     quiet is not.
+    r = router(fast_lane=False)
+    r.lease_promote_s = 1.0
+    ready(r, big.key)
+    h = ask(r, big)
+    r.start()
+    assert until(lambda: h.admitted)
+    lease = r.lease_request("3d", 10.0, "admin", pausable=True)
+    assert until(lambda: r.lease_poll(lease.id)["status"] == "granted", 3.0)
+    assert r.lease_poll(lease.id)["forced"], "a lease granted over a chat was not marked forced"
+    r.release(h)
+    r.lease_release(lease.id)
+    with r.lock:
+        r.last_chat -= CHAT_GRACE_S
+    quiet = r.lease_request("3d", 10.0, "admin", pausable=True)
+    assert until(lambda: r.lease_poll(quiet.id)["status"] == "granted")
+    assert not r.lease_poll(quiet.id)["forced"]
     r.shutdown()
     checks += 1
 

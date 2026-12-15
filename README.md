@@ -69,13 +69,61 @@ chat model loaded for only 30 s after it answered.
 - An idle lease (ComfyUI keeps its lease for 10 min between jobs) is asked to
   hand its memory back while a chat is going, so its next job queues and waits
   like any other.
-- A media job that is already running is never stopped: a chat that arrives
-  during one waits for it to end (an image ~16 s; a video can take much longer).
-  A ComfyUI batch already running keeps its lease until its queue is empty.
+- A media job that is already running is not stopped, except a video (next
+  section): a chat that arrives during an image waits for it (~16 s). A ComfyUI
+  batch already running keeps its lease until its queue is empty.
 - `/router/status` shows `media_waits_for` (why a lease is held back, "" when
   it is not) and `lease_promote_s`. The router log says `lease … waits in the
   background: …` once per lease, and `lease … granted after N s`. Tests 3 and
   9–15 in `_fast_lane_selftest`; `benchmark/comfy/lease_e2e.py` for ComfyUI.
+
+**Videos pause for chat (2026-12-15).** That day one key ran 11 videos back to
+back from 11:10, two at a time, ~18 min each, at 92 of the 100 GB. Any chat that
+arrived during one waited for it to end (an Everything request waited 15 min at
+14:51). Now a running video steps aside:
+- The engine saves its progress after every step
+  (`patches/minimax-h3-mlx-pause.patch`, `generate.py --state <job>/resume`): the
+  rows after the step, the prompt embeddings and the text tags, by atomic
+  renames. The same command carries on from the last saved step without loading
+  the text encoder or encoding the keyframes again, and computes exactly what an
+  uninterrupted run would (checked bit for bit on the host). SIGUSR1 stops it
+  after the step in flight (exit 75).
+- The video service's lease is *pausable*. While the engine runs, the service
+  tells the router whether a pause is acceptable now
+  (`POST /router/lease/<id>/pausable`): never while it decodes (its last
+  minutes), and after a grant over a chat (it had waited `lease_promote_s`; the
+  poll answer says `forced`) only once it has finished a step, so a video always
+  gets done.
+- When a chat (not a background chat job) is queued, cannot fit and no model
+  can be stopped for it, the router asks pausable leases to step aside
+  (`_request_pause`). The holder's heartbeat long-polls
+  (`GET /router/lease/<id>?wait=25&reclaim=1`), so it hears at once. The
+  service lets the step in flight finish if it should end within 20 s
+  (`PAUSE_FINISH_STEP_S`, SIGUSR1), else stops the engine now (SIGTERM; that
+  step is redone). It releases the lease and queues a new one, which waits while
+  chat is going like any media lease and joins the queue after 15 min. It keeps
+  the MLX lock, so no other media job runs in between.
+- Job status adds `progress {done, total}`, `pauses` and `paused` (waiting for
+  memory again). Video log: `job … a chat needs the memory; pausing at step
+  k/N`, `paused with k/N steps saved`, `memory is back after pause N; carrying
+  on`; router: `asking lease … to pause`. The usage stats leave the pauses out
+  of a video's time. The status page shows a paused video as waiting for memory.
+- The saved state is in the job folder only while the job runs: deleted when it
+  ends (SECURITY.md). A service restart keeps it, so the re-queued job carries
+  on instead of starting over.
+- An engine without the patch (no `minimax_h3_mlx/resume.py`) runs as before:
+  no `--state`, and the lease never says it may pause.
+- Images, 3D, ComfyUI and Studio jobs are not paused.
+- Tests: `_fast_lane_selftest` 16–18 (each fails when its rule is removed);
+  `benchmark/video_pause_e2e.py`, 39 checks (real router, lease client and job
+  runner, a stand-in engine; `HOME=$(mktemp -d) /usr/bin/python3
+  benchmark/video_pause_e2e.py .`). The real engine, on the host from a patched
+  copy (448x256, 3 steps, a keyframe): a run stopped by SIGUSR1 (it finished the
+  step in flight, step 2) and one killed 2.8 s into step 2 both ended with rows
+  identical bit for bit to an uninterrupted run's, and the decoded frames and
+  audio byte-identical. A killed engine exits within a second. A fresh start is
+  ready to step after ~19 s (text encoder 5.6 s, transformer 3.8 s, AdaLN cache
+  2-3 s); a resume skips the text encoder and is ready in ~3 s.
 
 **Idle timeout:** an idle chat model (other than a fast-lane model, when there
 is one, which is never stopped for idling) is stopped after 2 hours (`--idle-timeout`,

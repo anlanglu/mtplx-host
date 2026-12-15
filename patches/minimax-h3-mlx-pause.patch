@@ -1,0 +1,401 @@
+Pause and resume for minimax-h3-mlx (mtplx host, 2026-12-15): apply to the clone at
+~/.mtplx/h3-video-mlx after the keyframe fixes (`git apply --check` first; again after every
+`git pull`). It touches scripts/generate.py and minimax_h3_mlx/pipeline.py and adds
+minimax_h3_mlx/resume.py.
+
+Why: chat goes first on the host, and a running video used to hold 92 of the 100 GB for 15-35
+minutes, so any chat that arrived meanwhile waited for it. With this patch `generate.py --state
+DIR` saves the run's rows after every denoising step (atomic renames, so a kill at any moment
+leaves the last whole step); the same command with the same folder carries on from there without
+loading the text encoder or encoding the keyframes again. SIGUSR1 stops the run after the step in
+flight (exit 75). Euler with eta = 0 and all random draws inside the saved rows: a resumed run
+computes exactly what an uninterrupted one would (checked bit for bit on the host).
+mtplx-video-service.py uses it when minimax_h3_mlx/resume.py exists; without the patch the
+service runs videos as before and never pauses them.
+
+diff --git a/minimax_h3_mlx/pipeline.py b/minimax_h3_mlx/pipeline.py
+index 069aaa9..79c4df6 100644
+--- a/minimax_h3_mlx/pipeline.py
++++ b/minimax_h3_mlx/pipeline.py
+@@ -79,6 +79,7 @@ class MiniMaxH3Pipeline:
+         dtype: mx.Dtype = mx.bfloat16,
+         load_vision: bool = False,
+         verbose: bool = True,
++        load_text_encoder: bool = True,
+     ) -> "MiniMaxH3Pipeline":
+         """Load a released ``FL2VA/`` (or ``Ref2VA/``) directory.
+ 
+@@ -88,6 +89,8 @@ class MiniMaxH3Pipeline:
+                 This is how a published quant is used: the quantized repository holds only the
+                 transformer, and everything else still comes from upstream. ``load_dit`` picks up
+                 the recorded recipe from its ``quant_config.json`` automatically.
++            load_text_encoder: False when resuming a saved run (:mod:`minimax_h3_mlx.resume`), which
++                carries its prompt embeddings; the pipeline then has no text encoder.
+         """
+         from .load import load_audio_vae, load_dit, load_video_vae
+         from .text_encoder import MiniMaxH3TextEncoder
+@@ -105,9 +108,11 @@ class MiniMaxH3Pipeline:
+ 
+         if verbose:
+             print(f"loading MiniMax-H3 from {root}")
+-        text_encoder = step(
+-            "text encoder", lambda: MiniMaxH3TextEncoder(root / "text_encoder", dtype=dtype, load_vision=load_vision)
+-        )
++        text_encoder = None
++        if load_text_encoder:
++            text_encoder = step(
++                "text encoder", lambda: MiniMaxH3TextEncoder(root / "text_encoder", dtype=dtype, load_vision=load_vision)
++            )
+         dit = step(f"transformer ({dit_path.name})", lambda: load_dit(dit_path))
+         video_vae = step("video vae", lambda: load_video_vae(root / "video_vae"))
+         audio_vae = step("audio vae", lambda: load_audio_vae(root / "audio_vae"))
+@@ -221,6 +226,9 @@ class MiniMaxH3Pipeline:
+         width: int | None = None,
+         drop_adaln: bool = True,
+         verbose: bool = True,
++        state=None,
++        resume: dict | None = None,
++        should_stop=None,
+     ) -> GenerationResult:
+         """Generate a clip.
+ 
+@@ -231,11 +239,20 @@ class MiniMaxH3Pipeline:
+             height, width: override the canvas ``aspect`` would resolve to. Both must be multiples
+                 of 32. H3 was released for a 768-pixel short edge only, so anything else is
+                 off-distribution — useful for exercising the pipeline, not for quality.
++            state: a :class:`~minimax_h3_mlx.resume.RunState`; the rows are saved to it after every
++                step.
++            resume: what ``state.load()`` returned for this request: the run carries on from it
++                (prompt embeddings, rows and the next step) and draws no noise.
++            should_stop: called after each step is saved; True raises
++                :class:`~minimax_h3_mlx.resume.Paused`.
+         """
+         run_started = time.perf_counter()
+ 
+         # 1. Text conditioning. Keyframe vision blocks come back tagged as *video* rows.
+-        prompt_embeds, text_token_tags = self.text_encoder.encode(prompt, images)
++        if resume is not None:
++            prompt_embeds, text_token_tags = resume["embeds"], resume["tags"]
++        else:
++            prompt_embeds, text_token_tags = self.text_encoder.encode(prompt, images)
+ 
+         # 2. Geometry.
+         if height is None or width is None:
+@@ -264,9 +281,10 @@ class MiniMaxH3Pipeline:
+             print(f"packed sequence: {layout.sequence_length:,} rows "
+                   f"({len(text_token_tags):,} text, {layout.num_condition_video_rows:,} condition)")
+ 
+-        # 3. Keyframe conditioning rows, encoded before any request noise is drawn.
++        # 3. Keyframe conditioning rows, encoded before any request noise is drawn. A resumed run
++        #    has them inside its saved video rows.
+         condition_rows = None
+-        if images:
++        if images and resume is None:
+             condition_rows = self._encode_keyframes(images, height, width)
+ 
+         # 4. Initial noise. Draw order matches the reference — the conditioning noise comes off the
+@@ -279,18 +297,30 @@ class MiniMaxH3Pipeline:
+                 condition_rows, KEYFRAME_NOISE_AUG, condition_noise
+             )
+ 
+-        latents = mx.random.normal(
+-            (1, self.video_vae.config.latent_channels, num_latent_frames, latent_height, latent_width)
+-        ).astype(mx.float32)
+-        video_rows = patchify_video_latents(latents, patch_size)
+-        audio_rows = mx.random.normal(
+-            (num_audio_latents * AUDIO_CHANNELS, self.audio_vae.config.latent_channels)
+-        ).astype(mx.float32)
+-        if condition_rows is not None:
+-            video_rows = mx.concatenate([condition_rows, video_rows])
++        start = 0
++        if resume is not None:
++            video_rows, audio_rows = resume["video_rows"], resume["audio_rows"]
++            start = resume["next_step"]
++        else:
++            latents = mx.random.normal(
++                (1, self.video_vae.config.latent_channels, num_latent_frames, latent_height, latent_width)
++            ).astype(mx.float32)
++            video_rows = patchify_video_latents(latents, patch_size)
++            audio_rows = mx.random.normal(
++                (num_audio_latents * AUDIO_CHANNELS, self.audio_vae.config.latent_channels)
++            ).astype(mx.float32)
++            if condition_rows is not None:
++                video_rows = mx.concatenate([condition_rows, video_rows])
+ 
+         # 5. Two schedules over one shared forward.
+         video_sched, audio_sched = self._build_schedules(num_inference_steps)
++        total_steps = len(video_sched.timesteps)
++        if resume is not None:
++            if (resume["total"] != total_steps or video_rows.shape[0] != layout.video_indices.size
++                    or audio_rows.shape[0] != layout.audio_indices.size):
++                raise ValueError("the saved state does not fit this request; delete it and start again")
++            if verbose:
++                print(f"resuming at step {start}/{total_steps}", flush=True)
+         timestep_table, plan = self._row_timestep_plan(layout, video_sched.timesteps, audio_sched.timesteps)
+         self._ensure_cache(timestep_table, drop_adaln, verbose)
+ 
+@@ -302,6 +332,8 @@ class MiniMaxH3Pipeline:
+         #    conditioning anchors survive without any masking.
+         step_times = []
+         for i, t in enumerate(video_sched.timesteps.tolist()):
++            if i < start:
++                continue  # done before the run was stopped; the scheduler picks up at the first t it sees
+             started = time.perf_counter()
+             video_pred, audio_pred = self.dit(
+                 video_rows[None].astype(mx.bfloat16),
+@@ -335,14 +367,22 @@ class MiniMaxH3Pipeline:
+             )
+             mx.eval(video_rows, audio_rows)
+             step_times.append(time.perf_counter() - started)
++            done = i + 1
++            if state is not None:
++                state.save(done, total_steps, video_rows, audio_rows, prompt_embeds, text_token_tags)
+             if verbose:
+-                done = i + 1
+                 mean = sum(step_times) / len(step_times)
+-                eta = mean * (len(video_sched.timesteps) - done)
+-                print(f"  step {done}/{len(video_sched.timesteps)}  "
++                eta = mean * (total_steps - done)
++                print(f"  step {done}/{total_steps}  "
+                       f"{step_times[-1]:.1f}s  eta {eta / 60:.1f} min", flush=True)
++            if should_stop is not None and done < total_steps and should_stop():
++                from .resume import Paused
++
++                raise Paused(done, total_steps)
+ 
+         # 7. Decode both modalities.
++        if verbose:
++            print("decoding", flush=True)
+         video = self._decode_video(video_rows[n_cond_v:], num_latent_frames, latent_height, latent_width)
+         audio = self._decode_audio(audio_rows[n_cond_a:], num_audio_latents)
+         total = time.perf_counter() - run_started
+diff --git a/minimax_h3_mlx/resume.py b/minimax_h3_mlx/resume.py
+new file mode 100644
+index 0000000..ff6e274
+--- /dev/null
++++ b/minimax_h3_mlx/resume.py
+@@ -0,0 +1,122 @@
++"""Save a run's progress after every step and carry on from it later (mtplx host patch).
++
++The mtplx host shares one GPU between chat models and this pipeline, and chat goes first: when
++someone's chat needs the memory, the video service stops the run and starts it again once the
++chat is done. So that nothing but the step in flight is lost, the run saves its state to a
++folder after every denoising step:
++
++* ``state.json``: the format version, the request's identity (a hash of everything that shapes
++  the result: prompt, keyframe bytes, anchors, seed, steps, duration, canvas, weights), the next
++  step and the step count, and the arrays file it goes with;
++* ``rows-<step>.safetensors``: the video rows (keyframe conditioning included) and audio rows
++  after that step, plus the prompt embeddings and the text token tags, so a resumed run needs
++  neither the text encoder nor the keyframe encoder.
++
++The arrays file is written first and ``state.json`` is swapped in after it, each by an atomic
++rename, so a run killed at any moment leaves the last complete step. A folder that holds
++another request's state, an older format or anything unreadable is ignored and the run starts
++from the beginning.
++
++The scheduler is Euler with ``eta = 0`` and the only random draws are the initial noise and the
++keyframe posterior sample, both of which are inside the saved rows. A resumed run therefore
++computes exactly what an uninterrupted one would.
++
++``SIGUSR1`` asks a run to stop after the step in flight (it saves and exits with
++``PAUSE_EXIT``); ``SIGTERM`` or ``SIGKILL`` stop it at once and it resumes from the last saved
++step.
++"""
++
++from __future__ import annotations
++
++import hashlib
++import json
++import os
++from pathlib import Path
++
++import mlx.core as mx
++import numpy as np
++
++STATE_VERSION = 1
++PAUSE_EXIT = 75  # EX_TEMPFAIL: stopped on request; run again with the same --state to carry on
++
++
++class Paused(Exception):
++    """Raised from the denoising loop once a stop was asked for and the step is saved."""
++
++    def __init__(self, done: int, total: int):
++        super().__init__(f"paused after step {done}/{total}")
++        self.done = done
++        self.total = total
++
++
++def request_id(**fields) -> str:
++    """A stable hash of everything that shapes the result. Image files are hashed by content."""
++    norm = {}
++    for key, value in sorted(fields.items()):
++        if key == "images":
++            value = [hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in (value or [])]
++        elif isinstance(value, Path):
++            value = str(value)
++        elif isinstance(value, tuple):
++            value = list(value)
++        norm[key] = value
++    raw = json.dumps(norm, sort_keys=True, separators=(",", ":")).encode()
++    return hashlib.sha256(raw).hexdigest()
++
++
++class RunState:
++    def __init__(self, folder: str | Path, rid: str):
++        self.folder = Path(folder)
++        self.rid = rid
++
++    def _write_json(self, obj: dict) -> None:
++        tmp = self.folder / "state.json.tmp"
++        tmp.write_text(json.dumps(obj))
++        os.replace(tmp, self.folder / "state.json")
++
++    def load(self) -> dict | None:
++        """The saved state for this request, or None (nothing saved, another request, unreadable)."""
++        try:
++            meta = json.loads((self.folder / "state.json").read_text())
++        except (OSError, ValueError):
++            return None
++        if not isinstance(meta, dict) or meta.get("version") != STATE_VERSION or meta.get("request") != self.rid:
++            return None
++        try:
++            name = str(meta["rows"])
++            if "/" in name or not name.endswith(".safetensors"):
++                return None
++            arrays = mx.load(str(self.folder / name))
++            out = {
++                "next_step": int(meta["next_step"]),
++                "total": int(meta["total"]),
++                "video_rows": arrays["video_rows"],
++                "audio_rows": arrays["audio_rows"],
++                "embeds": arrays["embeds"],
++                "tags": np.array(arrays["tags"]).astype(np.int64),
++            }
++        except Exception:  # noqa: BLE001 — a damaged state means starting over, never a failed job
++            return None
++        if not 0 < out["next_step"] <= out["total"]:
++            return None
++        return out
++
++    def save(self, next_step: int, total: int, video_rows, audio_rows, embeds, tags) -> None:
++        self.folder.mkdir(parents=True, exist_ok=True)
++        name = f"rows-{next_step}.safetensors"
++        tmp = self.folder / f"rows-{next_step}.tmp.safetensors"
++        mx.save_safetensors(str(tmp), {
++            "video_rows": video_rows,
++            "audio_rows": audio_rows,
++            "embeds": embeds,
++            "tags": mx.array(np.asarray(tags, dtype=np.int32)),
++        })
++        os.replace(tmp, self.folder / name)
++        self._write_json({"version": STATE_VERSION, "request": self.rid,
++                          "next_step": next_step, "total": total, "rows": name})
++        for old in self.folder.glob("rows-*.safetensors"):
++            if old.name != name:
++                try:
++                    old.unlink()
++                except OSError:
++                    pass
+diff --git a/scripts/generate.py b/scripts/generate.py
+index 2b6caba..3572481 100644
+--- a/scripts/generate.py
++++ b/scripts/generate.py
+@@ -6,11 +6,16 @@ Read the performance section of the README first: a step at the released 768-pix
+ minutes for a 5 s clip and ~1 hour for 15 s on an M3 Ultra, because MiniMax has not released its
+ sparse-attention implementation. `--height/--width` shrink the canvas for wiring checks, but H3 was
+ trained for a 768 short edge and anything else is off-distribution.
++
++`--state DIR` saves the run's progress after every step; the same command with the same folder
++carries on from the last saved step (see minimax_h3_mlx/resume.py). With it, SIGUSR1 stops the
++run after the step in flight, with exit code 75.
+ """
+ 
+ from __future__ import annotations
+ 
+ import argparse
++import signal
+ import sys
+ from pathlib import Path
+ 
+@@ -18,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+ 
+ from minimax_h3_mlx.media import save_frames, save_mp4, save_wav
+ from minimax_h3_mlx.pipeline import MiniMaxH3Pipeline
++from minimax_h3_mlx.resume import PAUSE_EXIT, Paused, RunState, request_id
+ 
+ DEFAULT_CHECKPOINT = "/Volumes/models/MiniMax-H3/FL2VA"
+ 
+@@ -41,32 +47,56 @@ def main() -> int:
+                         help="anchor for each --image, in order")
+     parser.add_argument("--keep-adaln", action="store_true",
+                         help="keep the 13B adaln_proj resident instead of caching and dropping it")
++    parser.add_argument("--state", default=None,
++                        help="folder for the run's progress, saved after every step; run again with "
++                             "the same folder to carry on (SIGUSR1 stops after the current step)")
+     args = parser.parse_args()
+ 
++    stop_asked = []
++    state = resume = None
++    if args.state:
++        signal.signal(signal.SIGUSR1, lambda *_: stop_asked.append(True))
++        rid = request_id(
++            prompt=args.prompt, images=args.image or [], anchors=args.anchor or [], seed=args.seed,
++            steps=args.steps, duration=args.duration, aspect=list(args.aspect), height=args.height,
++            width=args.width, checkpoint=str(Path(args.checkpoint).resolve()),
++            transformer=str(Path(args.transformer).resolve()) if args.transformer else None,
++        )
++        state = RunState(args.state, rid)
++        resume = state.load()
++
+     images = None
+-    if args.image:
++    if args.image and resume is None:
+         from PIL import Image, ImageOps
+ 
+         images = [ImageOps.exif_transpose(Image.open(p).convert("RGB")) for p in args.image]
+     anchors = tuple(args.anchor or ())
+-    if images and len(anchors) != len(images):
+-        parser.error(f"--anchor must be given once per --image ({len(images)} images, {len(anchors)} anchors)")
++    if args.image and len(anchors) != len(args.image):
++        parser.error(f"--anchor must be given once per --image ({len(args.image)} images, {len(anchors)} anchors)")
+ 
+     pipe = MiniMaxH3Pipeline.from_pretrained(
+-        args.checkpoint, transformer_dir=args.transformer, load_vision=bool(images)
+-    )
+-    result = pipe(
+-        args.prompt,
+-        duration_seconds=args.duration,
+-        aspect=tuple(args.aspect),
+-        num_inference_steps=args.steps,
+-        seed=args.seed,
+-        images=images,
+-        keyframe_anchors=anchors,
+-        height=args.height,
+-        width=args.width,
+-        drop_adaln=not args.keep_adaln,
++        args.checkpoint, transformer_dir=args.transformer, load_vision=bool(images),
++        load_text_encoder=resume is None,
+     )
++    try:
++        result = pipe(
++            args.prompt,
++            duration_seconds=args.duration,
++            aspect=tuple(args.aspect),
++            num_inference_steps=args.steps,
++            seed=args.seed,
++            images=images,
++            keyframe_anchors=anchors,
++            height=args.height,
++            width=args.width,
++            drop_adaln=not args.keep_adaln,
++            state=state,
++            resume=resume,
++            should_stop=lambda: bool(stop_asked),
++        )
++    except Paused as paused:
++        print(f"paused after step {paused.done}/{paused.total}", flush=True)
++        return PAUSE_EXIT
+ 
+     output = Path(args.output)
+     try:

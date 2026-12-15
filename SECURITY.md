@@ -28,6 +28,7 @@ result, or 48 hours after it finished, whichever comes first.**
 | Stage | On the host's disk | Readable by |
 |---|---|---|
 | Queued / running | prompt and uploaded images as plain files in a private folder | the host's user account (the worker must read them to generate) |
+| Running, video only | also `resume/`: the clip's unfinished rows after its last finished step and the prompt's embeddings, so it can step aside for someone's chat and carry on (2026-12-15) | the host's user account; deleted (not sealed) when the job ends. A service restart mid-job keeps it, so the re-queued job carries on |
 | Finished (done, failed, cancelled) | everything sealed as `*.sealed`; only metadata in the clear | only the key that created the job |
 | 1 h after your first download, or 48 h after finishing | folder deleted | no one |
 

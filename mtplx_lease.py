@@ -15,6 +15,13 @@ for the budget, a bad key) fails the job instead of letting it run unleased
 wants any more (M13); `held=True` registers memory the caller already occupies
 (granted at once, no eviction; ComfyUI growing mid-job, M7).
 
+`pausable=True` (the video service, 2026-12-15): the holder can stop its job and carry on later,
+and says when that would be acceptable with set_pausable(). While it holds the lease its
+heartbeat waits on the router (GET ...?wait=&reclaim=1), so when a chat needs the memory the
+router's request reaches on_release_request within moments; the holder stops the job, calls
+release() and queues a new lease. `forced` is True when the router granted the lease over a
+chat (it had waited its turn): the holder should make progress before it says it may pause.
+
     lease = MemoryLease("video", 85)
     if not lease.acquire():          # waited too long for memory
         ...fail the job...
@@ -56,15 +63,19 @@ HEARTBEAT_S = 20.0
 class MemoryLease:
     def __init__(self, name: str, gb: float, router_url: str = ROUTER_URL,
                  wait_timeout_s: float = 3600.0, heartbeat_s: float = HEARTBEAT_S,
-                 held: bool = False, cancelled=None) -> None:
+                 held: bool = False, cancelled=None, pausable: bool = False) -> None:
         self.name = name
         self.gb = gb
         self.held = held
+        self.pausable = pausable             # the holder may be asked to pause its job
+        self._pause_ok = False               # what it last told the router (set_pausable)
+        self.forced = False                  # granted over a chat (see the module doc)
         self.cancelled = cancelled
         self.heartbeat_s = heartbeat_s
         # Called (in the heartbeat thread) when the router asks an IDLE lease to hand its memory
-        # back because something else is waiting. The callback should free the memory and then
-        # call release(). Only leases that called set_idle(True) are ever asked.
+        # back because something else is waiting, or a pausable one to pause because a chat
+        # needs the memory. The callback should free the memory and then call release(). Only
+        # leases that called set_idle(True) or set_pausable(True) are ever asked.
         self.on_release_request = None
         self.url = router_url.rstrip("/")
         self.wait_timeout_s = wait_timeout_s
@@ -144,7 +155,7 @@ class MemoryLease:
             try:
                 info = self._call("POST", "/router/lease",
                                   {"name": self.name, "gb": self.gb, "held": self.held,
-                                   "client": f"{self.name}-service"})
+                                   "pausable": False, "client": f"{self.name}-service"})
                 break
             except urllib.error.HTTPError as exc:
                 if 400 <= exc.code < 500:
@@ -200,7 +211,9 @@ class MemoryLease:
             if info.get("status") != "granted":
                 # An old router (or an error) answered at once: wait out the rest of POLL_S.
                 self._stop.wait(max(0.0, POLL_S - (time.monotonic() - asked)))
-        log.info("%s: memory lease granted (%.0f GB)", self.name, self.gb)
+        self.forced = bool(info.get("forced"))
+        log.info("%s: memory lease granted (%.0f GB%s)", self.name, self.gb,
+                 ", over a chat that waited" if self.forced else "")
         self._start_beat()
         return True
 
@@ -213,45 +226,82 @@ class MemoryLease:
         except (urllib.error.URLError, OSError):
             pass
 
+    def set_pausable(self, ok: bool) -> None:
+        """Tell the router whether the job may be paused now (pausable leases only)."""
+        if not self.pausable:
+            return
+        self._pause_ok = bool(ok)
+        if not self.lease_id:
+            return
+        try:
+            self._call("POST", f"/router/lease/{self.lease_id}/pausable", {"pausable": bool(ok)})
+        except (urllib.error.URLError, OSError):
+            pass
+
     def _heartbeat(self) -> None:
+        if self.pausable:
+            # Wait on the router instead of sleeping, so a pause request arrives at once. A
+            # reply that came back early without one (an older router answers at once) waits
+            # out the heartbeat interval, so this never spins.
+            while not self._stop.is_set():
+                began = time.monotonic()
+                try:
+                    asked = self._beat_once(wait_s=WAIT_S)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("%s: lease heartbeat: %r", self.name, exc)
+                    asked = False
+                spent = time.monotonic() - began
+                pause = 2.0 if asked else (self.heartbeat_s - spent if spent < WAIT_S - 5 else 0.0)
+                if pause > 0 and self._stop.wait(pause):
+                    return
+            return
         while not self._stop.wait(self.heartbeat_s):
             try:
                 self._beat_once()
             except Exception as exc:  # noqa: BLE001 — one bad reply must not end the beat
                 log.warning("%s: lease heartbeat: %r", self.name, exc)
 
-    def _beat_once(self) -> None:
+    def _beat_once(self, wait_s: float = 0.0) -> bool:
+        """One poll. True if the router asked for the memory back (and the callback ran)."""
         try:
             if not self.lease_id:            # running without: register as held once it can
                 raise urllib.error.HTTPError("", 404, "no lease yet", None, None)
-            info = self._call("GET", f"/router/lease/{self.lease_id}")
+            if wait_s > 0:
+                info = self._call("GET", f"/router/lease/{self.lease_id}?wait={wait_s:g}&reclaim=1",
+                                  timeout=wait_s + 10)
+            else:
+                info = self._call("GET", f"/router/lease/{self.lease_id}")
             if info.get("release_requested") and callable(self.on_release_request):
                 try:
                     self.on_release_request()
                 except Exception:  # noqa: BLE001 — a failing callback must not kill the beat
                     log.exception("%s: release callback failed", self.name)
+                return True
+            return False
         except urllib.error.HTTPError as exc:
-            if exc.code != 404:
-                return
+            if exc.code != 404 or self._stop.is_set():   # released meanwhile: nothing to keep
+                return False
             # router restarted (or we ran without): register as held
             try:
                 info = self._call("POST", "/router/lease",
                                   {"name": self.name, "gb": self.gb, "held": True,
+                                   "pausable": self._pause_ok,
                                    "client": f"{self.name}-service"})
             except (urllib.error.URLError, OSError):
-                return
+                return False
             with self._lk:
                 if not self._stop.is_set():
                     self.lease_id = info.get("lease_id")
-                    return
+                    return False
             # released meanwhile: give back what was just registered
             if info.get("lease_id"):
                 try:
                     self._call("DELETE", f"/router/lease/{info['lease_id']}")
                 except (urllib.error.URLError, OSError):
                     pass
+            return False
         except (urllib.error.URLError, OSError):
-            pass
+            return False
 
     def release(self) -> None:
         """Never raises: the caller unlocks the MLX lock right after (review Q2)."""

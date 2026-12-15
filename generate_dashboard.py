@@ -290,6 +290,9 @@ sorted_hours = sorted(hourly_requests.keys())
 # one entry. ComfyUI kit jobs come from comfy-usage.jsonl, which the wrapper
 # (mtplx-comfy-mcp.py) writes per finished job since 2026-12-08; earlier ComfyUI
 # jobs have no owner on record anywhere and are not counted.
+# A video steps aside for a chat (2026-12-15): "job <id>: a chat needs the memory; pausing ..."
+# until "job <id>: memory is back after pause N ...". Those minutes are not its running time, and
+# the GPU spans (host_parts) leave them out.
 MEDIA_LOGS = (("media-image", "launchd-image.log"),
               ("media-video", "launchd-video.log"),
               ("media-3d", "launchd-3d.log"))
@@ -297,10 +300,13 @@ _JOB_QUEUED = _re.compile(r"^\S+ \S+ INFO job (\S+) queued at position \d+ "
                           r"\(key=(.*?)(?:, seed=\d+|, upscale x\S+)?\)\s*$")
 _JOB_DONE = _re.compile(r"^(\S+ \S+,\d+) INFO job (\S+): done \(.*, ([0-9.]+)s\)\s*$")
 _JOB_RUNNING = _re.compile(r"^(\S+ \S+,\d+) INFO job (\S+): (?:running|upscaling)")
+_JOB_PAUSE = _re.compile(r"^(\S+ \S+,\d+) INFO job (\S+): a chat needs the memory; pausing")
+_JOB_BACK = _re.compile(r"^(\S+ \S+,\d+) INFO job (\S+): memory is back after pause")
 _log_ts = lambda s: datetime.strptime(s, "%Y-%m-%d %H:%M:%S,%f").timestamp()
 media_jobs = []          # (entry, key name, finished epoch, seconds)
+media_spans = []         # (start, end, entry) while a job ran, pauses left out
 for _entry, _fname in MEDIA_LOGS:
-    _owner, _start = {}, {}
+    _owner, _start, _segs = {}, {}, {}
     try:
         _f = open(f"{LOG_DIR}/{_fname}", errors="replace")
     except OSError:
@@ -316,13 +322,28 @@ for _entry, _fname in MEDIA_LOGS:
             _m = _JOB_RUNNING.match(_line)
             if _m:
                 _start[_m.group(2)] = _log_ts(_m.group(1))
+                _segs[_m.group(2)] = []
+                continue
+            _m = _JOB_PAUSE.match(_line)
+            if _m:
+                _t0 = _start.pop(_m.group(2), None)
+                if _t0 is not None:
+                    _segs.setdefault(_m.group(2), []).append((_t0, _log_ts(_m.group(1))))
+                continue
+            _m = _JOB_BACK.match(_line)
+            if _m:
+                _start[_m.group(2)] = _log_ts(_m.group(1))
                 continue
             _m = _JOB_DONE.match(_line)
             if _m and _m.group(2) in _owner:
                 _t = _log_ts(_m.group(1))
                 _t0 = _start.pop(_m.group(2), None)
-                _secs = _t - _t0 if _t0 is not None else float(_m.group(3))
+                _seg = _segs.pop(_m.group(2), [])
+                if _t0 is not None:
+                    _seg.append((_t0, _t))
+                _secs = sum(b - a for a, b in _seg) if _seg else float(_m.group(3))
                 media_jobs.append((_entry, merge_key(_owner.pop(_m.group(2))), _t, _secs))
+                media_spans.extend((a, b, _entry) for a, b in (_seg or [(_t - _secs, _t)]))
 try:
     with open(f"{LOG_DIR}/comfy-usage.jsonl") as _f:
         for _line in _f:
@@ -334,6 +355,8 @@ try:
                 media_jobs.append(("media-comfy", merge_key(_r["owner"]),
                                    float(_r.get("ts") or 0),
                                    float(_r.get("run_s") or 0)))
+                media_spans.append((media_jobs[-1][2] - media_jobs[-1][3], media_jobs[-1][2],
+                                    "media-comfy"))
 except OSError:
     pass
 # Studio (mtplx-studio.py) writes one line per finished job the same way, since 2026-12-14.
@@ -347,6 +370,8 @@ try:
             if _r.get("status") == "done" and _r.get("owner"):
                 media_jobs.append(("media-studio", merge_key(_r["owner"]),
                                    float(_r.get("ts") or 0), float(_r.get("run_s") or 0)))
+                media_spans.append((media_jobs[-1][2] - media_jobs[-1][3], media_jobs[-1][2],
+                                    "media-studio"))
 except OSError:
     pass
 
@@ -723,8 +748,7 @@ def host_parts(by_hour):
         if rs > 0 and dur > 0:
             w = _wait_of.get((r.get("seq"), rs)) or 0
             spans.append((rs + min(w, dur), rs + dur, record_provider(r)))
-    for _entry, _name, _t, _secs in media_jobs:
-        spans.append((_t - _secs, _t, _entry))
+    spans.extend(media_spans)
     events = sorted([(a, 1, k) for a, b, k in spans] + [(b, -1, k) for a, b, k in spans])
     active, ei = defaultdict(int), 0
     gpu_sum = defaultdict(lambda: defaultdict(float))
