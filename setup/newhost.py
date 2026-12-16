@@ -292,6 +292,10 @@ class Item:
 
 def build_items(plan: Plan) -> list:
     packs = [f"{m['org']}--{m['pack']}" for m in plan.models]
+    # A separate MTP head (conf MTP_DRAFTER, Gemma 4) lives next to the packs; the
+    # launcher merges it in at the first start, so a copied pack may already hold it.
+    packs += [d.replace("/", "--", 1) for d in sorted({m["conf"].get("MTP_DRAFTER", "")
+                                                        for m in plan.models} - {""})]
     packs += [f"{o}--{r}" for o, r in plan.unknown_links]
     items = [
         Item("models", MT / "models", "chat", 167, only=packs),
@@ -1071,6 +1075,15 @@ def download_all(plan: Plan, items: list, only_missing_jobs=None) -> None:
                     out = out_of(["/bin/sh", "-c", f"cd {shlex.quote(str(d))} && "
                                   "shasum -a 256 *.safetensors"])
                     (d / ".sha256").write_text(out + "\n")
+            drafter = m["conf"].get("MTP_DRAFTER", "")
+            if drafter:
+                dd = MT / "models" / drafter.replace("/", "--", 1)
+                log(f"  MTP head for {m['key']}: {drafter}")
+                # The launcher merges it only once .sha256 shows the download is whole.
+                if hf_download(drafter, dd) and safetensors_ok(dd) and not (dd / ".sha256").exists():
+                    out = out_of(["/bin/sh", "-c", f"cd {shlex.quote(str(dd))} && "
+                                  "shasum -a 256 *.safetensors"])
+                    (dd / ".sha256").write_text(out + "\n")
         for org, repo in plan.unknown_links:
             hf_download(f"{org}/{repo}", MT / "models" / f"{org}--{repo}")
     if want("h3-image-mlx"):

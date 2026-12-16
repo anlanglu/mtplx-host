@@ -3,6 +3,7 @@
     "inkling": "unrestricted",
     "qwen4ou8": "restricted",
     "qwen48": "unrestricted",
+    "gemma4u": "restricted",
     "image": "restricted",
     "video": "restricted",
     "3d": "restricted",

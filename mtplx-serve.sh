@@ -58,6 +58,10 @@ OMLX_MEMORY_GUARD_GB=
 #   MTP             omlx only: yes|no, multi-token prediction (needs MTP heads
 #                   in the pack); unset leaves oMLX's own setting unchanged
 MTP=
+#   MTP_DRAFTER     omlx only: Hugging Face org/repo of a separate MTP head
+#                   (Gemma 4's "-assistant" checkpoints), downloaded to
+#                   ~/.mtplx/models/<org>--<repo>; merged into the pack once
+MTP_DRAFTER=
 
 # Size cap for oMLX's prompt cache on disk (~/.omlx/cache). Every oMLX model
 # shares that folder and one size budget, so this is set here for all of them,
@@ -429,8 +433,35 @@ PY
       #    it off unless asked, even for packs that ship MTP heads (the
       #    "-mtp" Qwen4 builds). Written both ways so the conf, not a toggle
       #    once flipped in oMLX's admin page, decides; unset leaves it alone.
+      # Gemma 4 keeps its MTP head in a separate "-assistant" checkpoint (conf
+      # MTP_DRAFTER). oMLX's own combine step (the one its oQ export runs)
+      # merges it into the pack once: model-mtp.safetensors under
+      # language_model.mtp.* plus text_config.mtp_assistant_config, after
+      # which mtp_enabled runs it through the batched MTP path. It needs
+      # oMLX's Python (mlx), not the system one. If the merge can't happen,
+      # MTP is switched off for this start rather than failing the load.
+      OMLX_MTP_EFF="${MTP:-}"
+      if [ "$OMLX_MTP_EFF" = yes ] && [ -n "$MTP_DRAFTER" ] && [ ! -f "$MODEL_PATH/model-mtp.safetensors" ]; then
+        DRAFTER_PATH="$HOME/.mtplx/models/${MTP_DRAFTER/\//--}"
+        OMLX_BIN="$(command -v omlx || true)"
+        OMLX_PY="${OMLX_BIN%/bin/omlx}/opt/omlx/libexec/bin/python3"
+        if [ ! -f "$DRAFTER_PATH/config.json" ] || [ ! -f "$DRAFTER_PATH/.sha256" ]; then
+          echo "MTP drafter $MTP_DRAFTER is not downloaded ($DRAFTER_PATH); serving without MTP" >&2
+          OMLX_MTP_EFF=no
+        elif [ ! -x "$OMLX_PY" ]; then
+          echo "oMLX's Python not found ($OMLX_PY); serving without MTP" >&2
+          OMLX_MTP_EFF=no
+        elif "$OMLX_PY" -c 'import sys; from omlx.oq import combine_gemma4_assistant_mtp as c; c(sys.argv[1], sys.argv[2])' \
+            "$MODEL_PATH" "$DRAFTER_PATH" >>"$LOG" 2>&1; then
+          echo "Merged the MTP drafter $MTP_DRAFTER into $PACK"
+        else
+          rm -f "$MODEL_PATH/model-mtp.safetensors"
+          echo "Could not merge the MTP drafter $MTP_DRAFTER (see $LOG); serving without MTP" >&2
+          OMLX_MTP_EFF=no
+        fi
+      fi
       OMLX_MODEL_ID="$PACK" OMLX_ALIAS="$MODEL_ID" OMLX_TRUST="${TRUST_REMOTE_CODE:-no}" \
-      OMLX_MTP="${MTP:-}" python3 - <<'PY' || true
+      OMLX_MTP="$OMLX_MTP_EFF" python3 - <<'PY' || true
 import json, os, pathlib, sys
 p = pathlib.Path(os.environ["HOME"]) / ".omlx" / "model_settings.json"
 try:
