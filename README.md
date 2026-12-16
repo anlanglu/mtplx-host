@@ -13,6 +13,7 @@ so only prompts and token streams cross the wire (~1.2 MB/s upload).
 | `mtplx-inkling` | Inkling 2 Mini | 6 GB |
 | `mtplx-qwen48` | Qwen4 35B-A3B 8-bit *(unrestricted: every key; the default)* | 6 GB |
 | `mtplx-qwen4ou8` | Qwen4 35B-A3B OpenUncensored 8-bit *(restricted)* | 6 GB |
+| `mtplx-gemma4u` | Gemma 4 26B-A4B Uncensored, bf16 *(restricted)* | none |
 
 **The 6-bit Qwen4 packs were retired 2026-12-14** (owner: "retire both of the 6 bit models
 ... make qwen48 default. keep the 6 bit model files on the host though. we can come back to
@@ -200,6 +201,28 @@ Python files are byte-identical to the other three packs'. Benchmarked 2026-12-1
 every needle found to 520k, 138 tok/s on prose with MTP; window 458752, BASE 69, KV 48.
 **Since 2026-12-14 the two oQ6e packs (the first two above) are retired** (see the Models
 table): qwen48 is the default model and qwen4ou8 the OpenUncensored one.
+
+**Gemma 4 26B-A4B Uncensored** (`gemma4u`, added 2026-12-16; owner: an uncensored Gemma 4, "is
+there any chance of running full 16B instead of the quantized model?", then this repo) is
+`llmfan46/gemma-4-26B-A4B-it-ultra-uncensored-heretic`: Google's Gemma 4 26B-A4B with refusals
+ablated by Heretic (only `attn.o_proj` in layers 11-22), at **full bf16 precision, not quantized**
+(51.6 GB, two shards, Hugging Face layout; oMLX's mlx-vlm sanitizes the names at load). Port 8015,
+conf `gemma4u.conf`, class `restricted`, oMLX engine, no Python in the repo (no
+`trust_remote_code`). A MoE with 3.8B of 25.2B parameters active per word; 5 of its 30 layers are
+full attention, the rest a 1024-token sliding window. Text and images in, tool calls, thinking off
+by default. Downloaded by `~/.mtplx/g4u-fetch.sh` (every LFS file checked against Hugging Face's
+sha256). **MTP:** Gemma 4 ships its multi-token-prediction head separately
+(`google/gemma-4-26B-A4B-it-assistant`, 0.84 GB); conf key `MTP_DRAFTER` makes the launcher merge
+it into the pack once with oMLX's own `omlx.oq.combine_gemma4_assistant_mtp` (writes
+`model-mtp.safetensors` and `text_config.mtp_assistant_config`), so `MTP=yes` runs it through
+oMLX's batched MTP path with the prompt caches intact; without the drafter or oMLX's Python it
+starts without MTP. Benchmarked 2026-12-16 (`results/M5Max-128GB/gemma4u{,_mtpoff}.json`): 53.7 GB
+loaded, every planted code found to 250k, peak 73.6 GB at 250k, cold prefill 248 s at 250k; conf
+window 262144 (the model's own), BASE 58.5, KV 64, guard 80. MTP on vs off: prose 64 vs 55 tok/s,
+predictable text 137 vs 57, after a 30k prompt 69 vs 26, four short requests 38 vs 30 tok/s in
+total (unlike the Qwen4 packs, MTP wins under concurrency too); 62-68% of drafts accepted on
+prose. It writes prose at about half qwen48's speed (bf16 weights: twice the bytes per word).
+Through the router: the vision test, a tool call and its result turn passed.
 
 ### Image generation (host-side job service)
 
@@ -814,8 +837,8 @@ deprecated` is refused, and a hand-edited grant containing it is ignored).
 New models should be added to `testing` or `restricted` with `model set`. Key grants live
 in `~/.mtplx/router-keys.json` (`classes` per key entry; keys without a
 grant default to `unrestricted` + `testing`). The admin key and `--no-auth`
-bypass class gating. As of 2026-12-14: `qwen48`, `inkling` unrestricted; `qwen4ou8`, image,
-video, 3D, comfy restricted. `deprecated` is only for the few days
+bypass class gating. As of 2026-12-16: `qwen48`, `inkling` unrestricted; `qwen4ou8`, `gemma4u`,
+image, video, 3D, comfy restricted. `deprecated` is only for the few days
 before a retired model is removed. Run `./mtplx-router.sh model list` for the current
 assignment (the live `~/.mtplx/model-classes.json` is not in git).
 
@@ -1148,7 +1171,9 @@ What the Usage tab counts (2026-12-08):
   keys, counted as Admin). Add future alias names there.
 - **Colours** are the dataviz reference palette's dark slots in its tested
   order, given out in one fixed stacking order: qwen48 orange (qwen4's, which it
-  took over when the 6-bit packs were retired), qwen4ou8 aqua, inkling yellow, images magenta, video green, 3D violet,
+  took over when the 6-bit packs were retired), qwen4ou8 aqua, gemma4u Studio's blue in diagonal stripes (a ninth
+  series gets no new hue; validated between qwen4ou8 and inkling 2026-12-16; gauges use the solid blue),
+  inkling yellow, images magenta, video green, 3D violet,
   ComfyUI red, Studio blue (the slot qwen4ou freed; validated 2026-12-14), retired grey (`app.css`, `CHAT_ORDER` / `modelOrder` in
   `usage.js`). Neighbours pass the colour-blind and normal-vision checks
   against the card surface; a new model or colour means re-running the

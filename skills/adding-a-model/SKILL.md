@@ -38,9 +38,9 @@ every 10 minutes. Host shell: `mtplx` and `brew` are not on the SSH PATH —
 
 Allocate the next free port above the media services. In use:
 8003 inkling, 8005 video service, 8006 image service, 8009 3D service, 8012 qwen4ou8,
-8014 qwen48, 8100 router, 8199 static site. Ports of removed models (8000-8002, 8004, 8007,
+8014 qwen48, 8015 gemma4u, 8100 router, 8199 static site. Ports of removed models (8000-8002, 8004, 8007,
 8008 qwen4 and 8011 qwen4ou since 2026-12-14, 8010, 8013) are not reused, so old logs
-(`request-log-<port>.jsonl`) never mix two models. Next free: **8015+**.
+(`request-log-<port>.jsonl`) never mix two models. Next free: **8016+**.
 (`setup/newhost.py` starter confs also count up from 8013, skipping ports in use.)
 Verify on the host: `lsof -iTCP:<port> -sTCP:LISTEN`.
 

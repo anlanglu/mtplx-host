@@ -47,6 +47,18 @@
   "retrieval_ok_up_to": 247140,
   "slowest_prefill_tok_s": 1596.0
  },
+ "gemma4u": {
+  "idle_gb": 54.44,
+  "base_gb": 58.5,
+  "kv_kib": 64,
+  "kv_kib_raw": 70.3,
+  "context": 262144,
+  "full_reserve_gb": 77.7,
+  "limited_by": "ladder top",
+  "tested_up_to": 250000,
+  "retrieval_ok_up_to": 253617,
+  "slowest_prefill_tok_s": 991.0
+ },
  "inkling": {
   "idle_gb": 21.74,
   "base_gb": 33.0,
