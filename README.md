@@ -259,13 +259,14 @@ drafts and edits; low seed-to-seed variety):
   `reference_base64` / `reference_handle`, optional `question` (replaces the default rubric),
   optional `model`. Reply `{model, review, truncated, cached?}`. Not a queue job: no MLX lock
   or lease; the router queues the one chat turn itself (600 s timeout, which covers a cold load).
-  - **Models.** Only vision models that passed the host check (2026-12-06: colours of two
-    halves, reading "HOTEL 42", a small yellow circle; `benchmark/vision_check.py`): Qwen4
-    OpenUncensored (56 GB, the default chat model), Qwen4 (58 GB), Qwen4 OpenUncensored 8-bit
-    (68 GB); `REVIEW_MODELS` in `mtplx-image-service.py`. Without `model`, the service uses one
-    that is **already loaded** (no load, no eviction; usually the caller's own chat model), else
-    one that is loading, else the **smallest**. Add a model only after it passes the same check
-    (`python3 benchmark/vision_check.py <model id>` on the host: one image, one-line answer).
+  - **Models.** Only vision models that passed the host check (2026-12-06: colours of two halves,
+    reading "HOTEL 42", a small yellow circle; `benchmark/vision_check.py`): Qwen4 8-bit (69 GB,
+    the default chat model), Qwen4 OpenUncensored 8-bit (68 GB) and Gemma 4 26B-A4B Uncensored
+    (58.5 GB, since 2026-12-16); `REVIEW_MODELS` in `mtplx-image-service.py`. Without `model`, the
+    service uses one that is **already loaded** (no load, no eviction; usually the caller's own
+    chat model), else one that is loading, else the first in the list (Qwen4 8-bit). Add a model
+    only after it passes the same check (`python3 benchmark/vision_check.py <model id>` on the
+    host: one image, one-line answer).
   - **Handles.** `job:<id>/<file>` / `upload:<id>/<file>` are the caller's own ComfyUI kit
     results or uploads, opened with the caller's key from `~/.mtplx/comfy-jobs` (someone
     else's handle is a 404), so an agent reviews a ComfyUI result without downloading it.
@@ -279,7 +280,7 @@ drafts and edits; low seed-to-seed variety):
   - **Nothing is stored:** images and the reply exist in memory for the request (and the reply
     in the 10-minute cache); no file is written.
   - Client: the image plugin's `review_image` tool (a path or a handle). Test without a model:
-    `benchmark/review_e2e.py` (13 checks; fake router, real handler, real sealed ComfyUI file).
+    `benchmark/review_e2e.py` (15 checks; fake router, real handler, real sealed ComfyUI file).
 - `GET /v1/capabilities` — open: models and their parameter ranges
   (`model_options`), dimension bounds/steps, prompt and reference limits,
   `cancel: true` (what old services report as `false` or 404)
