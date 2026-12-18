@@ -110,7 +110,7 @@ def _public_url() -> str:
 STEPS = {
     "transcribe": (".venv", 7, 1800),           # Parakeet 4.9 GB, Whisper fp16 3.3 GB
     "speakers": (".venv-pyannote", 8, 1800),    # pyannote on MPS 5.4 GB
-    "speak": (".venv", 20, 900),                # Qwen3-TTS 17-19 GB footprint (MLX cache; cap it later)
+    "speak": (".venv", 12, 900),                # Qwen3-TTS 7.3-9.4 GB with the engine's cache cap and chunked decode (2026-12-18)
     "make_sound": (".venv", 12, 600),           # SA3 small 3.5-4.0, medium 9.4 GB
     "make_music": (".venv-ace", 30, 1200),      # ACE-Step turbo + 1.7B planner
     "read_text": (".venv", 5, 1200),            # PaddleOCR-VL 2.9 GB; Apple Vision 0.2 GB
@@ -650,7 +650,7 @@ def tool_defs() -> list:
                            "voice": {"type": "string", "description": "Optional: the voice to use, in words "
                                      "(e.g. 'a calm older man with a slight British accent')."},
                            "reference_audio": {"type": "string", "description": "Optional: a recording of the "
-                                               "voice to copy (3-20 s). " + FILE_DESC},
+                                               "voice to copy (3-20 s; only the first 30 s are used). " + FILE_DESC},
                            "reference_text": {"type": "string", "description": "Optional: what is said in the "
                                               "reference recording."},
                            "language": {"type": "string", "description": "Optional: the language of the text."},

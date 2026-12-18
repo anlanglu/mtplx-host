@@ -44,12 +44,44 @@ class StepError(Exception):
     pass
 
 
-def run(argv, timeout=1800):
+def run(argv, timeout=1800, name=None):
     p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
     if p.returncode:
         tail = (p.stderr or p.stdout or "").strip().splitlines()[-6:]
-        raise StepError("%s failed: %s" % (Path(argv[0]).name if argv[0] != PY else argv[2], " | ".join(tail)[-600:]))
+        name = name or (Path(argv[0]).name if argv[0] != PY else argv[2])
+        raise StepError("%s failed: %s" % (name, " | ".join(tail)[-600:]))
     return p.stdout
+
+
+# Qwen3-TTS runs through mlx-audio's own command line with two memory fixes (2026-12-18, measured with
+# ~/.mtplx/studio/tts_mem.py and tts_mem3.py; STUDIO.md, "Known limits"):
+# - MLX's buffer cache is capped. Uncapped, MLX keeps freed buffers for reuse: a 26 s line peaked at
+#   18-20 GB with 7-8 GB in use.
+# - The audio decoder evaluates one 300-token chunk (24 s) at a time. mlx-audio's chunked_decode builds every
+#   chunk lazily and evaluates them together, so a 5,000-character text (~6 minutes of speech) had 20 GB in
+#   use and peaked at 75 GB (97 GB with the plain voice). Same chunks, same left context, so the audio is
+#   the same.
+# With both, every case peaked at 7.3-9.4 GB; the lease in mtplx-studio.py STEPS is 12. Check the patch
+# after upgrading mlx-audio (the assert stops a run if chunked_decode is gone).
+TTS_CACHE_BYTES = 1 << 30
+REF_MAX_S = 30                  # a reference voice: the first 30 s (the tool asks for 3-20 s)
+TTS_RUN = ("import sys, runpy, mlx.core as mx\n"
+           "mx.set_cache_limit(int(sys.argv[1]))\n"
+           "from mlx_audio.tts.models.qwen3_tts import speech_tokenizer as st\n"
+           "def chunked_decode(self, codes, chunk_size=300, left_context_size=25):\n"
+           "    wavs, start = [], 0\n"
+           "    while start < codes.shape[-1]:\n"
+           "        end = min(start + chunk_size, codes.shape[-1])\n"
+           "        ctx = left_context_size if start - left_context_size > 0 else start\n"
+           "        w = self(codes[..., start - ctx:end])[..., ctx * self.total_upsample:]\n"
+           "        mx.eval(w)\n"
+           "        wavs.append(w)\n"
+           "        start = end\n"
+           "    return mx.concatenate(wavs, axis=-1)\n"
+           "assert hasattr(st.Qwen3TTSSpeechTokenizerDecoder, 'chunked_decode'), 'mlx-audio changed: check the patch'\n"
+           "st.Qwen3TTSSpeechTokenizerDecoder.chunked_decode = chunked_decode\n"
+           "sys.argv = ['mlx_audio.tts.generate'] + sys.argv[2:]\n"
+           "runpy.run_module('mlx_audio.tts.generate', run_name='__main__', alter_sys=True)\n")
 
 
 def seconds(path):
@@ -70,8 +102,9 @@ def finish_audio(raw: Path, out_dir: Path, stem: str) -> list:
     return [wav.name, mp3.name]
 
 
-def to_wav16k(src: Path, dst: Path) -> Path:
-    run([FF, "-y", "-loglevel", "error", "-i", str(src), "-vn", "-ar", "16000", "-ac", "1", str(dst)])
+def to_wav16k(src: Path, dst: Path, limit_s=None) -> Path:
+    run([FF, "-y", "-loglevel", "error", "-i", str(src), "-vn", "-ar", "16000", "-ac", "1"]
+        + (["-t", str(limit_s)] if limit_s else []) + [str(dst)])
     return dst
 
 
@@ -156,14 +189,22 @@ def step_speak(p, job, work, out):
     else:
         model, extra = "Qwen3-TTS-12Hz-0.6B-Base-8bit", []
         if ref:
-            extra = ["--ref_audio", str(to_wav16k(work / "in" / ref, work / "ref.wav"))]
-            if p.get("reference_text"):
+            # the model takes the whole reference as its prompt: only its first REF_MAX_S are used, and a
+            # transcript of a longer recording no longer matches, so then Whisper transcribes the part used
+            src = work / "in" / ref
+            whole = (seconds(src) or 0) <= REF_MAX_S
+            extra = ["--ref_audio", str(to_wav16k(src, work / "ref.wav", REF_MAX_S))]
+            if p.get("reference_text") and whole:
                 extra += ["--ref_text", str(p["reference_text"])]
+            else:
+                # mlx-audio transcribes the reference itself; its default is a Hub id, which can't be
+                # fetched with HF_HUB_OFFLINE (a reference voice without its text used to fail): use our copy
+                extra += ["--stt_model", str(MODELS / "whisper-large-v3-turbo-asr-fp16")]
     if p.get("language"):
         extra += ["--lang_code", str(p["language"])]
     tts = work / "tts"
-    run([PY, "-m", "mlx_audio.tts.generate", "--model", str(MODELS / model), "--text", text,
-         "--output_path", str(tts), "--file_prefix", "speech", "--join_audio"] + extra)
+    run([PY, "-c", TTS_RUN, str(TTS_CACHE_BYTES), "--model", str(MODELS / model), "--text", text,
+         "--output_path", str(tts), "--file_prefix", "speech", "--join_audio"] + extra, name="mlx_audio.tts.generate")
     raw = next(iter(sorted(tts.rglob("*.wav"))), None)
     if raw is None:
         raise StepError("the speech model wrote no audio")

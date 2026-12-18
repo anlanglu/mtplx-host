@@ -34,7 +34,7 @@ from `fetch_output` (audio and images up to 8 MB). Everything is deleted 48 hour
   `/studio` → `127.0.0.1:8204`). One worker runs jobs in order. Logs: `~/.mtplx/logs/studio.log`; one line
   per finished job in `~/.mtplx/logs/studio-usage.jsonl`.
 - Each engine step runs as `<venv>/bin/python mtplx_studio_engine.py <step> <job dir>` and holds a router
-  memory lease ("studio") only for that step. Leases (GB): transcribe 7, speakers 8, speak 20, make_sound
+  memory lease ("studio") only for that step. Leases (GB): transcribe 7, speakers 8, speak 12, make_sound
   12, make_music 30, read_text 5, frames 7, interpolate 12 (the `STEPS` table; measured 2026-12-14, never
   lower one on a single measurement). Studio does not take the MLX generation lock.
 - `look_at_video` sends 8 frames (ffmpeg) and the transcript to qwen48 through the router with the
@@ -62,8 +62,17 @@ from `fetch_output` (audio and images up to 8 MB). Everything is deleted 48 hour
 
 - Speaker labels are best with Parakeet's word timings; Whisper's (other languages) are rougher.
 - Apple Vision reads tables column by column; use `engine: paddle` for tables.
-- `speak` peaks at ~19 GB because MLX's buffer cache grows; the lease covers it. Capping the cache would
-  let the lease shrink.
+- `speak` memory (fixed 2026-12-18): the engine caps MLX's buffer cache at 1 GB and decodes the audio one
+  24 s chunk at a time (`TTS_RUN` in `mtplx_studio_engine.py`, a patch of mlx-audio 0.6.10's
+  `chunked_decode`: check it after an upgrade). Before, MLX kept every freed buffer and mlx-audio
+  evaluated all chunks together: a 26 s line peaked at 18-20 GB and a 5,000-character text at 75 GB
+  (described voice) and 97 GB (plain voice), all under a 20 GB lease. Now every case peaks at 7.3-9.4 GB
+  (lease 12), and runs as fast or faster. Measured with `~/.mtplx/studio/tts_mem.py` (the cap alone) and
+  `tts_mem3.py` (the engine itself, each result transcribed back with Parakeet: 7-8% word errors on short
+  lines as before; a single 5,000-character paragraph comes out at ~20% with or without the fix).
+- A reference voice uses its first 30 s. Without a transcript (or with the transcript of a longer
+  recording) the local Whisper copy transcribes the part used; before, mlx-audio's default was a Hub id,
+  which can't be fetched offline, so a reference without its text failed.
 - Not built yet: keeping an engine loaded between back-to-back jobs, Foley sound for videos (licence:
   no EU/UK/South Korea), MiniMax Music 3 (licence: safeguards for hosted use), a photo-library index (that
   belongs on each person's home base, not the shared host).
