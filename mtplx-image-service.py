@@ -110,13 +110,16 @@ CANCEL_RETENTION_S = 24 * 3600
 ROUTER_URL = "http://127.0.0.1:8100"
 # Vision models a review may use. Each passed the vision check on this host (colours of two
 # halves, reading "HOTEL 42", a small yellow circle; benchmark/vision_check.py): qwen4ou8 on
-# 2026-12-06, qwen48 through the router on 2026-12-14, gemma4u through the router on 2026-12-16.
+# 2026-12-06, qwen48 through the router on 2026-12-14, gemma4u through the router on 2026-12-16,
+# gemma4 (Gemma 4 31B) through the router on 2026-12-18.
 # qwen48 first: the default chat model since the 6-bit packs were retired (2026-12-14), so it is
-# usually already loaded; gemma4u is used when it is the one loaded, or when asked for by name.
+# usually already loaded; the Gemmas are used when one is the model loaded, or when asked for by
+# name (gemma4 is the slowest: a dense 31B at bf16).
 REVIEW_MODELS = (
     ("mtplx-qwen4-35b-a3b-8bit", 69.0),                  # qwen48 (the default chat model)
     ("mtplx-qwen4-35b-a3b-openuncensored-8bit", 68.0),   # qwen4ou8
     ("mtplx-gemma-4-26b-a4b-uncensored", 58.5),          # gemma4u (bf16)
+    ("mtplx-gemma-4-31b", 79.5),                         # gemma4 (dense, bf16)
 )
 REVIEW_MODEL_ALLOW = tuple(m for m, _ in REVIEW_MODELS)
 REVIEW_MODEL_DEFAULT = REVIEW_MODELS[0][0]   # when the router cannot be asked

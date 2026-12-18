@@ -79,6 +79,15 @@ st, out = review(alice, image_base64=B64, question="q5")
 check("gemma4u loaded alone is used", out.get("model") == THIRD, out)
 st, out = review(alice, image_base64=B64, question="q6", model=THIRD)
 check("gemma4u by name is allowed", st == 200 and out.get("model") == THIRD, (st, out))
+FOURTH = "mtplx-gemma-4-31b"   # gemma4, added 2026-12-18
+state["models"] = {"gemma4": {"model_id": FOURTH, "status": "ready"}}
+st, out = review(alice, image_base64=B64, question="q7")
+check("gemma4 loaded alone is used", out.get("model") == FOURTH, out)
+st, out = review(alice, image_base64=B64, question="q8", model=FOURTH)
+check("gemma4 by name is allowed", st == 200 and out.get("model") == FOURTH, (st, out))
+state["models"] = {}
+st, out = review(alice, image_base64=B64, question="q9")
+check("nothing loaded still -> the first, never the 31B", st == 200 and out["model"] == FIRST, out)
 st, out = review(alice, image_base64=B64, question="q4", model="mtplx-untested-model")
 check("an untested model is refused", st == 400, (st, out))
 
