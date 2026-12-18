@@ -1,0 +1,111 @@
+{
+ "key": "gemma4u",
+ "model_id": "mtplx-gemma-4-26b-a4b-uncensored",
+ "port": 8015,
+ "parallel": 4,
+ "config": {
+  "CONTEXT_WINDOW": "40000",
+  "KV_QUANT": "q8",
+  "BASE_GB": "58.5",
+  "KV_KIB": "64",
+  "PARALLEL": "4",
+  "MTP": "yes"
+ },
+ "overrides": {
+  "THINKING": "no"
+ },
+ "hardware": {
+  "type": "meta",
+  "ts": 1797608621.4042299,
+  "chip": "Apple M5 Max",
+  "model": "Mac17,10",
+  "cores_total": "18 (6 Super and 12 Performance)",
+  "gpu_cores": "40",
+  "ram_gb": 128,
+  "macos": "27.3",
+  "gpu_wired_limit_mb": 0,
+  "swap_total_gb": 7.0,
+  "disk_free_gb": 5167,
+  "sampler": {
+   "slow_s": 15.0,
+   "fast_s": 5.0
+  }
+ },
+ "tested_ctx_window": 40000,
+ "started": "2026-12-18 07:43:41",
+ "rungs": [
+  {
+   "peak_sampled_gb": 58.73,
+   "peak_phys_gb": 60.11,
+   "target": 1000,
+   "answer": "DWPU73",
+   "prompt_tokens": 936,
+   "ttft_s": 0.28,
+   "prefill_tok_s": 3314.0,
+   "decode_tok_s": null,
+   "needle_ok": true,
+   "peak_gb": 60.11,
+   "settled_gb": 54.44,
+   "swap_gb": 6.68
+  }
+ ],
+ "load_s": 9.1,
+ "start_rc": 0,
+ "footprint_loaded_gb": 53.75,
+ "seed": 1797608633,
+ "chars_per_token": 6.25,
+ "footprint_warm_gb": 54.44,
+ "raw_probe": {
+  "id": "chatcmpl-fa43cbc8",
+  "object": "chat.completion",
+  "created": 1797608637,
+  "model": "mtplx-gemma-4-26b-a4b-uncensored",
+  "choices": [
+   {
+    "index": 0,
+    "message": {
+     "role": "assistant",
+     "content": "pong"
+    },
+    "finish_reason": "stop"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 20,
+   "completion_tokens": 1,
+   "total_tokens": 21,
+   "input_tokens": 20,
+   "output_tokens": 1,
+   "prompt_tokens_details": {
+    "cached_tokens": 13
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   },
+   "time_to_first_token": 0.07,
+   "total_time": 0.1,
+   "prompt_eval_duration": 0.07,
+   "generation_duration": 0.04,
+   "prompt_tokens_per_second": 107.42,
+   "generation_tokens_per_second": 27.03
+  }
+ },
+ "decode_short": {
+  "completion_tokens": 320,
+  "decode_tok_s": 139.1,
+  "ttft_s": 0.07
+ },
+ "decode_prose": {
+  "runs_tok_s": [
+   67.5,
+   77.6,
+   66.3
+  ],
+  "median_tok_s": 67.5
+ },
+ "footprint_end_gb": 54.44,
+ "phys_footprint_peak_gb": 60.11,
+ "swap_start_gb": 6.68,
+ "swap_end_gb": 6.68,
+ "finished": "2026-12-18 07:44:18"
+}

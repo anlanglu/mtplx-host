@@ -48,7 +48,10 @@ def lstsq(pts):
 def load(host_dir, key, reasoner=False):
     """Rungs from every results file of one model, newest data wins per target."""
     rungs, base = {}, {}
-    for f in sorted(glob.glob(os.path.join(host_dir, f"{key}*.json"))):
+    # Only this model's files: <key>.json and <key>_<tag>.json (a bare "<key>*"
+    # would also read gemma4u*.json as gemma4's, qwen4ou8*.json as qwen4ou's).
+    files = glob.glob(os.path.join(host_dir, f"{key}.json")) + glob.glob(os.path.join(host_dir, f"{key}_*.json"))
+    for f in sorted(files):
         r = json.load(open(f))
         if f.endswith(f"{key}.json"):
             base = r

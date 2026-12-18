@@ -2,7 +2,7 @@
 
 ## Overview
 
-Four local models run on a 128 GB MacBook via a FIFO RAM queue/router
+Five local models run on a 128 GB MacBook via a FIFO RAM queue/router
 (port 8100), exposed over Tailscale. Each remote user runs their own OpenCode
 so only prompts and token streams cross the wire (~1.2 MB/s upload).
 
@@ -14,6 +14,7 @@ so only prompts and token streams cross the wire (~1.2 MB/s upload).
 | `mtplx-qwen48` | Qwen4 35B-A3B 8-bit *(unrestricted: every key; the default)* | 6 GB |
 | `mtplx-qwen4ou8` | Qwen4 35B-A3B OpenUncensored 8-bit *(restricted)* | 6 GB |
 | `mtplx-gemma4u` | Gemma 4 26B-A4B Uncensored, bf16 *(restricted)* | none |
+| `mtplx-gemma4` | Gemma 4 31B, dense, bf16 *(unrestricted)* | none |
 
 **The 6-bit Qwen4 packs were retired 2026-12-14** (owner: "retire both of the 6 bit models
 ... make qwen48 default. keep the 6 bit model files on the host though. we can come back to
@@ -225,7 +226,28 @@ window 262144 (the model's own), BASE 58.5, KV 64, guard 80. MTP on vs off: pros
 predictable text 137 vs 57, after a 30k prompt 69 vs 26, four short requests 38 vs 30 tok/s in
 total (unlike the Qwen4 packs, MTP wins under concurrency too); 62-68% of drafts accepted on
 prose. It writes prose at about half qwen48's speed (bf16 weights: twice the bytes per word).
-Through the router: the vision test, a tool call and its result turn passed.
+Through the router: the vision test, a tool call and its result turn passed. MTP draft depth
+(2026-12-18, `gemma4u_depth{2,4,def}.json`, one prose and one predictable run each): capping oMLX's
+adaptive depth (`mtp_adaptive_max_depth` in `~/.omlx/model_settings.json`; the default goes up to
+8) at 2 or 4 gave prose 73 vs 68 tok/s, inside the runs' own spread (64-88), and slowed predictable
+text (94 and 107 vs 139), so the default stays. On a MoE each drafted word wakes other experts, so
+a verify step costs several plain ones: that is why MTP gains little on its prose.
+
+**Gemma 4 31B** (`gemma4`, added 2026-12-18; owner: "a regular dense gemma4 model going. i want
+full 16 bit, and it doesnt have to be uncensored", then "it doesnt need to be restricted") is
+Google's own `google/gemma-4-31B-it` at bf16 (62.6 GB, two shards). Port 8016, conf
+`gemma4.conf`, class `unrestricted`, oMLX engine, MTP through the merged
+`google/gemma-4-31B-it-assistant` head (as gemma4u), `THINKING=yes`. Dense: every one of its ~31B
+parameters is read for each word, so it is the slowest model here (about 9 tok/s is the bandwidth
+limit at bf16 without MTP). 60 layers, 10 full attention, the rest a 1024-token sliding window;
+text and images in, tool calls. Benchmarked 2026-12-18 (`results/M5Max-128GB/gemma4{,_mtpoff}.json`):
+64.8 GB loaded, every planted code found to 128k, peak 78.1 GB at 1k with MTP (66.8 without) and
+88.8 GB at 128k, cold prefill 325-700 tok/s (274 s at 100k, 394 s at 128k); 160k was refused by
+oMLX's prefill guard. Conf window 98304 (the 100 GB budget: 131072 would reserve 103.4 GB), BASE
+79.5, KV 160, guard 95, so it runs alone. MTP pays off on a dense model: prose 23 vs 7.1 tok/s,
+predictable text 48 vs 7.2, after a 30k prompt 22 vs 4.4. By hand (2026-12-18, port 8016 behind a
+lease): pong, arithmetic with thinking on and off, the vision test, a tool call and its result
+turn, Chinese.
 
 ### Image generation (host-side job service)
 
@@ -841,7 +863,7 @@ deprecated` is refused, and a hand-edited grant containing it is ignored).
 New models should be added to `testing` or `restricted` with `model set`. Key grants live
 in `~/.mtplx/router-keys.json` (`classes` per key entry; keys without a
 grant default to `unrestricted` + `testing`). The admin key and `--no-auth`
-bypass class gating. As of 2026-12-16: `qwen48`, `inkling` unrestricted; `qwen4ou8`, `gemma4u`,
+bypass class gating. As of 2026-12-18: `qwen48`, `gemma4`, `inkling` unrestricted; `qwen4ou8`, `gemma4u`,
 image, video, 3D, comfy restricted. `deprecated` is only for the few days
 before a retired model is removed. Run `./mtplx-router.sh model list` for the current
 assignment (the live `~/.mtplx/model-classes.json` is not in git).
@@ -1175,8 +1197,10 @@ What the Usage tab counts (2026-12-08):
   keys, counted as Admin). Add future alias names there.
 - **Colours** are the dataviz reference palette's dark slots in its tested
   order, given out in one fixed stacking order: qwen48 orange (qwen4's, which it
-  took over when the 6-bit packs were retired), qwen4ou8 aqua, gemma4u Studio's blue in diagonal stripes (a ninth
-  series gets no new hue; validated between qwen4ou8 and inkling 2026-12-16; gauges use the solid blue),
+  took over when the 6-bit packs were retired), gemma4 3D's violet in 45° stripes (a tenth series; validated
+  between qwen48 and qwen4ou8 2026-12-18; gauges use the solid violet), qwen4ou8 aqua, gemma4u Studio's blue in
+  135° stripes (a ninth series gets no new hue; validated between qwen4ou8 and inkling 2026-12-16; gauges use the
+  solid blue),
   inkling yellow, images magenta, video green, 3D violet,
   ComfyUI red, Studio blue (the slot qwen4ou freed; validated 2026-12-14), retired grey (`app.css`, `CHAT_ORDER` / `modelOrder` in
   `usage.js`). Neighbours pass the colour-blind and normal-vision checks
