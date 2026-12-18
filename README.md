@@ -290,7 +290,9 @@ drafts and edits; low seed-to-seed variety):
   - **Models.** Only vision models that passed the host check (2026-12-06: colours of two halves,
     reading "HOTEL 42", a small yellow circle; `benchmark/vision_check.py`): Qwen4 8-bit (69 GB,
     the default chat model), Qwen4 OpenUncensored 8-bit (68 GB) and Gemma 4 26B-A4B Uncensored
-    (58.5 GB, since 2026-12-16); `REVIEW_MODELS` in `mtplx-image-service.py`. Without `model`, the
+    (58.5 GB, since 2026-12-16) and Gemma 4 31B (79.5 GB, since 2026-12-18); `REVIEW_MODELS` in
+    `mtplx_review.py` (since 2026-12-18 the review code lives there, shared with the ComfyUI
+    kit's `review_image` tool). Without `model`, the
     service uses one that is **already loaded** (no load, no eviction; usually the caller's own
     chat model), else one that is loading, else the first in the list (Qwen4 8-bit). Add a model
     only after it passes the same check (`python3 benchmark/vision_check.py <model id>` on the
@@ -308,7 +310,17 @@ drafts and edits; low seed-to-seed variety):
   - **Nothing is stored:** images and the reply exist in memory for the request (and the reply
     in the 10-minute cache); no file is written.
   - Client: the image plugin's `review_image` tool (a path or a handle). Test without a model:
-    `benchmark/review_e2e.py` (15 checks; fake router, real handler, real sealed ComfyUI file).
+    `benchmark/review_e2e.py` (18 checks; fake router, real handler, real sealed ComfyUI file).
+  - **The same review in the ComfyUI kit** (2026-12-18, owner: "Can we not add image review
+    equivalent to comfyui?"): the ComfyUI MCP server (`/comfy/mcp`) also serves `review_image`
+    (`mtplx_comfy_secure._review_tool`): `image` and optional `reference` are handles, plus
+    `question`, `model` and `timeout_s` (default 300, max 540, under the installer's 600 s tool
+    timeout for this server). It calls `mtplx_review.review` like the image service does (same
+    models, rubric, 10-minute answers, credit), gated by the `comfy` class instead of `image`,
+    and runs the router call on a worker thread so the kit's other tools keep answering. If the
+    answer isn't ready by `timeout_s`, the review carries on and the same call again joins it.
+    Clients see the tool after they reconnect (OpenCode: restart it); no installer change.
+    Tested in `benchmark/comfy/secure_e2e.py` (18 review checks, fake router).
 - `GET /v1/capabilities` — open: models and their parameter ranges
   (`model_options`), dimension bounds/steps, prompt and reference limits,
   `cancel: true` (what old services report as `false` or 404)
@@ -802,12 +814,15 @@ wrapper adds: a router key on every request (capability `comfy`, set its class i
 listings, admin-only process tools, **sealed results and settings** (`~/.mtplx/comfy-jobs/`,
 48 h / 1 h after download, same vault as image/video/3D), and downloads instead of host
 paths: `GET /comfy/v1/jobs/<id>[/files/<file>]`, `POST /comfy/v1/uploads`, the
-`fetch_output` tool, and the client plugin's `comfy_download` / `comfy_upload`. The wrapper
+`fetch_output` tool, and the client plugin's `comfy_download` / `comfy_upload`; and a
+`review_image` tool (a host vision model looks at one of your handles; see "Vision review"
+above). The wrapper
 refuses to start without the `cryptography` package (the kit's venv has it). Test it
 without a GPU or the router: `benchmark/comfy/secure_e2e.py` runs the real kit against a
 fake ComfyUI (`KIT=~/.mtplx/comfyui-kit-v3 <kit venv python> benchmark/comfy/secure_e2e.py
-<scratch dir> .` — 36 checks: sign-in, scoping, sealing, no plain leftovers, downloads,
-uploads, expiry).
+<scratch dir> .` — sign-in, scoping, sealing, no plain leftovers, downloads, uploads,
+review_image (against a fake router), expiry; 67 checks on 2026-12-18). Run it on the host from a
+scratch copy of the repo with `HOME` set to a scratch folder.
 
 ---
 

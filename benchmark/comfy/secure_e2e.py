@@ -3,7 +3,7 @@ FAKE ComfyUI (no GPU, no router, no lease). Run with the kit's venv python:
 
   KIT=~/.mtplx/comfyui-kit-v3 <kit venv python> benchmark/comfy/secure_e2e.py <scratch-dir> <repo-dir>
 """
-import asyncio, hashlib, http.server, json, os, shutil, socketserver, sys, threading, time, uuid
+import asyncio, base64, hashlib, http.server, json, os, shutil, socketserver, sys, threading, time, uuid
 from pathlib import Path
 
 scratch = Path(sys.argv[1]).resolve()
@@ -78,6 +78,28 @@ class Fake(http.server.BaseHTTPRequestHandler):
 class TS(socketserver.ThreadingMixIn, http.server.HTTPServer): daemon_threads = True
 fake = TS(("127.0.0.1", 8291), Fake); threading.Thread(target=fake.serve_forever, daemon=True).start()
 
+# ---- fake router for review_image: /router/status + /v1/chat/completions (records each call)
+rstate = {"calls": [], "delay": 0.0, "status": 200, "models": {}}
+class Router(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def _j(self, obj, code=200):
+        raw = json.dumps(obj).encode(); self.send_response(code)
+        self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(raw)))
+        self.end_headers(); self.wfile.write(raw)
+    def do_GET(self): self._j({"models": rstate["models"]})
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        parts = body["messages"][0]["content"]
+        rstate["calls"].append({"model": body["model"], "auth": self.headers.get("Authorization"),
+                                "for": self.headers.get("x-mtplx-on-behalf-of"),
+                                "images": [c["image_url"]["url"] for c in parts if c["type"] == "image_url"],
+                                "text": "".join(c.get("text", "") for c in parts)})
+        time.sleep(rstate["delay"])
+        if rstate["status"] != 200:
+            return self._j({"error": {"message": "router said no"}}, rstate["status"])
+        self._j({"choices": [{"message": {"content": "Hands look fine. VERDICT: ok"}, "finish_reason": "stop"}]})
+rsrv = TS(("127.0.0.1", 0), Router); threading.Thread(target=rsrv.serve_forever, daemon=True).start()
+
 # ---- the kit, pointed at the scratch dirs
 os.environ.update({"COMFY_BASE_URL": "http://127.0.0.1:8291", "COMFY_DIR": str(comfy), "AGENT_TOOLS_DIR": str(tools),
                    "AGENT_OUTPUTS_DIR": str(tools / "outputs"), "COMFY_AUTOSTART": "0",
@@ -89,6 +111,7 @@ import mtplx_access
 mtplx_access.KEYS_FILE, mtplx_access.CLASSES_FILE = keys_file, classes_file
 secure.KEYS = secure.KeyStore(keys_file, admin_file)
 secure.install(server)
+secure.review.ROUTER_URL = f"http://127.0.0.1:{rsrv.server_address[1]}"
 
 from starlette.routing import Route
 from starlette.responses import JSONResponse
@@ -146,6 +169,7 @@ async def main():
             await s.initialize(); tl = await s.list_tools()
             names = {t.name for t in tl.tools}
     check("tools served incl. fetch_output", "run_workflow" in names and "fetch_output" in names, sorted(names)[:5])
+    check("tools served incl. review_image", "review_image" in names, sorted(names)[-5:])
 
     # alice runs a job
     res, txt = await call(alice, "run_workflow", {"name": "qwen_2_1_quality_text_to_image", "prompt": PROMPT_SECRET, "wait": True, "timeout_s": 60})
@@ -253,6 +277,71 @@ async def main():
     print("EDITJOB", json.dumps({k: o2.get(k) for k in ("status", "error", "notes")})[:600])
     leftover = [f for d in ((comfy / "input"), (jobs_root / "_tmp")) for f in d.rglob("*") if f.is_file()]
     check("no plain input image / temp copy left after the job", not leftover, [str(x) for x in leftover])
+
+    # review_image: a host vision model looks at the caller's own image (mtplx_review, shared
+    # with the image service's /v1/review)
+    def disk():
+        return sorted(str(f.relative_to(scratch)) for f in scratch.rglob("*") if f.is_file())
+    before = disk()
+    img_h = f"job:{jid}/" + out["downloads"][0]["handle"].split("/")[-1]
+    rstate["calls"].clear()
+    res, t = await call(alice, "review_image", {"image": img_h})
+    c0 = rstate["calls"][0] if rstate["calls"] else {}
+    check("alice: review_image of her result answers", not res.isError and "VERDICT: ok" in t
+          and "Model: mtplx-qwen4-35b-a3b-8bit" in t, t[:300])
+    check("review ran on the router with the admin key, credited to alice",
+          c0.get("auth") == "Bearer " + admin and c0.get("for") == "Alice", {k: c0.get(k) for k in ("auth", "for")})
+    check("the router got her decrypted image and the default check",
+          len(c0.get("images", [])) == 1 and "VERDICT" in c0.get("text", "")
+          and base64.b64decode(c0["images"][0].split(",", 1)[1]).startswith(PNG[:8]), c0.get("text", "")[:120])
+    res, t = await call(alice, "review_image", {"image": img_h})
+    check("an identical review again is answered at once, no second router call",
+          "identical review" in t and len(rstate["calls"]) == 1, (t[:200], len(rstate["calls"])))
+    res, t = await call(bob, "review_image", {"image": img_h})
+    check("bob: review of alice's result refused", (res.isError or "unknown handle" in t)
+          and len(rstate["calls"]) == 1, (t[:200], len(rstate["calls"])))
+    res, t = await call(admin, "review_image", {"image": img_h})
+    check("admin: cannot review alice's sealed result either", (res.isError or "unknown handle" in t)
+          and len(rstate["calls"]) == 1, (t[:200], len(rstate["calls"])))
+    res, t = await call(bob, "review_image", {"image": handle, "reference": handle})
+    c1 = rstate["calls"][-1]
+    check("bob: his upload with a reference -> two images and the likeness check",
+          not res.isError and len(c1["images"]) == 2 and "LIKENESS" in c1["text"] and c1["for"] == "Bob", c1.get("text", "")[:120])
+    res, t = await call(bob, "review_image", {"image": handle, "question": "Is the sky green? Answer yes or no."})
+    check("bob: his own question replaces the check", rstate["calls"][-1]["text"].startswith("Is the sky green"), rstate["calls"][-1]["text"][:80])
+    n = len(rstate["calls"])
+    res, t = await call(bob, "review_image", {"image": handle, "model": "mtplx-untested-model"})
+    check("an untested model is refused", (res.isError or "must be one of" in t) and len(rstate["calls"]) == n, t[:200])
+    res, t = await call(bob, "review_image", {"image": "job:nope1234/x.png"})
+    check("an unknown handle is refused", res.isError or "unknown handle" in t, t[:200])
+    res, t = await call(bob, "review_image", {"image": "/etc/hosts"})
+    check("a host path is refused", (res.isError or "not a handle" in t) and len(rstate["calls"]) == n, t[:200])
+    rstate["models"] = {"gemma4u": {"model_id": "mtplx-gemma-4-26b-a4b-uncensored", "status": "ready"}}
+    res, t = await call(bob, "review_image", {"image": handle, "question": "loaded model?"})
+    check("without a model: the vision model already loaded", "mtplx-gemma-4-26b-a4b-uncensored" in t
+          and rstate["calls"][-1]["model"] == "mtplx-gemma-4-26b-a4b-uncensored", t[:200])
+    rstate["models"] = {}
+    # a slow review: the wait ends, the review carries on, the same call again picks it up
+    rstate["delay"] = 3.0; n = len(rstate["calls"])
+    res, t = await call(bob, "review_image", {"image": handle, "question": "slow one", "timeout_s": 1})
+    check("a review not ready by timeout_s says to call again", "still running" in t, t[:200])
+    res, t = await call(bob, "review_image", {"image": handle, "question": "slow one", "timeout_s": 30})
+    check("calling again gets the same review (one router call)", "VERDICT: ok" in t and len(rstate["calls"]) == n + 1,
+          (t[:200], len(rstate["calls"]) - n))
+    # while a review waits on the router, the other tools still answer (it runs off the event loop)
+    rstate["delay"] = 4.0
+    async def timed(coro):
+        t0 = time.monotonic(); r = await coro; return r, time.monotonic() - t0
+    slow = asyncio.ensure_future(call(bob, "review_image", {"image": handle, "question": "blocking?", "timeout_s": 30}))
+    await asyncio.sleep(0.8)
+    (_, tq), dt = await timed(call(alice, "get_job_status", {"job_id": jid}))
+    (_, ts) = await slow
+    check("another tool answers while a review waits on the router", dt < 2.5 and "VERDICT" in ts, (round(dt, 2), tq[:80]))
+    rstate["delay"] = 0.0; rstate["status"] = 500
+    res, t = await call(bob, "review_image", {"image": handle, "question": "router fails"})
+    check("a router failure comes back as an error", res.isError or "router refused" in t, t[:200])
+    rstate["status"] = 200
+    check("reviews leave nothing on disk", disk() == before, sorted(set(disk()) ^ set(before))[:5])
 
     # expiry
     meta_p = jobs_root / jid / "job.json"; m = json.loads(meta_p.read_text()); m["finished"] -= 49 * 3600; meta_p.write_text(json.dumps(m))

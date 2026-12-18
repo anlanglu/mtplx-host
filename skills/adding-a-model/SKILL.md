@@ -313,7 +313,7 @@ key granted that class before it will serve them.
 Owner's rule (2026-12-08): a retired model is **removed**, not kept around
 admin-only. The `deprecated` class is only for the few days before removal.
 Check first that nothing depends on it (`git grep` the key, provider and
-model id in all three repos; the image service's `REVIEW_MODELS`). Then:
+model id in all three repos; `REVIEW_MODELS` in `mtplx_review.py`). Then:
 
 - `mtplx-host`: delete the conf; add its key and BASE_GB to `RETIRED_BASE_GB` in
   `generate_dashboard.py` (else the Usage tab's memory chart files its past memory as "other");

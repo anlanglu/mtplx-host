@@ -126,6 +126,7 @@ sign-in, results as host file paths, prompts in plain manifests), so
 | Sealing | When a job finishes, its result files and its settings (prompt, executed graph, notes) are sealed to the owner's key (MTXV1, same as above) in `~/.mtplx/comfy-jobs/<id>/`. The kit's plain copies are deleted: its `outputs/` and `runs/` files, ComfyUI's `output/` and `temp/` files for the job, and the images uploaded into ComfyUI's `input/`. The kit's job record in memory keeps handles, never paths. |
 | Downloads | `GET /v1/jobs/<id>/files/<file>` (Bearer) streams the decrypted file; the `fetch_output` tool returns small images inline; the client plugin's `comfy_download` saves them on the user's machine and `comfy_upload` sends inputs. The admin key gets 403. |
 | Lifetime | Deleted 48 h after the job finished, or 1 h after the owner's last download (the vault rules). A restart marks jobs that were running as failed. |
+| Reviews | `review_image` (since 2026-12-18) takes your handles only and opens them with your key, in memory; the image goes to a host vision model as one router turn on the admin key, labelled with your key name. Nothing is written; the reply is kept in memory for 10 minutes for an identical repeat. See "Vision reviews" below. |
 | Owner only | Image sequences and processing chains (`run_image_sequence`, `run_processing_chain` and their status, pause, resume, export and fork) and `mix_video_audio`: their runs are shared by everyone and their workers skip this wrapper (no owner, lease or sealing), so only the admin key may use them (audit 2026-12-11, M2, M4, M8). A non-admin `node_overrides` may not set a file input, and the file loaders' schema (which lists everyone's uploads) is not shown (M3). |
 
 Not protected, as for every job: while a job is queued or running its prompt and
@@ -157,11 +158,12 @@ memory until your job has run, for opening your uploads and for look_at_video).
 
 ## Vision reviews
 
-`POST /image/v1/review` (the `review_image` tool) shows an image to one of the host's vision
-models and returns its written review.
+`POST /image/v1/review` (the image plugin's `review_image` tool) and the ComfyUI kit's own
+`review_image` tool (`/comfy/mcp`, since 2026-12-18) show an image to one of the host's vision
+models and return its written review. Both use the same code (`mtplx_review.py`).
 
-* **Nothing is written to disk.** The image(s), the question and the reply exist in the image
-  service's memory for the request. The reply is also kept in memory for 10 minutes, keyed by
+* **Nothing is written to disk.** The image(s), the question and the reply exist in the
+  service's memory (the image service's, or the ComfyUI wrapper's) for the request. The reply is also kept in memory for 10 minutes, keyed by
   the person and a hash of the images and question, so an identical repeat is answered without
   running again; nobody else can get it.
 * **ComfyUI handles** (`job:…`, `upload:…`) are opened with the caller's own key, like a
@@ -170,7 +172,8 @@ models and returns its written review.
   restricted-class) but is labelled with the caller's key name (`x-mtplx-on-behalf-of`, accepted
   only from the admin key), so usage and the status page show who asked. The label never grants
   anything.
-* Access needs the `image` class, as for image jobs.
+* Access needs the `image` class through the image service, as for image jobs, or the `comfy`
+  class through the ComfyUI kit (which takes handles only, never host paths).
 
 ## Background chat jobs
 

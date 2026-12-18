@@ -20,6 +20,10 @@ around it WITHOUT editing the kit (see SECURITY.md, "ComfyUI kit"):
 * Downloads. Results are never host paths. A finished job has handles
   ``job:<id>/<file>``; ``GET /v1/jobs/<id>/files/<file>`` (Bearer) streams the
   decrypted file, and the ``fetch_output`` tool returns small images inline.
+* Reviews. The ``review_image`` tool has a host vision model look at one of the
+  caller's own images (a handle), the same review as the image service's
+  /v1/review (mtplx_review.py): run on the router with the admin key, credited
+  to the caller, nothing written to disk.
 * Uploads. ``POST /v1/uploads`` stores an input image sealed to the caller and
   returns ``upload:<id>/<file>``; a handle (output or upload) can be passed
   wherever a tool takes an image path. Raw host paths are refused for non-admin
@@ -50,6 +54,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
+import mtplx_review as review
 import mtplx_vault as vault
 from mtplx_access import may_use
 
@@ -813,6 +818,63 @@ def _fetch_output_tool(server):
     return fetch_output
 
 
+REVIEW_WAIT_MAX_S = 540      # under the installer's 600 s tool timeout for this server
+
+
+def _review_tool(server):
+    ToolError = server.ToolError
+
+    async def review_image(image: str, reference: str | None = None, question: str | None = None,
+                           model: str | None = None, timeout_s: int = 300) -> str:
+        """Have a vision model on the host look at one of YOUR images and say what is wrong with it.
+
+        image: a handle, 'job:<id>/<file>' (a result of these tools) or 'upload:<id>/<file>'.
+        reference: optional second handle, e.g. the person or product the result should look
+          like; the answer then rates the likeness 0-10 (ARTIFACTS: ... / LIKENESS: n).
+        question: optional; replaces the default check, which lists visible artifacts (faces,
+          hands, limbs, text, composition) and ends with 'VERDICT: ok|problem <detail>'.
+        model: optional vision model id; without it, one already loaded (no model swap).
+        timeout_s: how long to wait (max 540). A cold model can take a few minutes; if the
+          answer is not ready, call again with the same arguments: it picks up the same review.
+        Identical reviews within 10 minutes are answered at once. Nothing is saved."""
+        c = current_caller()
+        if c is None:
+            raise ToolError("sign-in required")
+        loaded = []
+        for label, handle in (("image", image), ("reference", reference)):
+            if handle is None or (label == "reference" and not str(handle).strip()):
+                loaded.append(None)
+                continue
+            try:
+                data, name = read_handle(str(handle).strip(), c)
+            except SecureError as exc:
+                raise ToolError(f"{label}: {exc}") from None
+            except Exception as exc:  # noqa: BLE001 — a damaged or vanished file
+                raise ToolError(f"{label}: could not be read ({type(exc).__name__})") from None
+            if Path(name).suffix.lower() not in IMAGE_EXT:
+                raise ToolError(f"{label}: {name} is not an image (png, jpg, webp, avif)")
+            loaded.append(data)
+        wait = min(max(1, int(timeout_s)), REVIEW_WAIT_MAX_S)
+        try:
+            out = await asyncio.to_thread(
+                review.review, c.name, loaded[0], loaded[1], question, model,
+                admin_key=KEYS._admin(), wait=wait, via="comfyui")
+        except review.ReviewError as exc:
+            raise ToolError(str(exc)) from None
+        if out is None:
+            return ("The review is still running (the vision model may be loading or busy). "
+                    "Call review_image again with the same arguments to get it: it joins this "
+                    "review instead of starting another.")
+        head = f"Model: {out['model']}"
+        if out.get("cached"):
+            head += " (the answer to an identical review a moment ago)"
+        text = out["review"]
+        if out.get("truncated"):
+            text += "\n\n(The model ran out of room before finishing; a shorter question helps.)"
+        return head + "\n\n" + text
+    return review_image
+
+
 # --------------------------------------------------------------------------- HTTP routes
 
 def routes(server):
@@ -988,5 +1050,6 @@ def install(server) -> None:
             continue
         tool.fn = _wrap(server, name, tool.fn)
     server.mcp.tool()(_fetch_output_tool(server))
-    # every kit tool now goes through _wrap; fetch_output does its own checks
+    server.mcp.tool()(_review_tool(server))
+    # every kit tool now goes through _wrap; fetch_output and review_image do their own checks
     threading.Thread(target=_prune_loop, daemon=True, name="comfy-prune").start()

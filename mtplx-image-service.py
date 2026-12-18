@@ -68,6 +68,7 @@ from pathlib import Path
 
 from mtplx_access import may_use
 import mtplx_vault as vault
+import mtplx_review as review
 from mtplx_lease import MemoryLease, wait_flock
 
 log = logging.getLogger("mtplx-image")
@@ -101,95 +102,13 @@ MAX_NOTE_CHARS = 200
 # contents are sealed to the owner's key from the moment they finish.
 CANCEL_RETENTION_S = 24 * 3600
 
-# Vision review proxy (POST /v1/review — Gate 1 of the stepped video
-# workflow). The caller's own chat model may be text-only, so reviews run on
-# one of the host's vision towers, reached on the router with the host admin
-# key: the caller's *chat* classes are not consulted (the review is gated
-# here, by the media class that gates image jobs). Cold vision banks can
-# take minutes to load; that is the timeout, not a hang.
-ROUTER_URL = "http://127.0.0.1:8100"
-# Vision models a review may use. Each passed the vision check on this host (colours of two
-# halves, reading "HOTEL 42", a small yellow circle; benchmark/vision_check.py): qwen4ou8 on
-# 2026-12-06, qwen48 through the router on 2026-12-14, gemma4u through the router on 2026-12-16,
-# gemma4 (Gemma 4 31B) through the router on 2026-12-18.
-# qwen48 first: the default chat model since the 6-bit packs were retired (2026-12-14), so it is
-# usually already loaded; the Gemmas are used when one is the model loaded, or when asked for by
-# name (gemma4 is the slowest: a dense 31B at bf16).
-REVIEW_MODELS = (
-    ("mtplx-qwen4-35b-a3b-8bit", 69.0),                  # qwen48 (the default chat model)
-    ("mtplx-qwen4-35b-a3b-openuncensored-8bit", 68.0),   # qwen4ou8
-    ("mtplx-gemma-4-26b-a4b-uncensored", 58.5),          # gemma4u (bf16)
-    ("mtplx-gemma-4-31b", 79.5),                         # gemma4 (dense, bf16)
-)
-REVIEW_MODEL_ALLOW = tuple(m for m, _ in REVIEW_MODELS)
-REVIEW_MODEL_DEFAULT = REVIEW_MODELS[0][0]   # when the router cannot be asked
-# When the caller does not name a model: one that is already loaded (no load, no eviction),
-# else one that is loading, else the smallest.
-REVIEW_MODEL_PREFERENCE = REVIEW_MODEL_ALLOW
-# Identical reviews (same person, image, reference, question and model) asked again within this
-# window are answered from memory, and identical ones asked at the same time run once. The
-# reply text is kept in memory only, never on disk.
-REVIEW_CACHE_S = 600
-REVIEW_CACHE_MAX = 64
-
-
-def pick_review_model() -> str:
-    """The review model to use now (see REVIEW_MODEL_PREFERENCE). Falls back to the default
-    when the router cannot be asked."""
-    try:
-        rq = urllib.request.Request(ROUTER_URL + "/router/status",
-                                    headers={"Authorization": f"Bearer {ensure_admin_key()}"})
-        with urllib.request.urlopen(rq, timeout=5) as resp:
-            models = json.load(resp).get("models") or {}
-    except Exception:  # noqa: BLE001 — router busy or restarting: keep the default
-        return REVIEW_MODEL_DEFAULT
-    state = {m.get("model_id"): m.get("status") for m in models.values()}
-    for wanted in ("ready", "starting"):
-        for mid in REVIEW_MODEL_PREFERENCE:
-            if state.get(mid) == wanted:
-                return mid
-    return REVIEW_MODEL_PREFERENCE[0]
-
-
-_review_lock = threading.Lock()
-_review_inflight: dict[str, threading.Event] = {}
-_review_done: dict[str, tuple[float, dict]] = {}
-
-
-def _review_cache_get(key: str) -> dict | None:
-    with _review_lock:
-        now = time.time()
-        for k in [k for k, (t, _) in _review_done.items() if now - t > REVIEW_CACHE_S]:
-            del _review_done[k]
-        hit = _review_done.get(key)
-        return dict(hit[1]) if hit else None
-
-
-def _review_cache_put(key: str, result: dict) -> None:
-    with _review_lock:
-        _review_done[key] = (time.time(), dict(result))
-        while len(_review_done) > REVIEW_CACHE_MAX:
-            del _review_done[min(_review_done, key=lambda k: _review_done[k][0])]
-REVIEW_MAX_IMAGE_BYTES = 16 * 1024 * 1024   # per decoded image, like references
-REVIEW_MAX_QUESTION_CHARS = 4000
-REVIEW_MAX_TOKENS = 2000                # vision banks reason before answering
-REVIEW_TIMEOUT_S = 600                  # includes a cold vision-bank load
-
-REVIEW_RUBRIC_DEFAULT = (
-    "Review this AI-generated image for use as a keyframe or preview. "
-    "Report concisely: (a) visible artifacts (distorted face, hands or "
-    "limbs, warped body, garbled text, broken composition); (b) whether it "
-    "is usable as a keyframe. End your reply with exactly this line: "
-    "VERDICT: ok|problem <one-line detail>"
-)
-REVIEW_RUBRIC_WITH_REFERENCE = (
-    "Image 1 is a reference; image 2 is an AI-generated result to review. "
-    "Report concisely: (a) visible artifacts in image 2 (distorted face, "
-    "hands or limbs, warped body, garbled text); (b) how closely image 2's "
-    "main subject matches image 1. End your reply with exactly these two "
-    "lines: ARTIFACTS: ok|problem <one-line detail>; "
-    "LIKENESS: <0-10 integer>"
-)
+# Vision review (POST /v1/review — Gate 1 of the stepped video workflow): the model list, the
+# rubric, the cache and the router call live in mtplx_review.py, shared with the ComfyUI kit
+# wrapper's review_image tool. Reviews are gated here by the "image" class. Cold vision models
+# can take minutes to load; that is the timeout, not a hang.
+ROUTER_URL = review.ROUTER_URL
+REVIEW_MODEL_ALLOW = review.REVIEW_MODEL_ALLOW
+REVIEW_MAX_IMAGE_BYTES = review.REVIEW_MAX_IMAGE_BYTES   # per decoded image, like references
 
 # Single host-wide lock so an H3-Image job and an H3-Video job never run at
 # the same time: their working sets (~46 GB + ~85 GB) do not fit together
@@ -1348,121 +1267,19 @@ class Handler(BaseHTTPRequestHandler):
             if "reference_base64" in req and reference is None:
                 return
 
-        model = req.get("model") or pick_review_model()
-        if model not in REVIEW_MODEL_ALLOW:
-            self._error(400, f"'model' must be one of: {', '.join(REVIEW_MODEL_ALLOW)}")
-            return
-        question = req.get("question")
-        if question is not None and (
-                not isinstance(question, str) or not question.strip()):
-            self._error(400, "'question' must be a non-empty string when present")
-            return
-        if isinstance(question, str) and len(question) > REVIEW_MAX_QUESTION_CHARS:
-            self._error(400, f"'question' must be at most "
-                             f"{REVIEW_MAX_QUESTION_CHARS} characters")
-            return
-
-        def _data_url(data: bytes) -> str:
-            if data[:3] == b"\xff\xd8\xff":
-                mime = "image/jpeg"
-            elif data[:4] == b"RIFF":
-                mime = "image/webp"
-            else:
-                mime = "image/png"
-            return f"data:{mime};base64,{base64.b64encode(data).decode()}"
-
-        rubric = (question.strip() if question
-                  else REVIEW_RUBRIC_WITH_REFERENCE if reference
-                  else REVIEW_RUBRIC_DEFAULT)
-        content = []
-        if reference:
-            content.append({"type": "image_url",
-                            "image_url": {"url": _data_url(reference)}})
-        content.append({"type": "text", "text": rubric})
-        content.append({"type": "image_url",
-                        "image_url": {"url": _data_url(image)}})
-
-        # Same person, same images, same question, same model: answer once (see REVIEW_CACHE_S).
-        ckey = hashlib.sha256(b"\0".join([
-            self.client_key.encode(), model.encode(), rubric.encode(),
-            hashlib.sha256(image).digest(),
-            hashlib.sha256(reference or b"").digest()])).hexdigest()
-        cached = _review_cache_get(ckey)
-        if cached is None:
-            with _review_lock:
-                ev = _review_inflight.get(ckey)
-                leader = ev is None
-                if leader:
-                    _review_inflight[ckey] = threading.Event()
-            if not leader:
-                ev.wait(REVIEW_TIMEOUT_S + 30)      # the identical request already running
-                cached = _review_cache_get(ckey)    # None if it failed: run it ourselves
-                if cached is None:
-                    with _review_lock:
-                        _review_inflight.setdefault(ckey, threading.Event())
-        if cached is not None:
-            log.info("review by %s on %s answered from the last identical review",
-                     self.client_key, model)
-            cached["cached"] = True
-            self._json(200, cached)
-            return
+        # Model choice, the rubric, identical reviews answered once, the router call (credited to
+        # the caller) and its log line: mtplx_review.review, shared with the ComfyUI wrapper.
         try:
-            self._review_call(model, content, ckey)
-        finally:
-            with _review_lock:
-                done = _review_inflight.pop(ckey, None)
-            if done is not None:
-                done.set()
-
-    def _review_call(self, model: str, content: list, ckey: str) -> None:
-        """One review turn on the router (admin key, credited to the caller)."""
-        payload = json.dumps({
-            "model": model,
-            "temperature": 0,
-            "max_tokens": REVIEW_MAX_TOKENS,
-            "messages": [{"role": "user", "content": content}],
-        }).encode()
-        auth = f"Bearer {ensure_admin_key()}"
-        t0 = time.monotonic()
-        try:
-            rq = urllib.request.Request(
-                ROUTER_URL + "/v1/chat/completions", data=payload, method="POST",
-                headers={"Authorization": auth, "Content-Type": "application/json",
-                         # shown and counted as the person who asked, not as admin
-                         "x-mtplx-on-behalf-of": self.client_key})
-            with urllib.request.urlopen(rq, timeout=REVIEW_TIMEOUT_S) as resp:
-                out = json.load(resp)
-        except urllib.error.HTTPError as exc:
-            detail = ""
-            try:
-                detail = exc.read().decode()[:300]
-            except Exception:
-                pass
-            log.warning("review by %s failed: HTTP %s %s",
-                        self.client_key, exc.code, detail)
-            self._error(502, f"router refused the review turn (HTTP {exc.code}): {detail}",
-                        "router_error")
+            result = review.review(self.client_key, image, reference, req.get("question"),
+                                   req.get("model"), admin_key=ensure_admin_key(),
+                                   router_url=ROUTER_URL)
+        except review.ReviewError as exc:
+            self._error(exc.status, str(exc), exc.kind)
             return
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            log.warning("review by %s failed: router unreachable: %s",
-                        self.client_key, exc)
-            self._error(502, f"router unreachable for review: {exc}", "router_error")
+        if result is None:      # only when the router call itself hangs past its own timeout
+            self._error(504, "the review is still running; send the same request again to get it",
+                        "timeout")
             return
-
-        choice = (out.get("choices") or [{}])[0]
-        text = (choice.get("message") or {}).get("content") or ""
-        if not text:
-            text = "(the vision model exhausted its token budget before " \
-                   "answering — retry with a shorter/simpler question)"
-        log.info("review by %s on %s done in %.1fs", self.client_key, model,
-                 time.monotonic() - t0)
-        result = {
-            "model": model,
-            "review": text,
-            "truncated": choice.get("finish_reason") == "length",
-        }
-        if not result["truncated"]:
-            _review_cache_put(ckey, result)
         self._json(200, result)
 
     def do_POST(self) -> None:  # noqa: N802
