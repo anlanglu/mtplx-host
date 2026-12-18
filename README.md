@@ -19,8 +19,11 @@ so only prompts and token streams cross the wire (~1.2 MB/s upload).
 **The 6-bit Qwen4 packs were retired 2026-12-14** (owner: "retire both of the 6 bit models
 ... make qwen48 default. keep the 6 bit model files on the host though. we can come back to
 delete them in a few days"): `qwen4` (port 8008) and `qwen4ou` (8011) have no conf any more, so
-the router no longer serves them, but their packs stay in `~/.mtplx/models/` until the owner
-says to delete them. A request that still names one (an OpenCode config from before the
+the router no longer serves them. **Their files were deleted 2026-12-18** (owner: "fully retire
+those two models, deleting the files"): both packs (~90 GB), the Hugging Face cache stub, their
+`~/.mtplx/omlx-models/` dirs, their `~/.omlx/model_settings.json` and `model-classes.json`
+entries (backups `*.bak-20261218-*-retire6bit`), fetch scripts and daemon/fetch logs. The usage
+history (`usage.jsonl`, `request-log-8008/8011.jsonl`) is kept. A request that still names one (an OpenCode config from before the
 installer that removed them) is answered by its 8-bit successor, same base model and class:
 `mtplx-qwen4` -> qwen48, `mtplx-qwen4ou` -> qwen4ou8 (`RETIRED_TO` in `mtplx-router.py`; the
 router rewrites the model id, logs the first use of each, and never lists them).
