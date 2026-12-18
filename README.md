@@ -209,8 +209,11 @@ ablated by Heretic (only `attn.o_proj` in layers 11-22), at **full bf16 precisio
 (51.6 GB, two shards, Hugging Face layout; oMLX's mlx-vlm sanitizes the names at load). Port 8015,
 conf `gemma4u.conf`, class `restricted`, oMLX engine, no Python in the repo (no
 `trust_remote_code`). A MoE with 3.8B of 25.2B parameters active per word; 5 of its 30 layers are
-full attention, the rest a 1024-token sliding window. Text and images in, tool calls, thinking off
-by default. Downloaded by `~/.mtplx/g4u-fetch.sh` (every LFS file checked against Hugging Face's
+full attention, the rest a 1024-token sliding window. Text and images in, tool calls. **Thinking:** Gemma 4's
+template thinks only when a request sets `enable_thinking`, which no client sends, so it never
+thought until 2026-12-17 (owner: "turn on thinking"): conf `THINKING=yes` makes the launcher write
+`enable_thinking: true` into oMLX's model settings at each start, and a request can still turn it
+off (`reasoning_effort: "none"` or `chat_template_kwargs`). Downloaded by `~/.mtplx/g4u-fetch.sh` (every LFS file checked against Hugging Face's
 sha256). **MTP:** Gemma 4 ships its multi-token-prediction head separately
 (`google/gemma-4-26B-A4B-it-assistant`, 0.84 GB); conf key `MTP_DRAFTER` makes the launcher merge
 it into the pack once with oMLX's own `omlx.oq.combine_gemma4_assistant_mtp` (writes

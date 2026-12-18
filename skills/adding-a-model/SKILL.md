@@ -145,7 +145,10 @@ packs. Check the pack really has MTP tensors (`mtp.` keys in
 and measure memory with it on: on the Qwen4 packs it adds under 1 GB loaded but about 5 GB
 at 250k tokens, and makes four simultaneous requests about a quarter slower in total while
 one request alone is 13-20% faster on prose. Benchmark both ways with
-`bench.py <key> --set MTP=no --tag _mtpoff`), plus launcher-required
+`bench.py <key> --set MTP=no --tag _mtpoff`), `MTP_DRAFTER` (oMLX only: Gemma 4's separate
+"-assistant" MTP head, merged into the pack once), `THINKING` (oMLX only: `yes`/`no` = the
+template's `enable_thinking` default; Gemma 4 thinks only when it is on, Qwen4 thinks unless it
+is off; a request's own setting still wins), plus launcher-required
 `SCHED_MODE PROFILE DEPTH`. Copy `inkling.conf` (mtplx) / `qwen4ou8.conf` (omlx)
 as the template.
 

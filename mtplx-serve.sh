@@ -62,6 +62,11 @@ MTP=
 #                   (Gemma 4's "-assistant" checkpoints), downloaded to
 #                   ~/.mtplx/models/<org>--<repo>; merged into the pack once
 MTP_DRAFTER=
+#   THINKING        omlx only: yes|no, the chat template's enable_thinking
+#                   default (Gemma 4 thinks only when it is on; a request's own
+#                   chat_template_kwargs or reasoning_effort "none" still wins);
+#                   unset leaves oMLX's own setting unchanged
+THINKING=
 
 # Size cap for oMLX's prompt cache on disk (~/.omlx/cache). Every oMLX model
 # shares that folder and one size budget, so this is set here for all of them,
@@ -433,6 +438,10 @@ PY
       #    it off unless asked, even for packs that ship MTP heads (the
       #    "-mtp" Qwen4 builds). Written both ways so the conf, not a toggle
       #    once flipped in oMLX's admin page, decides; unset leaves it alone.
+      #  - enable_thinking (conf THINKING=yes|no): the template's thinking
+      #    default. Gemma 4's template renders an empty thought block unless
+      #    enable_thinking is true, and no client sends it (2026-12-17, owner:
+      #    "turn on thinking"). oMLX merges it below the request's own kwargs.
       # Gemma 4 keeps its MTP head in a separate "-assistant" checkpoint (conf
       # MTP_DRAFTER). oMLX's own combine step (the one its oQ export runs)
       # merges it into the pack once: model-mtp.safetensors under
@@ -461,7 +470,7 @@ PY
         fi
       fi
       OMLX_MODEL_ID="$PACK" OMLX_ALIAS="$MODEL_ID" OMLX_TRUST="${TRUST_REMOTE_CODE:-no}" \
-      OMLX_MTP="$OMLX_MTP_EFF" python3 - <<'PY' || true
+      OMLX_MTP="$OMLX_MTP_EFF" OMLX_THINKING="${THINKING:-}" python3 - <<'PY' || true
 import json, os, pathlib, sys
 p = pathlib.Path(os.environ["HOME"]) / ".omlx" / "model_settings.json"
 try:
@@ -482,6 +491,12 @@ if mtp is None and os.environ["OMLX_MTP"]:
     print(f"MTP={os.environ['OMLX_MTP']!r} ignored: use yes or no", file=sys.stderr)
 if mtp is not None and m.get("mtp_enabled") is not mtp:
     m["mtp_enabled"] = mtp
+    changed = True
+think = {"yes": True, "no": False}.get(os.environ["OMLX_THINKING"])
+if think is None and os.environ["OMLX_THINKING"]:
+    print(f"THINKING={os.environ['OMLX_THINKING']!r} ignored: use yes or no", file=sys.stderr)
+if think is not None and m.get("enable_thinking") is not think:
+    m["enable_thinking"] = think
     changed = True
 if changed:
     d.setdefault("version", 3)
