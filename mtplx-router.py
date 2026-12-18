@@ -2172,6 +2172,7 @@ DISPLAY_NAMES: dict[str, str] = {
     "mtplx-qwen4ou8":  "Qwen4 35B-A3B OpenUncensored 8-bit",
     "mtplx-qwen48":    "Qwen4 35B-A3B 8-bit",
     "mtplx-gemma4u":   "Gemma 4 26B-A4B Uncensored",
+    "mtplx-gemma4":    "Gemma 4 31B",
 }
 
 

@@ -4,6 +4,7 @@
     "qwen4ou8": "restricted",
     "qwen48": "unrestricted",
     "gemma4u": "restricted",
+    "gemma4": "unrestricted",
     "image": "restricted",
     "video": "restricted",
     "3d": "restricted",
