@@ -1855,9 +1855,11 @@ if sch:
              call("schedule_add", {"when": "at noonish", "name": "Bad", "task": "x"}, 4),
              call("schedule_add", {"when": "every 5m", "name": "Too often", "task": "x"}, 5),
              call("schedule_add", {"when": "mon,wed 7pm", "name": "Gym", "task": "Remind me.", "tools": False, "chat": "new"}, 6),
+             call("schedule_add", {"when": "every 15m", "name": "NVDA watch", "task": "Tell me if NVDA crosses 185.", "quiet": True}, 9),
              call("schedule_remove", {"name": "Old one"}, 7),
              call("schedule_list", {}, 8)]
-    snote = " SCHED %s tools=%s calls=%s rules=%s dupe=%s" % (init, tl, "|".join(calls), "Only schedule_add schedules" in rules_txt,
+    snote = " SCHED %s tools=%s calls=%s rules=%s qrule=%s dupe=%s" % (init, tl, "|".join(calls), "Only schedule_add schedules" in rules_txt,
+        "set quiet=true" in rules_txt,
         "- Old one (daily 06:00, tools, results come to this chat): Ask what I had for breakfast and log it. xxx" in rules_txt
         and "x" * 140 not in rules_txt)
 bnote = "" if servers else " NO BROKER"
@@ -2538,10 +2540,13 @@ def selftest() -> None:  # noqa: C901 - one linear script
            and "Lunch check-in (daily 12:30)" in a3 and "Old one (daily 06:00): Ask what I had for breakfast" in a3,
            "schedules: adds are checked as the home base would, removes and the list work")
         ops = res3.get("schedules") or []
-        ok([o["op"] for o in ops] == ["add", "add", "remove"] and ops[0]["tools"] is True and ops[0]["chat"] == "this"
+        ok([o["op"] for o in ops] == ["add", "add", "add", "remove"] and ops[0]["tools"] is True and ops[0]["chat"] == "this"
            and ops[1]["name"] == "Gym" and ops[1]["tools"] is False and ops[1]["chat"] == "new"
-           and ops[0]["task"] == "Ask what I had for lunch.",
+           and ops[0]["task"] == "Ask what I had for lunch." and ops[0]["quiet"] is False
+           and ops[2]["name"] == "NVDA watch" and ops[2]["quiet"] is True,
            "schedules: the result carries what to set up: %s" % ops)
+        ok('OK:Added "NVDA watch" (every 15m, with tools, quiet: posted only when' in a3 and "qrule=True" in a3,
+           "schedules: a quiet check can be asked for, and the rules say when")
         ok(res.get("schedules") == [] and "SCHED" not in res["answer"], "schedules: none without a home base")
         text, err = tool(good, "delegate_task", {"task": "an MCP caller", "schedules": sched, "wait_seconds": 60})
         ok(not err and "SCHED" not in text, "schedules: never for an MCP caller")

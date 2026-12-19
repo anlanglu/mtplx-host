@@ -276,6 +276,10 @@ these up with the `schedules` tools: schedule_add, schedule_remove and schedule_
   again with the same name (that replaces it); schedule_remove removes one.
 - Write `task` so it stands on its own: each run sees their saved profile and the notes its
   task is about, but not this chat, so name any notes or rules it must follow.
+- For a check that runs often or watches for something ("every 15 minutes check …", "tell me
+  if …", "let me know when …"), set quiet=true: a run that finds nothing and does nothing
+  stays silent (the person only sees when it last checked), and only a run that finds or does
+  something is posted. Write the task as the check and what counts as worth telling.
 - {where}
 - Their chat page sets the schedules up when your reply arrives and shows each with Undo:
   say briefly what you scheduled.
@@ -295,6 +299,9 @@ SCHED_TOOLS = [
          "task": {"type": "string", "description": "what each run should do, complete on its own"},
          "tools": {"type": "boolean", "description": "let each run use tools (web, files, connected "
                    "servers); default true"},
+         "quiet": {"type": "boolean", "description": "a quiet check: post a result only when a run finds "
+                   "something worth telling or does something; runs with nothing to report are only "
+                   "recorded. For frequent checks and alerts; default false"},
          "chat": {"type": "string", "enum": ["this", "new"], "description": "where each result goes: "
                   "this chat (default) or a new chat each run"}}}},
     {"name": "schedule_remove",
@@ -357,13 +364,14 @@ def sched_conf(v) -> Optional[dict]:
     return {"tz": _line(v.get("tz"), 64) or "UTC", "utc": _line(v.get("utc"), 16),
             "here": _line(v.get("here"), 64), "chats": bool(v.get("chats")),
             "list": [{"name": _line(x.get("name"), 60), "when": _line(x.get("when"), 60),
-                      "tools": bool(x.get("tools")), "here": bool(x.get("here")),
+                      "tools": bool(x.get("tools")), "quiet": bool(x.get("quiet")), "here": bool(x.get("here")),
                       "task": _line(x.get("task"), 150)} for x in items]}
 
 
 def sched_rules(c: dict) -> str:
-    have = "".join("\n- %s (%s%s%s)%s" % (x["name"], x["when"], ", tools" if x["tools"] else "",
-                                         ", results come to this chat" if x["here"] else "",
+    have = "".join("\n- %s (%s%s%s%s)%s" % (x["name"], x["when"], ", tools" if x["tools"] else "",
+                                           ", quiet check" if x.get("quiet") else "",
+                                           ", results come to this chat" if x["here"] else "",
                                          ": " + x["task"] if x["task"] else "")
                    for x in c["list"]) or "none yet."
     where = ("Each result arrives in this chat as a new message at the end, so they can ask about it "
@@ -409,6 +417,7 @@ def sched_call(t, name: str, args: dict) -> tuple:
         tools = args.get("tools")
         op = {"op": "add", "when": when, "name": label, "task": task,
               "tools": True if tools is None else tools in (True, "true", "yes", 1),
+              "quiet": args.get("quiet") in (True, "true", "yes", 1),
               "chat": "new" if str(args.get("chat") or "").lower() in ("new", "separate") else "this"}
         same = [i for i, o in enumerate(ops) if o["op"] == "add" and o["name"].lower() == label.lower()]
         if same:
@@ -418,7 +427,8 @@ def sched_call(t, name: str, args: dict) -> tuple:
         else:
             ops.append(op)
         replaces = any(x["name"].lower() == label.lower() for x in t.sched["list"])
-        return (f'Added "{label}" ({when}{", with tools" if op["tools"] else ""})'
+        return (f'Added "{label}" ({when}{", with tools" if op["tools"] else ""}'
+                f'{", quiet: posted only when a run finds or does something" if op["quiet"] else ""})'
                 + (", replacing their schedule of that name" if replaces else "")
                 + ". Their chat page sets it up on their home base when your reply arrives and shows it "
                   "with Undo. Tell them briefly what you scheduled.", False)
