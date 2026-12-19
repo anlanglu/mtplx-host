@@ -288,7 +288,10 @@ cancelled and discarded (nothing partial is stored); "stop" cancels at once.
     - When it ends: the final answer, a list of tool calls (name and a short
       argument) and a tar of the work folder (regular files only, at most
       200 MB) are sealed to the caller's key (`mtplx_vault`, the same lock as
-      everything else). The folder, including OpenCode's database, is
+      everything else). Copies of the person's saved note histories that the
+      chat page or the home base put in the folder (`memory/<note>-history.md`,
+      2026-12-18) are left out of that tar and never inherited by a later task:
+      memory doesn't stay on the host. The folder, including OpenCode's database, is
       deleted. `meta.json` keeps only the id, a SHA-256 of the key, status,
       model, times and counts.
     - Sealed results are deleted after 48 hours. A restart of the task server

@@ -1814,6 +1814,7 @@ if args[:1] == ["serve"]:
 cfg = json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])
 prov = next(iter(cfg["providers"].values()))["settings"]
 inh = " INHERITED" if os.path.exists("out.txt") else ""
+inh += " MEMCOPY" if os.path.exists("memory/health-history.md") else ""
 aud = " PERSON" if open(os.environ["HOME"] + "/.config/opencode/AGENTS.md").read().startswith("# You are chatting") else ""
 msg = args[-1]
 def ev(kind, **part):
@@ -2476,7 +2477,8 @@ def selftest() -> None:  # noqa: C901 - one linear script
            "web API: what agent mode offers this key")
         st, _, v = req("POST", "/tasks/v1/agent/tasks", {
             "task": "web hello", "session": "conv-123",
-            "files": [{"path": "attachments/a.txt", "content": "aGk=", "encoding": "base64"}]},
+            "files": [{"path": "attachments/a.txt", "content": "aGk=", "encoding": "base64"},
+                      {"path": "memory/health-history.md", "content": "# Health: history\n- Dec 1 lunch\n"}]},
             headers=H)
         ok(st == 202 and v["id"].startswith("agent_") and "recent" in v, "web API: start a task")
         rid = v["id"]
@@ -2505,6 +2507,9 @@ def selftest() -> None:  # noqa: C901 - one linear script
                 break
         st, _, res2 = req("GET", f"/tasks/v1/agent/tasks/{v2['id']}/result", headers=H)
         ok("INHERITED" in res2["answer"], "web API: a follow-up inherits the earlier files")
+        ok("MEMCOPY" in res["answer"] and "MEMCOPY" not in res2["answer"]
+           and not any(f["path"].startswith("memory/") for f in res["files"] + res2["files"]),
+           "web API: a note history copy is in the task's folder, never in its sealed result, and a follow-up doesn't get it")
         new1 = {f["path"]: f.get("new") for f in res["files"]}
         new2 = {f["path"]: f.get("new") for f in res2["files"]}
         ok(new1.get("out.txt") is True and new1.get("attachments/a.txt") is False,

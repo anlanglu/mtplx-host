@@ -219,7 +219,16 @@ your earlier replies already in your folder.
   such as "Person:", "You:" or "[assistant]".
 - Never say you did something (placed an order, sent a message, changed a file) unless a
   tool call in this run did it and succeeded; if nothing was done, say so.
+- Before saying something wasn't saved, logged or mentioned before, look in your folder
+  (`ls -R`, `grep -ri <words> .`): files from earlier replies are there, and `memory/`, when
+  present, holds the older lines of the person's saved notes, word for word and dated.
 """
+
+# Copies of a person's note histories that the chat page and the home base put in a task's folder
+# (memory/<note>-history.md). They are left out of the sealed result (memory never lives on the shared host,
+# the owner's rule) and never inherited: each task gets the current ones, so a history the person has since
+# cut or deleted doesn't come back from an earlier task's folder.
+MEMORY_COPY_RE = re.compile(r"^(\./)?memory/[^/]+-history\.md$")
 
 # The router's queue notice, as older routers wrote it into the stream.
 QUEUE_NOTICE_RE = re.compile(r"\[mtplx\] Queued for [^\n]*?once it is admitted\.\s*")
@@ -896,6 +905,8 @@ class AgentRunner:
                 parts = Path(m.name).parts
                 if not m.isfile() or m.name.startswith("/") or ".." in parts:
                     continue
+                if MEMORY_COPY_RE.match(m.name):
+                    continue        # a copy of the person's note history: the caller sends the current one
                 total += m.size
                 if total > MAX_SEALED_FILES_BYTES:
                     break
@@ -1439,6 +1450,8 @@ def _pack_work(work: Path, before: Optional[dict] = None) -> tuple:
             for f in sorted(fs):
                 p = os.path.join(d, f)
                 rel = os.path.relpath(p, work)
+                if MEMORY_COPY_RE.match(rel):
+                    continue        # a person's saved memory never stays on the host, not even sealed
                 try:
                     st = os.lstat(p)
                 except OSError:
