@@ -794,18 +794,37 @@ is never asked. `benchmark/comfy/lease_e2e.py` tests this end to end (real route
 real wrapper lease class, fake ComfyUI /free).
 
 **ComfyUI** (`mtplx-comfy-mcp.py`, the MCP wrapper on 8200) takes the same kind of lease
-for every kit job: 32 GB for image/audio/mask workflows, 64 GB for video, grown from the
-measured ComfyUI footprint, kept for `COMFY_LEASE_GRACE_S` (600 s) after the last job so
-chained runs do not thrash the chat models. The lease is only bookkeeping: ComfyUI itself
-keeps its models in memory until told to drop them. So when the grace period ends the
-wrapper first **unloads ComfyUI's models** (the kit's `unload_models`, `POST /free`) and
-only then releases the lease. If a job is running or the unload fails, the lease is kept
-and the unload is retried every 15 s. Back-to-back jobs keep their models loaded; the
-first job after a quiet period reloads them. `COMFY_UNLOAD_ON_IDLE=0` turns the unload
-off (the old behaviour: lease released, models left loaded). The log
-(`~/.mtplx/logs/comfy-mcp.log`) shows `comfy models unloaded: freed N GB` and
-`comfy lease released after 600 s idle`. A job can also unload right when it ends with
-`unload_after=true`.
+for every kit job, kept for `COMFY_LEASE_GRACE_S` (600 s) after the last job so chained runs
+do not thrash the chat models. **Each workflow family reserves its own measured size up front
+(2026-12-18):** `WORKFLOW_GB` in the wrapper (MiniMax H3 the whole 100 GB budget, LTX 2.5 85,
+Qwen Image 2.1 54, Klein 46, Ming 42, Ideogram 40, Flux Fill 36, Krea and Fibo 32, audio and
+masks 16; any other workflow 32, or 64 for video), raised to 1.15 × the biggest footprint ever
+measured for that family (`~/.mtplx/comfy-memory.json`, `COMFY_MEMORY_FILE`), capped at the
+router's budget. Before, every job started at 32 GB and grew only after a measurement 15 s in,
+registered as already held (nothing evicted): Qwen ran at 46.5 GB on 32 and the ledger reached
+108 GB of 100 on 2026-12-18. ComfyUI keeps every model it loaded until told to drop them, so a
+job of another family first **unloads ComfyUI** and resizes the lease (smaller: registered as
+held at once; bigger: queued like any lease). The footprint of ComfyUI's process tree is
+measured every 3 s while a job runs and once after it; only a family loaded alone is recorded,
+and each `comfy-usage.jsonl` line has `lease_gb` and `peak_gb`. The lease is only bookkeeping:
+when the grace period ends the wrapper first unloads ComfyUI's models (the kit's
+`unload_models`, `POST /free`) and only then releases the lease; if a job is running or the
+unload fails, the lease is kept and the unload retried every 15 s. `COMFY_UNLOAD_ON_IDLE=0`
+turns the unload off. A job can also unload right when it ends with `unload_after=true`.
+
+**ComfyUI pauses for chat between jobs (2026-12-18, owner: "add pause points in the comfy UI
+workflow ... just like how we do for video generation").** The lease is pausable while jobs
+run. When a chat is queued and cannot fit, the router asks for the memory (`_request_pause`);
+the job in progress finishes (ComfyUI cannot stop a job part-way without losing it), then the
+wrapper unloads ComfyUI and releases, and the next job queues for a new lease, which waits while
+chat is going like any media lease (up to 15 min). A lease granted over a chat (it had waited
+its turn) finishes one job before it says it may be paused, so a queue always moves. So a chat
+waits at most for one ComfyUI job (Qwen about 1 min; a ComfyUI video several minutes). Log
+lines: `a chat needs the memory; ComfyUI steps aside after the job in progress`, `comfy lease
+released: a chat needed the memory`, `<family> needs other models than <families>; unloading
+ComfyUI first`, `comfy lease ... -> N GB (smaller workflow)`. Tests:
+`benchmark/comfy/lease_e2e.py` (70 checks: real router in-process, real wrapper, fake ComfyUI
+and footprint; 8 mutations of the new rules each caught).
 
 **ComfyUI access and storage** (`mtplx_comfy_secure.py`, wired in by the wrapper; full
 description in `SECURITY.md`, "ComfyUI kit"). The kit has no notion of users, so the
