@@ -22,6 +22,10 @@ router's request reaches on_release_request within moments; the holder stops the
 release() and queues a new lease. `forced` is True when the router granted the lease over a
 chat (it had waited its turn): the holder should make progress before it says it may pause.
 
+`interactive=True` (Studio's voice steps for the chat page, 2026-12-18): the step is part of a
+chat, so the router does not hold it back while chats are going (small leases only; the router's
+INTERACTIVE_MAX_GB).
+
     lease = MemoryLease("video", 85)
     if not lease.acquire():          # waited too long for memory
         ...fail the job...
@@ -63,8 +67,10 @@ HEARTBEAT_S = 20.0
 class MemoryLease:
     def __init__(self, name: str, gb: float, router_url: str = ROUTER_URL,
                  wait_timeout_s: float = 3600.0, heartbeat_s: float = HEARTBEAT_S,
-                 held: bool = False, cancelled=None, pausable: bool = False) -> None:
+                 held: bool = False, cancelled=None, pausable: bool = False,
+                 interactive: bool = False) -> None:
         self.name = name
+        self.interactive = interactive       # part of a chat: not held back while chats are going
         self.gb = gb
         self.held = held
         self.pausable = pausable             # the holder may be asked to pause its job
@@ -155,7 +161,8 @@ class MemoryLease:
             try:
                 info = self._call("POST", "/router/lease",
                                   {"name": self.name, "gb": self.gb, "held": self.held,
-                                   "pausable": False, "client": f"{self.name}-service"})
+                                   "pausable": False, "interactive": self.interactive,
+                                   "client": f"{self.name}-service"})
                 break
             except urllib.error.HTTPError as exc:
                 if 400 <= exc.code < 500:

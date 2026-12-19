@@ -28,10 +28,41 @@ Results are downloaded from `GET /studio/v1/jobs/<id>/files/<file>` with your ke
 from `fetch_output` (audio and images up to 8 MB). Everything is deleted 48 hours after it finishes, or
 1 hour after you download it.
 
+### Voice on the website's chat page (2026-12-18)
+
+For keys with Studio access the chat page has a microphone in the message field (dictation: the words
+go into the box, never sent by themselves) and Read Aloud under each reply, plus "Read Replies Aloud"
+and a voice description in Settings → Chat. It uses three plain HTTP routes, not MCP:
+
+| Route | Body | Answer |
+|---|---|---|
+| `GET /studio/v1/voice` | | `{voice: true, max_record_s, max_bytes, max_chars, max_ref_bytes}`; 403 without the class |
+| `POST /studio/v1/voice/transcribe[?lang=xx]` | the recording (webm/opus, mp4/aac, …; ≤ 10 MB, ≤ 5 min used) | `{text, language, audio_s}` (Whisper, language detected unless given) |
+| `POST /studio/v1/voice/speak` | `{text ≤ 600, voice?, ref?, ref_text?, language?}` | `audio/mpeg`, `X-Audio-Seconds` |
+
+- They answer in the same request (up to 2 minutes, else 503), run on their **own worker** (a second
+  queue, one step at a time), so they never wait behind music or video, and take **interactive** router
+  leases (transcribe 7 GB, speak 12 GB; see the README's "Voice steps are part of a chat").
+- Nothing is kept (SECURITY.md, "Studio"). 429 past 3 waiting per key; the page tries a busy answer
+  again twice.
+- The page reads a reply in pieces (the first ≤ 160 characters so the voice starts soon, then ≤ 350),
+  fetching the next while one plays. One voice for every piece: the description is spoken once by the
+  1.7B VoiceDesign model ("Hello. This is the voice I'll use to read your replies."), and that sample
+  with its words is the reference (`ref`, `ref_text`) every piece is read with by the 0.6B Base model.
+  The sample is kept in the browser (`localStorage mtplx.chat.voice`) and made again only when the
+  description changes.
+- Measured on the host (real engines, 2026-12-18): a 4 s recording is text in ~1.0 s; a piece of
+  ~80-180 characters is speech in ~2.2 s (4-6 s of audio); designing the voice ~2.1 s.
+- Language: `speak` passes Qwen3-TTS's language as "auto" unless one is given (mlx-audio's own default
+  is English, which read Chinese as English sounds), and `transcribe` lets Whisper detect it (mlx-audio's
+  command line also defaults to "en", which wrote Chinese speech as made-up English). Checked by speaking
+  and transcribing back: English, Chinese and mixed lines come back word for word.
+
 ## How it runs
 
 - `mtplx-studio.py serve` (launchd `com.anlanglu.mtplx-studio`, `/usr/bin/python3`, port 8204; funnel
-  `/studio` → `127.0.0.1:8204`). One worker runs jobs in order. Logs: `~/.mtplx/logs/studio.log`; one line
+  `/studio` → `127.0.0.1:8204`). One worker runs jobs in order; a second runs the chat page's voice
+  steps. Logs: `~/.mtplx/logs/studio.log`; one line
   per finished job in `~/.mtplx/logs/studio-usage.jsonl`.
 - Each engine step runs as `<venv>/bin/python mtplx_studio_engine.py <step> <job dir>` and holds a router
   memory lease ("studio") only for that step. Leases (GB): transcribe 7, speakers 8, speak 12, make_sound
@@ -52,8 +83,11 @@ from `fetch_output` (audio and images up to 8 MB). Everything is deleted 48 hour
 
 ## Checking it
 
-- `/usr/bin/python3 mtplx-studio.py selftest`: fake engines and router, temp dirs (41 checks: sign-in,
-  ownership, sealing, uploads and handles, downloads, failures, cancel, queue, look_at_video, prune).
+- `/usr/bin/python3 mtplx-studio.py selftest`: fake engines and router, temp dirs (59 checks: sign-in,
+  ownership, sealing, uploads and handles, downloads, failures, cancel, queue, look_at_video, prune, and
+  voice: CORS, nothing kept, its own lane, 429, its interactive lease, the speech language). On the host
+  it needs the cryptography package: `PYTHONPATH=~/Library/Python/3.9/lib/python/site-packages` when HOME
+  is a scratch folder.
 - A test instance without launchd or the funnel: `STUDIO_PORT=8214 STUDIO_JOBS_DIR=… STUDIO_USAGE_LOG=…
   /usr/bin/python3 mtplx-studio.py serve`, then `~/.mtplx/studio/svc/studio_e2e.py` calls every tool on
   the real engines with the admin key.

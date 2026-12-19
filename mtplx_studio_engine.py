@@ -38,6 +38,19 @@ PARAKEET_LANGS = {"bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "e
                   "mt", "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk"}
 SOUND_MODELS = {"effect": "stable-audio-3-small-sfx", "music": "stable-audio-3-small-music",
                 "soundscape": "stable-audio-3-medium"}
+# Qwen3-TTS's languages (its config's codec_language_id) by code; anything else is "auto". mlx-audio's
+# command line defaults to "en", which read Chinese text as English sounds (2026-12-18: Whisper heard
+# "Ok, next telefon É" for a Chinese line); "auto" got Chinese, English and mixed lines word for word.
+TTS_LANGS = {"zh": "chinese", "en": "english", "fr": "french", "de": "german", "it": "italian",
+             "ja": "japanese", "ko": "korean", "pt": "portuguese", "ru": "russian", "es": "spanish"}
+
+
+def tts_lang(lang) -> str:
+    """A language code or name -> the name Qwen3-TTS takes, else "auto" (it works out the language)."""
+    l = str(lang or "").strip().lower()
+    if l in TTS_LANGS.values():
+        return l
+    return TTS_LANGS.get(l.split("-")[0].split("_")[0], "auto")
 
 
 class StepError(Exception):
@@ -117,7 +130,7 @@ def srt_time(t):
 
 def step_transcribe(p, job, work, out):
     src = work / "in" / p["audio"]
-    wav = to_wav16k(src, work / "audio16k.wav")
+    wav = to_wav16k(src, work / "audio16k.wav", p.get("max_s"))      # max_s: the chat page's voice limit
     lang = (p.get("language") or "").lower()[:5] or None
     # Speaker labels need good word timings: Parakeet's are far better than Whisper's (14-turn test
     # 2026-12-14: Parakeet got the first 8 turns exactly, Whisper merged them into 7 segments), so with
@@ -127,10 +140,18 @@ def step_transcribe(p, job, work, out):
     path = MODELS / ("parakeet-tdt-0.6b-v3" if model == "parakeet" else "whisper-large-v3-turbo-asr-fp16")
     argv = [PY, "-m", "mlx_audio.stt.generate", "--model", str(path), "--audio", str(wav),
             "--output-path", str(work / "stt"), "--format", "json"]
-    if lang and model == "whisper":
-        argv += ["--language", lang]
-    if p.get("speakers") and model == "whisper":
-        argv += ["--gen-kwargs", json.dumps({"word_timestamps": True})]
+    gen = {}
+    if model == "whisper":
+        if lang:
+            argv += ["--language", lang]
+        else:
+            # the command's own --language default is "en", which made Whisper write Chinese speech as
+            # made-up English (2026-12-18); None (passed in --gen-kwargs, applied last) lets it detect it
+            gen["language"] = None
+        if p.get("speakers"):
+            gen["word_timestamps"] = True
+    if gen:
+        argv += ["--gen-kwargs", json.dumps(gen)]
     run(argv)
     raw = json.loads(next(iter(sorted(work.glob("stt*.json")))).read_text())
     chunks = raw.get("sentences") or raw.get("segments") or []
@@ -200,8 +221,7 @@ def step_speak(p, job, work, out):
                 # mlx-audio transcribes the reference itself; its default is a Hub id, which can't be
                 # fetched with HF_HUB_OFFLINE (a reference voice without its text used to fail): use our copy
                 extra += ["--stt_model", str(MODELS / "whisper-large-v3-turbo-asr-fp16")]
-    if p.get("language"):
-        extra += ["--lang_code", str(p["language"])]
+    extra += ["--lang_code", tts_lang(p.get("language"))]
     tts = work / "tts"
     run([PY, "-c", TTS_RUN, str(TTS_CACHE_BYTES), "--model", str(MODELS / model), "--text", text,
          "--output_path", str(tts), "--file_prefix", "speech", "--join_audio"] + extra, name="mlx_audio.tts.generate")

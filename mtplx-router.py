@@ -724,6 +724,13 @@ LEASE_POLL_MAX_WAIT_S = 30.0
 CHAT_GRACE_S = 120.0
 RESTART_LIMIT_S = 600.0             # a queued restart waits at most this long for running requests
 LEASE_PROMOTE_S = 900.0
+# A voice step for a chat page (Studio's /v1/voice: speech to text for the message box, a reply
+# read aloud) is part of that chat, not background media (2026-12-18): its lease is "interactive"
+# and does not wait while chats are going. It still needs the memory (it can stop an idle model
+# like a chat request, and asks a pausable video or ComfyUI job to step aside), and goes in arrival
+# order with the chat queue. Only small steps qualify (speech to text 7 GB, speech 12 GB); a bigger
+# lease asking for it is an ordinary one. Only the host's services can take leases (admin key).
+INTERACTIVE_MAX_GB = 16.0
 
 
 @dataclass
@@ -752,6 +759,9 @@ class Lease:
     # then make some progress before it says it may be paused again, or a steady trickle of
     # chats could keep it from ever finishing.
     forced: bool = False
+    # Part of a chat (a voice step for a chat page, INTERACTIVE_MAX_GB at most): it does not wait
+    # while chats are going, and may go ahead of a media lease that does.
+    interactive: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -1372,22 +1382,26 @@ class Router:
     # -- memory leases for non-LLM jobs ------------------------------------
 
     def lease_request(self, name: str, gb: float, client: str,
-                      held: bool = False, pausable: bool = False) -> Lease:
+                      held: bool = False, pausable: bool = False,
+                      interactive: bool = False) -> Lease:
         """Queue a lease. ``held`` re-registers memory the caller already
         occupies (e.g. after a router restart): granted at once, no eviction.
-        ``pausable``: the holder may be asked to stop its job (lease_set_pausable)."""
+        ``pausable``: the holder may be asked to stop its job (lease_set_pausable).
+        ``interactive``: part of a chat (see INTERACTIVE_MAX_GB); ignored for bigger leases."""
         if not (0 < gb <= MAX_LEASE_GB) or gb * 1_000_000_000 > self.budget:
             raise ValueError(
                 f"lease of {gb} GB is outside the 0-{self.budget / 1e9:.0f} GB budget")
         with self.lock:
             lease = Lease(id="lease_" + secrets.token_urlsafe(9), name=name,
-                          need=int(gb * 1_000_000_000), client=client, pausable=bool(pausable))
+                          need=int(gb * 1_000_000_000), client=client, pausable=bool(pausable),
+                          interactive=bool(interactive) and gb <= INTERACTIVE_MAX_GB)
             if held:
                 self._grant_lease(lease)
             else:
                 self.lease_queue.append(lease)
-            log.info("lease %s %s %.1f GB %s (queue %d)", lease.id, name, gb,
-                     lease.status, len(self.lease_queue))
+            log.info("lease %s %s %.1f GB %s%s (queue %d)", lease.id, name, gb,
+                     lease.status, ", part of a chat" if lease.interactive else "",
+                     len(self.lease_queue))
             self.lock.notify_all()
             return lease
 
@@ -1459,13 +1473,14 @@ class Router:
                 lease.reclaim = False       # it can't stop now: withdraw the request
             return True
 
-    def _request_pause(self, why: str) -> bool:
+    def _request_pause(self, why: str, for_chat_lease: bool = False) -> bool:
         """Caller holds self.lock: a chat (not a background chat job) is queued, the head of
         the queue cannot fit and no model can be stopped for it. Ask every granted lease whose
         holder says it may be paused to stop its job and hand the memory back (the video
         service saves its progress after every step). Never for another lease or a background
-        chat job: those wait their turn. True if a pause is pending (asked now or earlier)."""
-        if not any(not self._background(p.meta) for p in self.pending):
+        chat job: those wait their turn, except an interactive lease (``for_chat_lease``: a
+        voice step for a chat page), which is part of a chat. True if a pause is pending."""
+        if not for_chat_lease and not any(not self._background(p.meta) for p in self.pending):
             return False
         pending = False
         for lease in self.leases.values():
@@ -1533,11 +1548,15 @@ class Router:
             return None
         now = time.time() if now is None else now
         head = self.lease_queue[0]
-        if not self._lease_overdue(head, now):
+        if not head.interactive and not self._lease_overdue(head, now):
             why = self._chat_going(now)
             if why:
                 self._note_yield(head, why)
-                return None
+                # a voice step for a chat page is part of that chat: it goes ahead of media
+                # that waits for chats to go quiet
+                head = next((l for l in self.lease_queue if l.interactive), None)
+                if head is None:
+                    return None
         if self.pending and self.pending[0].created < head.created:
             return None
         return head
@@ -1709,9 +1728,9 @@ class Router:
                         due = self._lease_due(now)
                         if due is not None:
                             if self._fits(due.need):
-                                self.lease_queue.popleft()
+                                self.lease_queue.remove(due)     # an interactive one may not be the head
                                 # granted over a chat because it waited lease_promote_s
-                                due.forced = bool(self._chat_going(now))
+                                due.forced = not due.interactive and bool(self._chat_going(now))
                                 self._grant_lease(due)
                                 self.lock.notify_all()
                                 log.info("lease %s %s granted after %.0f s (used %.1f GB)",
@@ -1725,6 +1744,9 @@ class Router:
                             if stop_model is None:
                                 if not self._fast_draining("", due.need):
                                     self._request_idle_lease_release()
+                                    if due.interactive:
+                                        self._request_pause("a voice step for a chat is waiting "
+                                                            "for memory", for_chat_lease=True)
                                 self.lock.wait(0.5)
                                 continue
 
@@ -2027,6 +2049,7 @@ class Router:
                     {"id": l.id, "name": l.name, "gb": round(l.need / 1e9, 1),
                      "client": l.client, "status": l.status, "idle": l.idle,
                      "pausable": l.pausable, "pause_asked": l.reclaim and not l.idle,
+                     "interactive": l.interactive,
                      "held_s": round(now - (l.granted_at or l.created))}
                     for l in [*self.leases.values(), *self.lease_queue]
                 ],
@@ -2984,6 +3007,7 @@ class Handler(BaseHTTPRequestHandler):
                     str(parsed.get("client") or self.client_key)[:40],
                     held=as_bool(parsed.get("held")),
                     pausable=as_bool(parsed.get("pausable")),
+                    interactive=as_bool(parsed.get("interactive")),
                 )
             except (ValueError, TypeError) as exc:
                 self._error(400, str(exc), "invalid_request_error")
@@ -4281,6 +4305,45 @@ def _fast_lane_checks() -> int:
     quiet = r.lease_request("3d", 10.0, "admin", pausable=True)
     assert until(lambda: r.lease_poll(quiet.id)["status"] == "granted")
     assert not r.lease_poll(quiet.id)["forced"]
+    r.shutdown()
+    checks += 1
+
+    # 19) A voice step for a chat page (an interactive lease) is part of the chat: it does not
+    #     wait while chats are going, and goes ahead of a media lease that does; that one still
+    #     waits. A big lease asking to be interactive is an ordinary one.
+    r = router(fast_lane=False)
+    ready(r, big.key)
+    h = ask(r, big)
+    r.start()
+    assert until(lambda: h.admitted)
+    media = r.lease_request("image", 11.0, "image-service")
+    voice = r.lease_request("studio", 7.0, "studio", interactive=True)
+    assert until(lambda: r.lease_poll(voice.id)["status"] == "granted", 3.0), \
+        "a voice step waited for a running chat"
+    assert r.lease_poll(media.id)["status"] == "queued", "media went ahead with the voice step"
+    assert not r.lease_poll(voice.id)["forced"], "a voice step was marked forced"
+    assert r.status()["leases"][0]["interactive"] is True
+    assert r.models[big.key].status == "ready", "the chat model was stopped for a voice step"
+    r.lease_release(voice.id)
+    r.release(h)
+    time.sleep(0.6)
+    assert r.lease_poll(media.id)["status"] == "queued", "media did not wait for the chat grace"
+    huge = r.lease_request("studio", INTERACTIVE_MAX_GB + 1, "studio", interactive=True)
+    assert not huge.interactive, "a big lease was let in as part of a chat"
+    r.shutdown()
+    checks += 1
+
+    # 20) A voice step that can't fit asks a pausable video to step aside, like a chat does;
+    #     an ordinary lease doesn't (17). It runs once the video lets go.
+    r = router(fast_lane=False)
+    held = r.lease_request("video", 92.0, "video-service", held=True, pausable=True)
+    r.start()
+    voice = r.lease_request("studio", 12.0, "studio", interactive=True)
+    assert until(lambda: r.lease_poll(held.id)["release_requested"], 3.0), \
+        "a voice step that can't fit did not ask the video to pause"
+    assert r.lease_poll(voice.id)["status"] == "queued"
+    r.lease_release(held.id)
+    assert until(lambda: r.lease_poll(voice.id)["status"] == "granted", 3.0)
     r.shutdown()
     checks += 1
 

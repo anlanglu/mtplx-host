@@ -32,6 +32,13 @@ Rules (as the ComfyUI wrapper, SECURITY.md "Studio"):
   own jobs) or data: URLs; never host paths.
 * The raw key is held in memory only while the caller's job needs it.
 
+Voice for the chat page (2026-12-18): /v1/voice (what the key may use), /v1/voice/transcribe (a
+recording -> text for the message box) and /v1/voice/speak (a piece of a reply -> MP3). They answer
+in the same request, run on their own lane (a second worker, so they never queue behind music or
+video), take "interactive" router leases (part of a chat: not held back while chats are going), and
+keep nothing: the job's folder is deleted when the step ends and the result lives only until the
+answer is sent. CORS lets the website's origins call them (MTPLX_CORS_ORIGINS, as the router).
+
 Run:  /usr/bin/python3 mtplx-studio.py serve          (launchd com.anlanglu.mtplx-studio)
       /usr/bin/python3 mtplx-studio.py selftest       (fake engines, fake router, temp dirs)
 """
@@ -77,6 +84,19 @@ NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 HANDLE_RE = re.compile(r"^(upload|job):([a-z0-9]{8,40})/([A-Za-z0-9._-]{1,120})$")
 JOB_RE = re.compile(r"^st_[a-f0-9]{16}$")
 TERMINAL = ("done", "failed", "cancelled")
+# voice for the chat page (see the module doc)
+VOICE_MAX_BYTES = 10 * 1024 * 1024                  # one recording
+VOICE_MAX_S = 300                                   # transcribed at most (5 minutes)
+VOICE_MAX_CHARS = 600                               # one piece of a reply (the page sends ~350)
+VOICE_REF_MAX = 2 * 1024 * 1024                     # a saved voice sample, decoded
+VOICE_PER_OWNER = 3                                 # waiting or running at once per key
+VOICE_WAIT_S = 120                                  # the request waits this long, then 503
+VOICE_LEASE_WAIT_S = 90                             # for memory (the router lets voice go first)
+AUDIO_EXT = {"audio/webm": ".webm", "audio/ogg": ".ogg", "audio/mp4": ".m4a", "audio/x-m4a": ".m4a",
+             "audio/aac": ".aac", "audio/mpeg": ".mp3", "audio/wav": ".wav", "audio/x-wav": ".wav",
+             "video/webm": ".webm", "video/mp4": ".m4a"}
+CORS_ORIGINS = tuple(o.strip().rstrip("/") for o in os.environ.get(
+    "MTPLX_CORS_ORIGINS", "https://luckysourdough.com,https://www.luckysourdough.com").split(",") if o.strip())
 
 
 def _cfg():
@@ -123,6 +143,10 @@ class ToolError(Exception):
     pass
 
 
+class Busy(ToolError):
+    """Too many voice steps waiting for this key (HTTP 429)."""
+
+
 # --------------------------------------------------------------------------- keys
 
 class Caller:
@@ -162,6 +186,7 @@ class Studio:
         self.cv = threading.Condition(self.lock)
         self.jobs: dict[str, dict] = {}            # id -> job (memory: raw key, result, process)
         self.queue: list[str] = []
+        self.vqueue: list[str] = []                # voice steps for the chat page: their own lane
         self._load()
 
     # -- store -------------------------------------------------------------
@@ -199,6 +224,9 @@ class Studio:
             data = self.load(d.name)
             if not data:
                 continue
+            if data.get("voice"):                   # a voice step cut off by a restart: keep nothing
+                _rmtree(d)
+                continue
             if data.get("status") not in TERMINAL:
                 data["status"], data["error"] = "failed", "the studio service restarted while it ran"
                 (d / "work").exists() and _rmtree(d / "work")
@@ -223,10 +251,14 @@ class Studio:
     def materialize(self, caller: Caller, ref, dest_dir: Path, default_name: str) -> str:
         """An input (handle or data: URL) -> a plain file in the job's work/in/. Returns its name."""
         import mtplx_vault as vault
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        if isinstance(ref, bytes):                  # a voice recording sent as the request body
+            name = _safe_name(default_name)
+            (dest_dir / name).write_bytes(ref)
+            return name
         if not isinstance(ref, str) or not ref.strip():
             raise ToolError("a file is missing: give an upload:… or job:… handle, or a data: URL")
         ref = ref.strip()
-        dest_dir.mkdir(parents=True, exist_ok=True)
         if ref.startswith("data:"):
             head, _, b64 = ref.partition(",")
             if ";base64" not in head or len(b64) > MAX_INLINE * 4 // 3 + 4:
@@ -275,11 +307,14 @@ class Studio:
                 raise ToolError("unknown job %s" % jid)
             return job
 
-    def submit(self, caller: Caller, tool: str, plan: list, params: dict, inputs: dict, summary: str) -> dict:
+    def submit(self, caller: Caller, tool: str, plan: list, params: dict, inputs: dict, summary: str,
+               voice: bool = False) -> dict:
         with self.lock:
             mine = sum(1 for j in self.jobs.values() if j.get("owner") == caller.name
-                       and j.get("status") in ("queued", "running"))
-        if mine >= MAX_PER_OWNER and not caller.admin:
+                       and j.get("status") in ("queued", "running") and bool(j.get("voice")) == voice)
+        if voice and mine >= VOICE_PER_OWNER:
+            raise Busy("%d voice steps are already waiting for this key; try again in a moment" % mine)
+        if not voice and mine >= MAX_PER_OWNER and not caller.admin:
             raise ToolError("you have %d studio jobs waiting or running; wait for one to finish" % mine)
         jid = "st_" + uuid.uuid4().hex[:16]
         d = self.jdir(jid)
@@ -297,10 +332,18 @@ class Studio:
                "pub": caller.pub, "plan": plan, "summary": summary[:120],
                "prompt": json.dumps(params, ensure_ascii=False),       # sealed at finish (vault SEALED_FIELDS)
                "_raw": caller.raw, "_event": threading.Event()}
+        if voice:
+            # nothing of it is kept: no request text on disk, the folder goes when the step ends
+            job["voice"] = True
+            del job["prompt"]
+            (d / "job.json").write_text(json.dumps({"job_id": jid, "tool": tool, "voice": True}))
         with self.cv:
             self.jobs[jid] = job
-            self.store(job)
-            self.queue.append(jid)
+            if voice:
+                self.vqueue.append(jid)
+            else:
+                self.store(job)
+                self.queue.append(jid)
             self.cv.notify_all()
         log.info("job %s %s queued for %s", jid, tool, caller.name)
         return job
@@ -313,6 +356,7 @@ class Studio:
             job["_cancel"] = True
             if job["status"] == "queued":
                 self.queue = [q for q in self.queue if q != jid]
+                self.vqueue = [q for q in self.vqueue if q != jid]
                 self._finish(job, "cancelled", "cancelled")
             proc = job.get("_proc")
         if proc is not None:
@@ -326,10 +370,13 @@ class Studio:
         job["status"], job["finished"] = status, time.time()
         if error:
             job["error"] = error[:500]
-        work = self.jdir(job["job_id"]) / "work"
-        if work.exists():
-            _rmtree(work)                       # inputs and intermediates: only out/ is kept (and sealed)
-        self.store(job)
+        if job.get("voice"):
+            _rmtree(self.jdir(job["job_id"]))   # a voice step keeps nothing on disk
+        else:
+            work = self.jdir(job["job_id"]) / "work"
+            if work.exists():
+                _rmtree(work)                   # inputs and intermediates: only out/ is kept (and sealed)
+            self.store(job)
         job.pop("_raw", None)
         job.pop("_proc", None)
         ev = job.get("_event")
@@ -338,6 +385,8 @@ class Studio:
         try:
             line = {"ts": round(time.time(), 3), "job_id": job["job_id"], "owner": job["owner"], "tool": job["tool"],
                     "status": status, "run_s": round(job["finished"] - job.get("started", job["finished"]), 1)}
+            if job.get("voice"):
+                line["via"] = "voice"
             self.cfg["usage"].parent.mkdir(parents=True, exist_ok=True)
             with open(self.cfg["usage"], "a") as fh:
                 fh.write(json.dumps(line) + "\n")
@@ -346,24 +395,33 @@ class Studio:
 
     # -- worker ------------------------------------------------------------
 
-    def worker(self) -> None:
+    def worker(self, voice: bool = False) -> None:
+        """One job at a time from the queue (or, voice=True, from the chat page's voice lane)."""
         while True:
             with self.cv:
-                while not self.queue:
+                q = self.vqueue if voice else self.queue
+                while not q:
                     self.cv.wait()
-                jid = self.queue.pop(0)
+                    q = self.vqueue if voice else self.queue
+                jid = q.pop(0)
                 job = self.jobs.get(jid)
                 if not job or job["status"] != "queued":
                     continue
                 job["status"], job["started"] = "running", time.time()
-                self.store(job)
+                if not voice:
+                    self.store(job)
             try:
                 result = self._run(job)
                 if job.get("_cancel"):
                     self._finish(job, "cancelled", "cancelled")
                     continue
                 job["_result"] = result
-                (self.jdir(jid) / "out" / "result.json").write_text(json.dumps(result, ensure_ascii=False))
+                if voice:                       # kept in memory until the answer is sent
+                    mp3 = self.jdir(jid) / "out" / "speech.mp3"
+                    if mp3.exists():
+                        job["_audio"] = mp3.read_bytes()
+                else:
+                    (self.jdir(jid) / "out" / "result.json").write_text(json.dumps(result, ensure_ascii=False))
                 job["files"] = [f for f in result.get("files", [])]
                 self._finish(job, "done")
                 log.info("job %s done in %.1f s", jid, job["finished"] - job["started"])
@@ -380,11 +438,16 @@ class Studio:
         py = self.cfg["python"] or str(self.cfg["home"] / venv / "bin" / "python")
         d = self.jdir(job["job_id"])
         lease = None
+        voice = bool(job.get("voice"))
         if not self.cfg["no_lease"]:
             from mtplx_lease import MemoryLease
-            # 15 minutes, like the other media jobs (the website says so): chats go first
-            lease = MemoryLease(LEASE_NAME, gb, wait_timeout_s=900, cancelled=lambda: bool(job.get("_cancel")))
+            # 15 minutes, like the other media jobs (the website says so): chats go first. A voice step
+            # is part of a chat (interactive: the router doesn't hold it back) and someone is waiting.
+            lease = MemoryLease(LEASE_NAME, gb, wait_timeout_s=VOICE_LEASE_WAIT_S if voice else 900,
+                                cancelled=lambda: bool(job.get("_cancel")), interactive=voice)
             if not lease.acquire():
+                if voice:
+                    raise ToolError("the host had no memory free for this just now; try again in a moment")
                 raise ToolError("the host had no memory free for this step within 15 minutes (chats go first); "
                                 "try again later")
         try:
@@ -773,7 +836,7 @@ def call_tool(st: Studio, caller: Caller, name: str, a: dict) -> dict:
     elif name == "list_jobs":
         n = int(_num(a.get("limit"), 1, 50, 10))
         with st.lock:
-            mine = sorted((j for j in st.jobs.values() if j.get("owner") == caller.name),
+            mine = sorted((j for j in st.jobs.values() if j.get("owner") == caller.name and not j.get("voice")),
                           key=lambda j: j.get("created", 0), reverse=True)[:n]
         if not mine:
             return _content("You have no studio jobs (finished ones are deleted after 48 hours).")
@@ -840,6 +903,30 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):   # noqa: N802 — no per-request access log (keys, names)
         return
 
+    # CORS for the website's chat page (voice); the host's own copy of the page is same-origin
+    def _cors_origin(self):
+        headers = getattr(self, "headers", None)
+        origin = (headers.get("Origin") or "").rstrip("/") if headers is not None else ""
+        return origin if origin and origin in CORS_ORIGINS else None
+
+    def end_headers(self) -> None:
+        origin = self._cors_origin()
+        if origin:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Access-Control-Expose-Headers", "X-Audio-Seconds")
+            self.send_header("Vary", "Origin")
+        super().end_headers()
+
+    def do_OPTIONS(self):  # noqa: N802 — preflight: no key needed, only the website's origins pass
+        ok = self._cors_origin() is not None
+        self.send_response(204 if ok else 403)
+        if ok:
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
+            self.send_header("Access-Control-Max-Age", "86400")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     @property
     def st(self) -> Studio:
         return self.server.studio        # type: ignore[attr-defined]
@@ -890,6 +977,9 @@ class Handler(BaseHTTPRequestHandler):
         caller = self._caller()
         if caller is None:
             return
+        if p == "/v1/voice":                    # the chat page: may this key use voice, and the limits
+            return self._json(200, {"voice": True, "max_record_s": VOICE_MAX_S, "max_bytes": VOICE_MAX_BYTES,
+                                    "max_chars": VOICE_MAX_CHARS, "max_ref_bytes": VOICE_REF_MAX})
         m = re.match(r"^/v1/jobs/(st_[a-f0-9]{16})$", p)
         if m:                                   # the plugin's studio_download lists a job's files here
             try:
@@ -929,6 +1019,10 @@ class Handler(BaseHTTPRequestHandler):
         caller = self._caller()
         if caller is None:
             return
+        if p == "/v1/voice/transcribe":
+            return self._voice_transcribe(caller)
+        if p == "/v1/voice/speak":
+            return self._voice_speak(caller)
         if p == "/v1/uploads":
             data = self._body(MAX_UPLOAD)
             if data is None:
@@ -957,6 +1051,81 @@ class Handler(BaseHTTPRequestHandler):
         if reply is None:
             return self._send(202, b"", "text/plain")
         self._json(200, reply)
+
+    # -- voice for the chat page -----------------------------------------------
+
+    def _voice_run(self, caller: Caller, tool: str, plan: list, params: dict, inputs: dict) -> Optional[dict]:
+        """Submit a voice step, wait for it, and forget it. Sends the error itself and returns None."""
+        try:
+            job = self.st.submit(caller, tool, plan, params, inputs, "voice " + tool, voice=True)
+        except Busy as e:
+            self._err(429, str(e), "busy")
+            return None
+        except ToolError as e:
+            self._err(400, str(e), "bad_request")
+            return None
+        try:
+            if not job["_event"].wait(VOICE_WAIT_S):
+                self.st.cancel(caller, job["job_id"])
+                self._err(503, "the host is busy; try again in a moment", "busy")
+                return None
+            if job["status"] != "done":
+                self._err(502 if job["status"] == "failed" else 503, job.get("error") or job["status"], "failed")
+                return None
+            return job
+        finally:
+            with self.st.lock:
+                self.st.jobs.pop(job["job_id"], None)
+
+    def _voice_transcribe(self, caller: Caller) -> None:
+        """POST /v1/voice/transcribe?lang=xx, the recording as the body -> {"text", "language", "audio_s"}."""
+        data = self._body(VOICE_MAX_BYTES)
+        if data is None:
+            return
+        if len(data) < 64:
+            return self._err(400, "the recording is empty", "bad_request")
+        from urllib.parse import parse_qs
+        q = parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+        lang = re.sub(r"[^a-z-]", "", (q.get("lang") or [""])[0].lower())[:10] or None
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        job = self._voice_run(caller, "transcribe", ["transcribe"],
+                              {"language": lang, "speakers": False, "max_s": VOICE_MAX_S},
+                              {"audio": (data, "recording" + AUDIO_EXT.get(ctype, ".webm"))})
+        if job is not None:
+            r = job.get("_result") or {}
+            self._json(200, {"text": r.get("text", ""), "language": r.get("language"), "audio_s": r.get("audio_s")})
+
+    def _voice_speak(self, caller: Caller) -> None:
+        """POST /v1/voice/speak {"text", "voice"?, "ref"? (data: URL), "ref_text"?, "language"?} -> MP3."""
+        raw = self._body(VOICE_REF_MAX * 2 + 64 * 1024)
+        if raw is None:
+            return
+        try:
+            a = json.loads(raw or b"{}")
+            if not isinstance(a, dict):
+                raise ValueError
+            p = {"text": _text(a.get("text"), "text", VOICE_MAX_CHARS),
+                 "voice": _text(a.get("voice"), "voice", 300, False) or None,
+                 "reference_text": _text(a.get("ref_text"), "ref_text", 500, False) or None,
+                 "language": _text(a.get("language"), "language", 20, False) or None}
+        except ValueError:
+            return self._err(400, "the body is JSON: {text, voice?, ref?, ref_text?, language?}", "bad_request")
+        except ToolError as e:
+            return self._err(400, str(e), "bad_request")
+        inputs = {}
+        ref = a.get("ref")
+        if ref:
+            if not isinstance(ref, str) or not ref.startswith("data:audio/") or len(ref) > VOICE_REF_MAX * 4 // 3 + 64:
+                return self._err(400, "ref is a data:audio/… URL of at most %d MB" % (VOICE_REF_MAX // 2**20),
+                                 "bad_request")
+            inputs["reference_audio"] = (ref, "voice")
+        job = self._voice_run(caller, "speak", ["speak"], p, inputs)
+        if job is not None:
+            audio = job.get("_audio")
+            if not audio:
+                return self._err(502, "the speech model wrote no audio", "failed")
+            secs = (job.get("_result") or {}).get("audio_s")
+            self._send(200, audio, "audio/mpeg", {"X-Audio-Seconds": str(secs or "")})
 
     def _rpc(self, msg, caller: Caller) -> Optional[dict]:
         if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
@@ -1013,6 +1182,7 @@ def _keystore():
 def serve(cfg: dict, keys=None) -> Server:
     st = Studio(cfg, keys or _keystore())
     threading.Thread(target=st.worker, daemon=True, name="studio-worker").start()
+    threading.Thread(target=st.worker, args=(True,), daemon=True, name="studio-voice").start()
 
     def pruner():
         while True:
@@ -1261,6 +1431,118 @@ def selftest() -> int:
         ok(seen.get("auth") == "Bearer " + A and "What colour?" in json.dumps(seen["body"]),
            "look_at_video: with the caller's own key and question")
 
+        # voice for the chat page: limits, CORS, an answer in the same request, nothing kept, own lane
+        ORIGIN = CORS_ORIGINS[0]
+
+        def raw_req(method, path, key=None, data=None, headers=None):
+            h = dict(headers or {})
+            if key:
+                h["Authorization"] = "Bearer " + key
+            rq = urllib.request.Request(base + path, data=data, method=method, headers=h)
+            try:
+                with urllib.request.urlopen(rq, timeout=60) as r:
+                    return r.status, {k.lower(): v for k, v in r.headers.items()}, r.read()
+            except urllib.error.HTTPError as e:
+                return e.code, {k.lower(): v for k, v in e.headers.items()}, e.read()
+
+        st_, v = http("GET", "/studio/v1/voice", A)
+        ok(st_ == 200 and v["voice"] is True and v["max_chars"] == VOICE_MAX_CHARS, "voice: a studio key may use it")
+        ok(http("GET", "/studio/v1/voice", C)[0] == 403 and http("GET", "/studio/v1/voice")[0] == 401,
+           "voice: not without studio, not without a key")
+        st_, hd, _b = raw_req("OPTIONS", "/studio/v1/voice/speak", headers={
+            "Origin": ORIGIN, "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "authorization"})
+        ok(st_ == 204 and hd.get("access-control-allow-origin") == ORIGIN
+           and "Authorization" in hd.get("access-control-allow-headers", ""), "voice: the website's preflight passes")
+        st_, hd, _b = raw_req("OPTIONS", "/studio/v1/voice/speak", headers={"Origin": "https://evil.example"})
+        ok(st_ == 403 and "access-control-allow-origin" not in hd, "voice: another site's preflight fails")
+        before = {d.name for d in cfg["jobs"].glob("st_*")}
+        rec = b"\x1aE\xdf\xa3" + b"opus-recording-bytes" * 8
+        st_, hd, b = raw_req("POST", "/studio/v1/voice/transcribe", A, rec,
+                             {"Content-Type": "audio/webm;codecs=opus", "Origin": ORIGIN})
+        r = json.loads(b) if st_ == 200 else {}
+        ok(st_ == 200 and r.get("text") == "hello there general kenobi" and hd.get("access-control-allow-origin") == ORIGIN,
+           "voice: transcribe answers in the same request, readable by the website (%s)" % st_)
+        ok({d.name for d in cfg["jobs"].glob("st_*")} == before and not any(j.get("voice") for j in studio.jobs.values())
+           and not any(b"opus-recording-bytes" in f.read_bytes() for f in cfg["jobs"].rglob("*") if f.is_file()),
+           "voice: nothing of the recording or the job is kept")
+        lines = [json.loads(l) for l in cfg["usage"].read_text().splitlines()]
+        ok(lines[-1]["tool"] == "transcribe" and lines[-1].get("via") == "voice" and "text" not in lines[-1],
+           "voice: a usage line, marked voice, without the words")
+        ref = "data:audio/mpeg;base64," + base64.b64encode(b"ID3" + b"\0" * 200).decode()
+        st_, hd, b = raw_req("POST", "/studio/v1/voice/speak", A, json.dumps(
+            {"text": "Here is a piece of the reply.", "ref": ref, "ref_text": "Hello."}).encode(),
+            {"Content-Type": "application/json", "Origin": ORIGIN})
+        ok(st_ == 200 and b.startswith(b"ID3") and hd.get("content-type") == "audio/mpeg"
+           and hd.get("x-audio-seconds") == "2.0" and "X-Audio-Seconds" in hd.get("access-control-expose-headers", ""),
+           "voice: speak returns the MP3 and its length (%s)" % st_)
+        ok({d.name for d in cfg["jobs"].glob("st_*")} == before, "voice: speak keeps nothing either")
+        bad = [raw_req("POST", "/studio/v1/voice/speak", A, json.dumps({"text": "x" * (VOICE_MAX_CHARS + 1)}).encode())[0],
+               raw_req("POST", "/studio/v1/voice/speak", A, json.dumps({"text": "hi", "ref": "/etc/passwd"}).encode())[0],
+               raw_req("POST", "/studio/v1/voice/transcribe", A, b"tiny")[0],
+               raw_req("POST", "/studio/v1/voice/transcribe", C, rec)[0]]
+        ok(bad == [400, 400, 400, 403], "voice: too long, a path for a voice, an empty recording, no studio: %s" % bad)
+        # its own lane: a voice step is answered while a long studio job runs
+        txt, _, _ = call(A, "speak", {"text": "SLOW", "wait_seconds": 1})
+        long_job = re.search(r"Job (st_[a-f0-9]{16})", txt).group(1)
+        t0 = time.time()
+        st_, hd, b = raw_req("POST", "/studio/v1/voice/transcribe", A, rec, {"Content-Type": "audio/mp4"})
+        ok(st_ == 200 and time.time() - t0 < 10, "voice: not queued behind a long studio job (%.1f s)" % (time.time() - t0))
+        call(A, "cancel_job", {"id": long_job})
+        # three at once per key, then 429
+        outs = []
+        th = [threading.Thread(target=lambda: outs.append(raw_req("POST", "/studio/v1/voice/speak", A,
+                                                                  json.dumps({"text": "SLOW"}).encode())[0]))
+              for _ in range(3)]
+        for t_ in th:
+            t_.start()
+        t0 = time.time()
+        while sum(1 for j in list(studio.jobs.values()) if j.get("voice")) < 3 and time.time() - t0 < 10:
+            time.sleep(0.1)
+        st_, _h, b = raw_req("POST", "/studio/v1/voice/speak", A, json.dumps({"text": "one more"}).encode())
+        ok(st_ == 429, "voice: at most %d waiting per key (%s)" % (VOICE_PER_OWNER, st_))
+        for j in [j for j in list(studio.jobs.values()) if j.get("voice")]:
+            studio.cancel(Caller("ann", A), j["job_id"])
+        for t_ in th:
+            t_.join(20)
+        t0 = time.time()                            # each request forgets its step right after answering
+        while any(j.get("voice") for j in list(studio.jobs.values())) and time.time() - t0 < 5:
+            time.sleep(0.05)
+        ok(len(outs) == 3 and all(o in (502, 503) for o in outs) and not any(j.get("voice") for j in studio.jobs.values()),
+           "voice: cancelled steps answer and are forgotten (%s)" % outs)
+        # the router lease: interactive for voice, not for other jobs
+        import types
+        got = []
+
+        class FakeLease:
+            def __init__(self, name, gb, **kw):
+                got.append(dict(kw, gb=gb))
+
+            def acquire(self):
+                return True
+
+            def release(self):
+                pass
+        real_mod = sys.modules.get("mtplx_lease")
+        sys.modules["mtplx_lease"] = types.SimpleNamespace(MemoryLease=FakeLease)
+        studio.cfg["no_lease"] = False
+        try:
+            raw_req("POST", "/studio/v1/voice/transcribe", A, rec)
+            call(A, "transcribe", {"audio": "data:audio/wav;base64," + base64.b64encode(b"RIFFx").decode(),
+                                   "wait_seconds": 20})
+        finally:
+            studio.cfg["no_lease"] = True
+            if real_mod is not None:
+                sys.modules["mtplx_lease"] = real_mod
+            else:
+                sys.modules.pop("mtplx_lease", None)
+        ok(len(got) == 2 and got[0]["interactive"] is True and got[0]["wait_timeout_s"] == VOICE_LEASE_WAIT_S
+           and got[1]["interactive"] is False and got[1]["wait_timeout_s"] == 900,
+           "voice: its lease is part of a chat; other jobs' are not (%s)" % got)
+        # the engine's speech language: a code or a name, else auto (mlx-audio's own default was English)
+        import mtplx_studio_engine as eng_mod
+        ok([eng_mod.tts_lang(x) for x in (None, "", "zh", "zh-CN", "Chinese", "en", "xx")] ==
+           ["auto", "auto", "chinese", "chinese", "chinese", "english", "auto"], "engine: speech language")
+
         # list, usage, prune, restart
         txt, err, _ = call(A, "list_jobs", {"limit": 50})
         ok(txt.count("st_") >= 6 and "transcribe" in txt, "list_jobs: mine")
@@ -1277,6 +1559,12 @@ def selftest() -> int:
             {"job_id": "st_0123456789abcdef", "owner": "ann", "status": "running", "tool": "speak", "created": 1}))
         studio2._load()
         ok(studio2.jobs["st_0123456789abcdef"]["status"] == "failed", "start-up: a job left running is failed")
+        vd = cfg["jobs"] / "st_fedcba9876543210"
+        (vd / "work" / "in").mkdir(parents=True)
+        (vd / "job.json").write_text(json.dumps({"job_id": vd.name, "tool": "speak", "voice": True}))
+        (vd / "work" / "params.json").write_text(json.dumps({"text": "private words"}))
+        studio3 = Studio(dict(cfg), KeyStore(kf, af))
+        ok(not vd.exists() and vd.name not in studio3.jobs, "start-up: a voice step cut off by a restart is deleted")
     finally:
         srv.shutdown()
         rs.shutdown()

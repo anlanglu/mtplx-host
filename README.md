@@ -130,6 +130,19 @@ arrived during one waited for it to end (an Everything request waited 15 min at
   ready to step after ~19 s (text encoder 5.6 s, transformer 3.8 s, AdaLN cache
   2-3 s); a resume skips the text encoder and is ready in ~3 s.
 
+**Voice steps are part of a chat (2026-12-18).** The chat page's microphone and Read Aloud
+(Studio's `/v1/voice/*`, see `STUDIO.md`) take a lease too, but someone is waiting for the answer
+in the middle of a chat, so the lease is *interactive* (`MemoryLease(..., interactive=True)`, the
+`interactive` field of `POST /router/lease`; only up to `INTERACTIVE_MAX_GB` 16, and only the
+admin key may take leases at all):
+- It is not held back while a chat is going (`_chat_going`), and it may go ahead of a media lease
+  waiting at the head of the lease queue. It is never `forced`.
+- If it cannot fit and nothing can be unloaded, it asks a pausable lease (a video, a ComfyUI batch)
+  to step aside, as a waiting chat does (`_request_pause(..., for_chat_lease=True)`).
+- Requests still go in arrival order against it: a chat that arrived first is admitted first.
+- Tests: `_fast_lane_selftest` 19-20 (granted beside a running chat while an image lease waits; a
+  17 GB request is not interactive; a held video is asked to pause for it).
+
 **Idle timeout:** an idle chat model (other than a fast-lane model, when there
 is one, which is never stopped for idling) is stopped after 2 hours (`--idle-timeout`,
 `MTPLX_ROUTER_IDLE_S`; 15 min until 2026-12-08). Memory is reclaimed on demand
