@@ -1,7 +1,7 @@
-"""At-rest protection and lifecycle for image / video / 3D job folders.
+"""At-rest protection and lifecycle for video / 3D job folders (and ComfyUI's).
 
-Shared by mtplx-image-service.py, mtplx-video-service.py and
-mtplx-3d-service.py. The full description for users is SECURITY.md.
+Shared by mtplx-video-service.py, mtplx-3d-service.py and mtplx_comfy_secure.py
+(and by mtplx-image-service.py until it was retired on 2026-12-19). The full description for users is SECURITY.md.
 
 Encryption
   Each caller's API key deterministically derives an X25519 key pair

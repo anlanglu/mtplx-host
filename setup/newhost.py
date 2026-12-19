@@ -52,27 +52,28 @@ MTPLX_VENV = HOME / "Library" / "Application Support" / "MTPLX" / "runtime-venv"
 LAUNCH_AGENTS = HOME / "Library" / "LaunchAgents"
 UID = os.getuid()
 
-STACKS = ("chat", "image", "video", "3d", "comfy", "studio")
+# "image" (mtplx-image-service.py on 8006, H3-Image + Qwen Image + the upscaler) was retired on
+# 2026-12-19: pictures come from the ComfyUI stack.
+STACKS = ("chat", "video", "3d", "comfy", "studio")
 # Memory each media stack leases from the router for one job (GB). A stack whose lease does
 # not fit the budget is left out. ComfyUI: 32 for image workflows, 64 for video workflows.
-LEASES = {"image": 52, "video": 92, "3d": 30, "comfy": 32, "studio": 30}
+LEASES = {"video": 92, "3d": 30, "comfy": 32, "studio": 30}
 COMFY_VIDEO_LEASE = 64
 # How the kit's MCP server starts ComfyUI. On MPS, ComfyUI's defaults are slow: sub-quadratic
 # attention, and every text encoder / prompt enhancer on the CPU in fp16. These two flags gave
 # 1.2-3x on the 2026-12-06 cross-benchmark (benchmark/comfy/README.md).
 COMFY_START_CMD = "{python} main.py --listen 127.0.0.1 --port {port} --use-pytorch-cross-attention --gpu-only"
 # launchd services that belong to a stack (the rest are always installed)
-SERVICE_STACK = {"image": "image", "video": "video", "3d": "3d", "comfy-mcp": "comfy",
+SERVICE_STACK = {"video": "video", "3d": "3d", "comfy-mcp": "comfy",
                  "tasks-mcp": "chat", "studio": "studio"}
 # launchd services never installed on a new host (the tps-8001/8002 watchers for
 # retired models were here until their plists were removed, 2026-12-08)
 SKIP_SERVICES: set[str] = set()
 # services that read model files: their launchd job waits for an external data drive
-GUARDED_SERVICES = {"router", "image", "video", "3d", "comfy-mcp"}
+GUARDED_SERVICES = {"router", "video", "3d", "comfy-mcp"}
 # Funnel routes: path, target, stack (None = always)
 ROUTES = [
     ("/", "http://127.0.0.1:8100", None),
-    ("/image", "http://127.0.0.1:8006", "image"),
     ("/video", "http://127.0.0.1:8005", "video"),
     ("/3d", "http://127.0.0.1:8009", "3d"),
     ("/comfy", "http://127.0.0.1:8200", "comfy"),
@@ -88,7 +89,6 @@ ROUTES = [
 ]
 HEALTH = [  # name, url, stack
     ("router", "http://127.0.0.1:8100/router/status", None),
-    ("image", "http://127.0.0.1:8006/health", "image"),
     ("video", "http://127.0.0.1:8005/health", "video"),
     ("3d", "http://127.0.0.1:8009/health", "3d"),
     ("comfy", "http://127.0.0.1:8200/health", "comfy"),
@@ -307,9 +307,6 @@ def build_items(plan: Plan) -> list:
              excludes=["/outputs/", "/runs/", "/settings_snapshots/"]),
         Item("studio", MT / "studio", "studio", 41, venvs=[".venv", ".venv-pyannote", ".venv-ace"],
              excludes=["/bench/", "/test-jobs/", "/svc/", "/hf/"]),
-        Item("h3-image-mlx", MT / "h3-image-mlx", "image", 64, venvs=[".venv"],
-             excludes=["/out/", "/service-out/"]),
-        Item("upscaler", MT / "upscaler", "image", 0.4, venvs=[".venv"]),
         Item("h3-video-mlx", MT / "h3-video-mlx", "video", 107, split="checkpoints",
              venvs=[".venv"], excludes=["/out/", "/service-out/"]),
         Item("trellis-silicon", MT / "trellis-silicon", "3d", 1.3, venvs=[".venv"],
@@ -877,20 +874,6 @@ def install_mtplx_runtime() -> bool:
     return True
 
 
-def install_image() -> None:
-    d = MT / "h3-image-mlx"
-    if not venv_ok(d / ".venv", "import h3_image_mlx"):
-        pip = fresh_venv(d / ".venv")
-        run([pip, "install", "-q", "h3-image-mlx[qwen]"], quiet=True)
-    u = MT / "upscaler"
-    if not venv_ok(u / ".venv", "import realesrgan_mlx"):
-        pip = fresh_venv(u / ".venv")
-        run([pip, "install", "-q", "git+https://github.com/xocialize/realesrgan-mlx.git"
-             "@52c0fc1044277900b995308095a1f3cc484a3581"], quiet=True)
-    if not (u / "upscaler.py").exists():
-        shutil.copy2(SETUP / "files" / "upscaler.py", u / "upscaler.py")
-
-
 def install_video() -> None:
     d = MT / "h3-video-mlx"
     git_clone_into("https://github.com/PipeNetwork/minimax-h3-mlx.git", d)
@@ -976,7 +959,7 @@ def install_engines(plan: Plan) -> None:
     if any(m["engine"] == "mtplx" for m in plan.models):
         if install_mtplx_runtime():
             log("  ok: MTPLX runtime")
-    steps = [("image", install_image), ("video", install_video), ("3d", install_3d),
+    steps = [("video", install_video), ("3d", install_3d),
              ("comfy", install_comfy), ("studio", install_studio)]
     for name, fn in steps:
         if name not in st:
@@ -1086,26 +1069,6 @@ def download_all(plan: Plan, items: list, only_missing_jobs=None) -> None:
                     (dd / ".sha256").write_text(out + "\n")
         for org, repo in plan.unknown_links:
             hf_download(f"{org}/{repo}", MT / "models" / f"{org}--{repo}")
-    if want("h3-image-mlx"):
-        d = MT / "h3-image-mlx"
-        install_image()
-        cli = d / ".venv" / "bin" / "h3-image-mlx"
-        for model, sub in (("h3", "models"), ("qwen-image-2.1-turbo", "qwen-models")):
-            run([cli, "fetch", "--model", model, "--precision", "int8", "--models", d / sub],
-                check=False, quiet=True)
-        if not (d / "loras" / "catalog.json").exists():
-            plan.notes.append("image styles (LoRAs) are not downloadable: copy "
-                              "~/.mtplx/h3-image-mlx/loras from the old host to use styles")
-    if want("upscaler"):
-        u = MT / "upscaler" / "models"
-        for name in ("Real-ESRGAN-x4plus", "Real-ESRGAN-x2plus"):
-            for f in ("config.json", "model.safetensors"):
-                dest = u / name / f
-                if not dest.exists():
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    run(["curl", "-sfL", "-C", "-", "-o", dest,
-                         f"https://huggingface.co/mlx-community/{name}/resolve/main/{f}"],
-                        quiet=True, check=False)
     if want("h3-video-mlx"):
         d = MT / "h3-video-mlx"
         git_clone_into("https://github.com/PipeNetwork/minimax-h3-mlx.git", d)
@@ -1326,8 +1289,8 @@ def verify(plan: Plan, url: str) -> list:
                 problems.append(f"model {parts[0]} files incomplete (./mtplx-router.sh check)")
     tests = [("router self-test", ["/usr/bin/python3", REPO / "mtplx-router.py", "selftest"],
               None, {})]
-    if "image" in plan.stacks():
-        tests.append(("vision review test", [MT / "h3-image-mlx/.venv/bin/python3",
+    if "comfy" in plan.stacks():   # ComfyUI's review_image runs mtplx_review (stdlib)
+        tests.append(("vision review test", ["/usr/bin/python3",
                                              REPO / "benchmark/review_e2e.py", REPO], None, {}))
     if "comfy" in plan.stacks() and (MT / "comfyui-kit-v3/.venv/bin/python").exists():
         kpy = MT / "comfyui-kit-v3/.venv/bin/python"
@@ -1486,7 +1449,7 @@ def cmd_export(a) -> None:
 
 def cmd_move(a) -> None:
     """Move one big folder to another place and leave a symlink."""
-    names = {"models", "comfyui", "comfyui-kit-v3", "h3-image-mlx", "upscaler", "h3-video-mlx",
+    names = {"models", "comfyui", "comfyui-kit-v3", "h3-video-mlx",
              "trellis-silicon", "hf-hub"}
     if a.name not in names:
         die(f"move takes one of: {', '.join(sorted(names))}")
@@ -1551,7 +1514,7 @@ def main(argv=None) -> None:
     p.add_argument("--place", action="append", help="one folder elsewhere: name=path (repeatable)")
     p.add_argument("--models", help="file of Hugging Face links: the chat models to set up")
     p.add_argument("--include-retired", action="store_true", help="also bring the retired models")
-    p.add_argument("--skip", default="", help="leave out stacks: image,video,3d,comfy,studio")
+    p.add_argument("--skip", default="", help="leave out stacks: video,3d,comfy,studio")
     p.add_argument("--kit", help="(with --download) folder holding a copy of the ComfyUI kit")
     p.add_argument("--hostname", default="mtplx-host", help="Tailscale machine name")
     p.add_argument("--benchmark", action="store_true", help="run the quick benchmark at the end")

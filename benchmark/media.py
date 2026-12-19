@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""Benchmark the image, 3D and video job services: memory, time, lease size.
+"""Benchmark the 3D and video job services: memory, time, lease size.
 
-usage: media.py [image] [3d] [video] [--video-steps N] [--video-duration S]
-       (default: image and 3d; video is slow, ask for it by name)
+usage: media.py [3d] [video] [--image PNG] [--video-steps N] [--video-duration S]
+       (default: 3d; video is slow, ask for it by name. --image is the picture the 3D cases
+       turn into a model: one object on a plain background; without it a plain gradient)
+
+The image service was retired on 2026-12-19 (pictures come from ComfyUI; its
+cases are gone from here: ComfyUI has its own benchmark, comfy/comfy_bench.py).
 
 For each service this submits real jobs through its own HTTP API (admin key
 from ~/.mtplx/router.key), samples the memory of the service's process tree
@@ -24,7 +28,7 @@ sys.path.insert(0, HERE)
 import bench  # noqa: E402  (host_id, hardware, footprint helpers)
 
 KEY = open(os.path.expanduser("~/.mtplx/router.key")).read().strip()
-SERVICES = {"image": 8006, "3d": 8009, "video": 8005}
+SERVICES = {"3d": 8009, "video": 8005}
 
 
 def http(method, url, body=None, raw=False, timeout=60):
@@ -128,7 +132,7 @@ def run_job(name, body, timeout_s):
             st = {"status": "timeout"}
         res = {"status": st.get("status"), "wall_s": round(time.time() - t0, 1), "error": st.get("error")}
         if st.get("status") == "done":
-            kind = {"image": "image", "3d": "model", "video": "video"}[name]
+            kind = {"3d": "model", "video": "video"}[name]
             res["_output"] = http("GET", f"{base}/v1/jobs/{jid}/{kind}", raw=True, timeout=300)
     except Exception as e:  # noqa: BLE001
         res = {"status": "error", "error": str(e)[:300], "wall_s": round(time.time() - t0, 1)}
@@ -138,7 +142,7 @@ def run_job(name, body, timeout_s):
 
 
 def tiny_png(w=512, h=512):
-    """Plain gradient PNG, used only if no image job output is available for 3D."""
+    """Plain gradient PNG, used for 3D when no --image is given."""
     raw = b"".join(b"\x00" + b"".join(bytes((x * 255 // w, y * 255 // h, 128)) for x in range(w)) for y in range(h))
     chunk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)  # noqa: E731
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + \
@@ -149,7 +153,8 @@ def main():
     args = sys.argv[1:]
     steps = int(args[args.index("--video-steps") + 1]) if "--video-steps" in args else 2
     dur = int(args[args.index("--video-duration") + 1]) if "--video-duration" in args else 2
-    names = [a for a in args if a in SERVICES] or ["image", "3d"]
+    names = [a for a in args if a in SERVICES] or ["3d"]
+    first_image = open(args[args.index("--image") + 1], "rb").read() if "--image" in args else None
 
     try:
         st = http("GET", "http://127.0.0.1:8100/router/status", timeout=10)
@@ -159,29 +164,9 @@ def main():
         pass
     out_dir = bench.OUT
     os.makedirs(out_dir, exist_ok=True)
-    first_image = None
     for name in names:
         runs = []
-        if name == "image":
-            teapot = "a red ceramic teapot on a wooden table, studio light"
-            # H3 streams its DiT (--dit-mode stream); Qwen is measured at its
-            # default memory_mode (prefetch) and its hungriest (resident).
-            cases = [("h3-512x512", {"prompt": teapot, "width": 512, "height": 512}, "h3"),
-                     ("h3-1024x1024", {"prompt": teapot, "width": 1024, "height": 1024}, "h3"),
-                     ("qwen-512x512", {"model": "qwen", "prompt": teapot, "width": 512, "height": 512}, "qwen"),
-                     ("qwen-1024x1024", {"model": "qwen", "prompt": teapot, "width": 1024, "height": 1024}, "qwen"),
-                     ("qwen-1024x1024-resident", {"model": "qwen", "prompt": teapot, "width": 1024, "height": 1024,
-                                                  "memory_mode": "resident"}, "qwen")]
-            # Upscale cases run last so they can feed the first generated
-            # (1024²) image; a callable body is resolved when the case starts.
-            cases += [
-                ("upscale-2x", lambda: {"operation": "upscale", "scale": 2,
-                                        "image_base64": base64.b64encode(first_image or tiny_png()).decode()}),
-                ("upscale-4x", lambda: {"operation": "upscale", "scale": 4,
-                                        "image_base64": base64.b64encode(first_image or tiny_png()).decode()}),
-            ]
-            timeout = 1800
-        elif name == "3d":
+        if name == "3d":
             img = first_image or tiny_png()
             b64 = base64.b64encode(img).decode()
             cases = [("512", {"image_base64": b64, "pipeline_type": "512"}),
@@ -197,12 +182,10 @@ def main():
             print(f"[{name}] {label} ...", flush=True)
             r = run_job(name, body, timeout)
             blob = r.pop("_output", None)
-            if blob and name == "image" and first_image is None:
-                first_image = blob
             r["case"] = label
             lease = configured_lease(name)
             if isinstance(lease, dict):
-                key = label.split("-")[0] if name == "image" else label
+                key = label
                 val = lease.get(key)
                 if isinstance(val, dict):  # upscale: keyed by scale
                     val = val.get(int(label.split("-")[1][0]))

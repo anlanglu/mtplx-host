@@ -278,8 +278,8 @@ async def main():
     leftover = [f for d in ((comfy / "input"), (jobs_root / "_tmp")) for f in d.rglob("*") if f.is_file()]
     check("no plain input image / temp copy left after the job", not leftover, [str(x) for x in leftover])
 
-    # review_image: a host vision model looks at the caller's own image (mtplx_review, shared
-    # with the image service's /v1/review)
+    # review_image: a host vision model looks at the caller's own image (mtplx_review; the
+    # image service's /v1/review shared it until that service was retired, 2026-12-19)
     def disk():
         return sorted(str(f.relative_to(scratch)) for f in scratch.rglob("*") if f.is_file())
     before = disk()

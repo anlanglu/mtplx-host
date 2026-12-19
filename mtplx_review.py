@@ -1,13 +1,13 @@
 """Vision review: one chat turn on a host vision model, looking at an image someone made.
 
-Shared by the image service (POST /image/v1/review, the client plugin's review_image) and the
-ComfyUI kit wrapper (MCP tool review_image, mtplx_comfy_secure.py), so the two answer the same
-way. Stdlib only: the image service and the ComfyUI wrapper run on different Pythons.
+Used by the ComfyUI kit wrapper (MCP tool review_image, mtplx_comfy_secure.py). Until
+2026-12-19 the image service (POST /image/v1/review, the client plugin's own review_image)
+shared it; that service is retired. Stdlib only, so any of the host's Pythons can import it.
 
 The caller's own chat model may be text-only, so a review runs on one of the host's vision
 models, reached on the router with the host admin key and credited to the caller with
-x-mtplx-on-behalf-of (the router honours that header only from the admin key). Each service
-gates reviews by its own capability class (image, comfy). Nothing is written to disk: the reply
+x-mtplx-on-behalf-of (the router honours that header only from the admin key). The caller
+gates reviews by its own capability class (comfy). Nothing is written to disk: the reply
 is kept in memory for REVIEW_CACHE_S so an identical repeat is answered at once.
 """
 from __future__ import annotations
@@ -71,7 +71,7 @@ REVIEW_RUBRIC_WITH_REFERENCE = (
 
 
 class ReviewError(Exception):
-    """A review that cannot be done: status is the HTTP status the image service answers."""
+    """A review that cannot be done: status is the HTTP status it would be answered with."""
 
     def __init__(self, status: int, message: str, kind: str = "bad_request") -> None:
         super().__init__(message)

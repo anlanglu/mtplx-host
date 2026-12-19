@@ -3,8 +3,8 @@
 mtplx-video-service.py — host-side video generation for MTPLX.
 
 Serves the MiniMax H3-Video model (via the minimax-h3-mlx CLI in
-~/.mtplx/h3-video-mlx) as a small JSON job API, the same way
-mtplx-image-service.py serves H3-Image — clients submit a job, poll, and
+~/.mtplx/h3-video-mlx) as a small JSON job API (as the image service served
+H3-Image until it was retired on 2026-12-19) — clients submit a job, poll, and
 download the MP4 when it is ready. H3-Video is a 33B joint video+audio
 diffusion transformer: a 5-second clip takes roughly 9 minutes per
 denoising step on an M3 Ultra (somewhat faster on M5) and there is no

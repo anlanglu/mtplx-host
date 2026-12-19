@@ -50,8 +50,8 @@ def fetch_status() -> dict:
 # Media job services shown next to the chat models: port, health URL.
 # comfy is the ComfyUI MCP wrapper (mtplx-comfy-mcp.py), which serves
 # /health and /v1/queue from the kit's job registry on the same port.
+# The image service (8006) was retired on 2026-12-19: pictures come from ComfyUI.
 MEDIA = {
-    "image": 8006,
     "video": 8005,
     "3d": 8009,
     "comfy": 8200,

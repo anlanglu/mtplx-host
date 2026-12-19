@@ -43,7 +43,7 @@ ROUTER = "http://127.0.0.1:8100/router/status"
 SLOW_S, FAST_S = 15.0, 5.0
 ROTATE_BYTES = 64 * 1024 * 1024
 KEEP = 4
-EXTRA_PORTS = {"video": 8005, "image": 8006, "3d": 8009, "router": 8100}
+EXTRA_PORTS = {"video": 8005, "3d": 8009, "router": 8100}   # image (8006) retired 2026-12-19
 PATH = f"{HOME}/.mtplx/bin:/opt/homebrew/bin:/usr/bin:/usr/sbin:/bin:/sbin"
 GB = 1e9
 

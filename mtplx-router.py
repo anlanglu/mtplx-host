@@ -295,6 +295,14 @@ BY_MODEL_ID.update({f"{s.provider}/{s.model_id}": s for s in SPECS})
 # and ComfyUI became unrestricted for ~1.5 h (no job ran meanwhile).
 MEDIA_CAPABILITIES = ("image", "video", "3d", "comfy")
 
+# Retired services whose Funnel path is gone: their requests reach the router (Funnel's "/"),
+# which answers 410 with where to go instead (Handler._retired_route).
+RETIRED_PATHS = (
+    ("/image", "The host's image service was retired on 2026-12-19. Make, edit, upscale and "
+               "review pictures with the ComfyUI tools (comfyui): re-run the MTPLX installer "
+               "with --update to get them and drop the old image tools."),
+)
+
 DEFAULT_PORT = 8100
 DEFAULT_BUDGET_GB = 100.0    # was 90 until 2026-11
 DEFAULT_MARGIN_GB = 6.0      # headroom for macOS + OpenCode
@@ -2464,7 +2472,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _on_behalf_of(self, headers: dict) -> None:
         """The host's own services call the router with the admin key on a user's behalf (the
-        image service's /v1/review). They name that user in x-mtplx-on-behalf-of, so the queue,
+        ComfyUI wrapper's review_image; the image service's /v1/review until 2026-12-19). They name that user in x-mtplx-on-behalf-of, so the queue,
         the status page and the usage stats show the real person. Only the admin key may do it,
         and only for a key that exists; access is still decided by the admin key."""
         self._usage_key = None
@@ -2512,10 +2520,26 @@ class Handler(BaseHTTPRequestHandler):
     def _error(self, code: int, message: str, kind: str = "router_error") -> None:
         self._json(code, {"error": {"message": message, "type": kind}})
 
+    def _retired_route(self, path: str) -> bool:
+        """Answer requests for a retired service with 410 and where to go instead.
+
+        Funnel sends a path with no mapping of its own to the router, so once a service's
+        Funnel path is removed, old clients still calling it land here (the image service,
+        retired 2026-12-19: older installs' generate_image, cancel_image, upscale_image and
+        review_image, and people's own scripts). Answered before the key check: it says only
+        that the service is gone. The connection closes (_json), so an unread body is fine."""
+        for prefix, message in RETIRED_PATHS:
+            if path == prefix or path.startswith(prefix + "/"):
+                self._error(410, message, "service_retired")
+                return True
+        return False
+
     # -- routes -----------------------------------------------------------
 
     def do_GET(self) -> None:  # noqa: N802
         path = urllib.parse.urlparse(self.path).path
+        if self._retired_route(path):
+            return
         if self._keys_route("GET", path):
             return
         if path in ("/health", "/router/health"):
@@ -2588,6 +2612,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self) -> None:  # noqa: N802
         path = urllib.parse.urlparse(self.path).path
+        if self._retired_route(path):
+            return
         if self._keys_route("DELETE", path):
             return
         if not self._authorize():
@@ -2921,6 +2947,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         path = urllib.parse.urlparse(self.path).path
+        if self._retired_route(path):
+            return
         if self._keys_route("POST", path):
             return
         provider, backend = split_provider(path)
@@ -4846,6 +4874,17 @@ def _keys_selftest() -> int:
         n += 1
 
     try:
+        # a retired service's path (the image service, 2026-12-19): 410 and where to go, with or
+        # without a key, for every method; nothing else under a similar name is caught
+        for method, path, body in (("POST", "/image/v1/jobs", {"prompt": "x"}), ("GET", "/image/health", None),
+                                   ("GET", "/image", None), ("DELETE", "/image/v1/jobs/abc", None),
+                                   ("POST", "/image/v1/review", {"image_base64": "AA=="})):
+            st, out = http(method, path, body=body)
+            ok(st == 410 and out.get("error", {}).get("type") == "service_retired"
+               and "ComfyUI" in out["error"]["message"], f"{method} {path} says the image service is retired")
+        ok(http("POST", "/image/v1/jobs", key=OWNER, body={"prompt": "x"})[0] == 410, "with a key too")
+        ok(http("GET", "/images/health")[0] != 410 and http("GET", "/v1/image")[0] != 410,
+           "only /image and below are caught")
         # asking for a key: only the hash leaves the browser
         GINA = new_key()
         gh = hash_key(GINA)

@@ -21,9 +21,9 @@ around it WITHOUT editing the kit (see SECURITY.md, "ComfyUI kit"):
   ``job:<id>/<file>``; ``GET /v1/jobs/<id>/files/<file>`` (Bearer) streams the
   decrypted file, and the ``fetch_output`` tool returns small images inline.
 * Reviews. The ``review_image`` tool has a host vision model look at one of the
-  caller's own images (a handle), the same review as the image service's
-  /v1/review (mtplx_review.py): run on the router with the admin key, credited
-  to the caller, nothing written to disk.
+  caller's own images (a handle), with mtplx_review.py (the image service's
+  /v1/review until it was retired on 2026-12-19): run on the router with the
+  admin key, credited to the caller, nothing written to disk.
 * Uploads. ``POST /v1/uploads`` stores an input image sealed to the caller and
   returns ``upload:<id>/<file>``; a handle (output or upload) can be passed
   wherever a tool takes an image path. Raw host paths are refused for non-admin

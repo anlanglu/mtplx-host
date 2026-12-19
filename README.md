@@ -265,265 +265,42 @@ predictable text 48 vs 7.2, after a 30k prompt 22 vs 4.4. By hand (2026-12-18, p
 lease): pong, arithmetic with thinking on and off, the vision test, a tool call and its result
 turn, Chinese.
 
-### Image generation (host-side job service)
+### Image generation (retired 2026-12-19)
 
-There is a further capability, but it is **not** a router chat model:
-`mtplx-image-service.py` runs image generation via MLX (`h3-image-mlx`)
-**on this host** and serves a small JSON job API from `127.0.0.1:8006`.
-Two models share the service and the queue: MiniMax H3-Image (default, best
-quality and text rendering) and Qwen Image 2.1 turbo (`model: "qwen"`, fast
-drafts and edits; low seed-to-seed variety):
+The host's own image service (`mtplx-image-service.py` on 8006, Funnel `/image`, launchd
+`com.anlanglu.mtplx-image`: MiniMax H3-Image and Qwen Image 2.1 turbo, the Real-ESRGAN
+upscaler, curated Qwen LoRA styles, an opt-in prompt enhancer and `POST /v1/review`) was
+retired on 2026-12-19 at the owner's call ("since comfyui already have the image review
+workflow I'm ok with retiring that too"). Pictures, edits, masks, upscaling and reviews come
+from the ComfyUI kit (see "ComfyUI kit" below and `SECURITY.md`); its `review_image` runs the
+same review code (`mtplx_review.py`).
 
-- `POST /v1/jobs` — submit a job (returns a job id + queue position, plus
-  the effective `seed`, `model` and any clamp `notes` — see below). Optional
-  fields: `model` (`"h3"` default or `"qwen"`), `precision` (per-model; both
-  are int8-only today), `seed`, `style` + `style_strength` (qwen; see
-  "Styles" below); and **qwen-only** `negative_prompt`, `steps`
-  (≤ 64), `memory_mode` (`resident|prefetch|micro-fast|micro`, default
-  `prefetch`), `lora` + `lora_scale`, `reference_mode` (`edit|variation`),
-  `strength`, `transparent`. Qwen-only fields on an h3 job are a 400 — the
-  CLI refuses them, so the API says so first.
-- `POST /v1/jobs {"operation":"upscale","image_base64":…,"scale":2|4}` —
-  queue a Real-ESRGAN upscale (see "Upscaling" below). Same queue, auth,
-  cancel and `/v1/jobs/<id>/image` routes as generation.
-- `GET /v1/jobs/<id>` — poll status (`queued` reports queue position;
-  responses echo `seed`, `model`, clamped `width`/`height`, `notes`, and the
-  qwen fields when set)
-- `POST /v1/jobs/<id>/cancel` — cancel a queued job (dequeued, dir kept
-  ~24 h for post-mortems) or kill a running one (the CLI subprocess is
-  terminated). Owner-or-admin only; cancelling a finished job returns it
-  unchanged.
-- `GET /v1/jobs/<id>/image` — finished PNG, served only to the key that
-  submitted the job (or the admin key)
-- `POST /v1/review` — **vision review** (Gate 1 of the stepped video workflow, and the "eyes"
-  for agents whose model cannot see). Body: `image_base64` **or** `image_handle`, optional
-  `reference_base64` / `reference_handle`, optional `question` (replaces the default rubric),
-  optional `model`. Reply `{model, review, truncated, cached?}`. Not a queue job: no MLX lock
-  or lease; the router queues the one chat turn itself (600 s timeout, which covers a cold load).
-  - **Models.** Only vision models that passed the host check (2026-12-06: colours of two halves,
-    reading "HOTEL 42", a small yellow circle; `benchmark/vision_check.py`): Qwen4 8-bit (69 GB,
-    the default chat model), Qwen4 OpenUncensored 8-bit (68 GB) and Gemma 4 26B-A4B Uncensored
-    (58.5 GB, since 2026-12-16) and Gemma 4 31B (79.5 GB, since 2026-12-18); `REVIEW_MODELS` in
-    `mtplx_review.py` (since 2026-12-18 the review code lives there, shared with the ComfyUI
-    kit's `review_image` tool). Without `model`, the
-    service uses one that is **already loaded** (no load, no eviction; usually the caller's own
-    chat model), else one that is loading, else the first in the list (Qwen4 8-bit). Add a model
-    only after it passes the same check (`python3 benchmark/vision_check.py <model id>` on the
-    host: one image, one-line answer).
-  - **Handles.** `job:<id>/<file>` / `upload:<id>/<file>` are the caller's own ComfyUI kit
-    results or uploads, opened with the caller's key from `~/.mtplx/comfy-jobs` (someone
-    else's handle is a 404), so an agent reviews a ComfyUI result without downloading it.
-  - **Duplicates.** Identical reviews (same person, image(s), question and model) that arrive
-    together run once, and a repeat within `REVIEW_CACHE_S` (10 min) gets the same answer
-    (`cached: true`). In memory only, per person.
-  - **Access and credit.** Gated by the `image` class like image jobs. The router turn runs on
-    the admin key (the vision models are restricted), but carries `x-mtplx-on-behalf-of: <key
-    name>`, which the router honours only from the admin key: the queue, the status page and
-    the usage stats show the person who asked; it never changes what a request may do.
-  - **Nothing is stored:** images and the reply exist in memory for the request (and the reply
-    in the 10-minute cache); no file is written.
-  - Client: the image plugin's `review_image` tool (a path or a handle). Test without a model:
-    `benchmark/review_e2e.py` (18 checks; fake router, real handler, real sealed ComfyUI file).
-  - **The same review in the ComfyUI kit** (2026-12-18, owner: "Can we not add image review
-    equivalent to comfyui?"): the ComfyUI MCP server (`/comfy/mcp`) also serves `review_image`
-    (`mtplx_comfy_secure._review_tool`): `image` and optional `reference` are handles, plus
-    `question`, `model` and `timeout_s` (default 300, max 540, under the installer's 600 s tool
-    timeout for this server). It calls `mtplx_review.review` like the image service does (same
-    models, rubric, 10-minute answers, credit), gated by the `comfy` class instead of `image`,
-    and runs the router call on a worker thread so the kit's other tools keep answering. If the
-    answer isn't ready by `timeout_s`, the review carries on and the same call again joins it.
-    Clients see the tool after they reconnect (OpenCode: restart it); no installer change.
-    Tested in `benchmark/comfy/secure_e2e.py` (18 review checks, fake router).
-- `GET /v1/capabilities` — open: models and their parameter ranges
-  (`model_options`), dimension bounds/steps, prompt and reference limits,
-  `cancel: true` (what old services report as `false` or 404)
-- `GET /health` — open
+Why: by 12-18 its only picture traffic was one person's script, which had moved to ComfyUI
+(230 ComfyUI jobs that day, none on the image service after 10:29); upscaling had no use in
+December; reviews were the one thing left, and ComfyUI has had `review_image` since 12-18.
+ComfyUI keeps a model loaded between jobs (H3 ~9 s a picture against ~15-16 s here, which
+reloaded per job), reserves each workflow's real size and steps aside for chat between jobs.
 
-Every job records a seed: the caller's (clamped into the CLI's 0..2^32−1
-range) or a random one drawn at submit time, never at run time — so a
-finished job's output is reproducible from its `GET` metadata. Finished job
-dirs (image, video and 3D alike) are sealed to the owner's key the moment they
-finish and deleted 48 h after finishing, or 1 h after the owner downloads the
-result, whichever comes first — see [SECURITY.md](SECURITY.md).
+What happens to old callers: the Funnel path is gone, so `/image/...` reaches the router, which
+answers **410 `service_retired`** with a pointer to ComfyUI and `--update`
+(`RETIRED_PATHS` in `mtplx-router.py`). Client installers from 2026-12-19 drop the plugin's
+`generate_image`, `cancel_image`, `upscale_image` and `review_image`. The `image` capability
+class stays in `model-classes.json` but gates nothing. Usage history (`launchd-image.log`)
+still counts in the Usage tab. Port 8006 is not reused. The code, the LoRA table and the
+upscaler setup are in git history: `git show bff2ef8:mtplx-image-service.py`,
+`git show bff2ef8:README.md`.
 
-Jobs are serialised through one FIFO queue (the CLI reloads weights per
-call), so roughly 30 s per 1024² H3 image (Qwen turbo: seconds per image
-once loaded) plus any queue wait. It is
-exposed to the tailnet with `tailscale funnel --bg --set-path /image
-http://127.0.0.1:8006` and managed by the launchd agent
-`com.anlanglu.mtplx-image` (installed from `launchd/`). Remote users do
-**not** install anything for it: their `mtplx-image-generation` OpenCode
-plugin (shipped in `mtplx-client`) calls this service over the tailnet, so
-even cheap computers and Windows boxes get in-band image generation. The H3
-weights are gated behind the MiniMax Community License (unusable in
-US/EU/UK/South Korea, and cannot be used to improve other AI models); the
-Qwen weights carry a non-commercial RESEARCH LICENSE — both are fine for
-this personal/friends setup, but keep both caveats in mind when sharing
-this setup. The venv lives in `~/.mtplx/h3-image-mlx/.venv` (Qwen also needs the
-native extra: `pip install "h3-image-mlx[qwen]"` — it ships the
-`h3-image-mlx-qwen-runtime` worker and requires macOS 26.2+). Weights are
-**two separate dirs**: ~46 GB of H3 in `~/.mtplx/h3-image-mlx/models` and
-the ~17 GB Qwen pack in `~/.mtplx/h3-image-mlx/qwen-models` (a shared dir
-collides: both models pin `vae/config.json` with different hashes).
-Nothing is committed. Fetch with
-`h3-image-mlx fetch --model <cli> --precision int8 --models <dir>` (always
-the model's own dir) and confirm with `h3-image-mlx verify`.
+### Video generation (host-side job service)
 
-#### Upscaling (Real-ESRGAN, MLX)
-
-`POST /v1/jobs {"operation":"upscale","image_base64":…,"scale":2|4}` runs a
-tiled Real-ESRGAN 2x/4x on any PNG/JPEG up to 32 MiB and 16 M input pixels
-(output capped at 64 M pixels). It queues like a generation job (same
-auth, MLX lock, cancel, per-key depth) and serves the result on the normal
-`/image` route; alpha is preserved (RGB through Real-ESRGAN, alpha via
-lanczos). Unlike the image models it has its **own** venv and weights, all
-under `~/.mtplx/upscaler/` (nothing committed):
-
-```bash
-python3.12 -m venv ~/.mtplx/upscaler/.venv
-~/.mtplx/upscaler/.venv/bin/pip install "git+https://github.com/xocialize/realesrgan-mlx.git"
-# weight packs (BSD-3; dir names must match the hf_name the package resolves):
-mkdir -p ~/.mtplx/upscaler/models/Real-ESRGAN-x4plus ~/.mtplx/upscaler/models/Real-ESRGAN-x2plus
-curl -sL -o ~/.mtplx/upscaler/models/Real-ESRGAN-x4plus/config.json  https://huggingface.co/mlx-community/Real-ESRGAN-x4plus/resolve/main/config.json
-curl -sL -o ~/.mtplx/upscaler/models/Real-ESRGAN-x4plus/model.safetensors https://huggingface.co/mlx-community/Real-ESRGAN-x4plus/resolve/main/model.safetensors
-curl -sL -o ~/.mtplx/upscaler/models/Real-ESRGAN-x2plus/config.json  https://huggingface.co/mlx-community/Real-ESRGAN-x2plus/resolve/main/config.json
-curl -sL -o ~/.mtplx/upscaler/models/Real-ESRGAN-x2plus/model.safetensors https://huggingface.co/mlx-community/Real-ESRGAN-x2plus/resolve/main/model.safetensors
-```
-
-(`Real-ESRGAN-x4plus` and `Real-ESRGAN-x2plus` on `mlx-community` are the
-public repos; `upscaler.py` in `~/.mtplx/upscaler/` is the worker the
-service spawns — tiled at 256 px so memory stays flat, `--weights` picks
-the pack (default `RealESRGAN_x2plus` for scale 2, `RealESRGAN_x4plus` for
-scale 4), pinned copy below for recovery. `realesrgan-mlx` is not on PyPI
-— install from GitHub.) The service fail-fasts with a clear
-error until `~/.mtplx/upscaler/upscaler.py` exists. Measured on the host
-(2026-12-03, 1024² input): 2x → ~7 s, 4x → ~11 s; at the size cap
-(2000²→8000²) 4x takes ~27 s. Peak footprint (mx peak + RSS) ≈ 2.8 GB for
-2x and 4.6 GB for 4x, flat in tile size — the router lease is 4/6 GB.
-Pinned copy of the worker script (the host copy is authoritative; this is
-for recovery):
-
-<details>
-<summary><code>~/.mtplx/upscaler/upscaler.py</code></summary>
-
-```python
-#!/usr/bin/env python3
-"""Tiled Real-ESRGAN upscaler for the MTPLX image service (Phase 3).
-
-Writes an upscaled PNG to --output; the original is untouched. Weights live
-in ~/.mtplx/upscaler/models/<hf-name> (fetched from mlx-community on
-Hugging Face, BSD-3), discovered via REALESRGAN_MLX_WEIGHTS_DIR. Alpha is
-preserved by upscaling the RGB with Real-ESRGAN and the alpha channel with
-a lanczos resize.
-"""
-import argparse
-import os
-import sys
-from pathlib import Path
-
-HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE / "py"))
-
-import numpy as np
-from PIL import Image
-from realesrgan_mlx.config import VARIANTS
-from realesrgan_mlx.pipeline_mlx import make_upsampler, upscale_image
-
-
-def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--input", required=True)
-    ap.add_argument("--output", required=True)
-    ap.add_argument("--scale", type=int, default=2, choices=(2, 4))
-    ap.add_argument("--weights", default="RealESRGAN_x4plus",
-                    choices=sorted(VARIANTS))
-    ap.add_argument("--weights-dir", default=str(HERE / "models"),
-                    help="parent dir holding <hf-name> subdirs")
-    ap.add_argument("--tile", type=int, default=256,
-                    help="tile size px; caps peak memory on big images")
-    a = ap.parse_args()
-
-    if a.weights not in VARIANTS:
-        print(f"unknown weights '{a.weights}'; known: "
-              + ", ".join(sorted(VARIANTS)), file=sys.stderr)
-        return 3
-    pack = Path(a.weights_dir) / VARIANTS[a.weights].hf_name
-    if not (pack / "model.safetensors").is_file():
-        print(f"upscaler weights not found: {pack}/model.safetensors",
-              file=sys.stderr)
-        return 3
-    os.environ["REALESRGAN_MLX_WEIGHTS_DIR"] = str(Path(a.weights_dir))
-
-    img = Image.open(a.input)
-    alpha = None
-    if img.mode in ("RGBA", "LA", "PA"):
-        alpha = img.convert("RGBA").getchannel("A")
-        img = img.convert("RGB")
-    elif img.mode != "RGB":
-        img = img.convert("RGB")
-
-    up = make_upsampler(a.weights, tile=a.tile)
-    out = upscale_image(a.input, up, outscale=float(a.scale))
-    out_img = Image.fromarray(out)
-
-    if alpha is not None:
-        out_img.putalpha(alpha.resize(out_img.size, Image.LANCZOS))
-    Path(a.output).parent.mkdir(parents=True, exist_ok=True)
-    out_img.save(a.output)
-    print(f"upscaled {a.input} -> {a.output} ({out_img.size[0]}x{out_img.size[1]})")
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
-```
-
-</details>
-
-#### Styles (curated LoRAs)
-
-`~/.mtplx/h3-image-mlx/loras/catalog.json` maps a style name to
-`{file, default_scale, when, trigger_words}` (`file` is relative to the
-loras dir). A qwen job may pass `style` (plain catalog name) and optional
-`style_strength` (0–2); the style implies the qwen model, resolves to
-`--lora` at run time (fixing the catalog fixes queued jobs), and the job
-result echoes which style ran. `/v1/capabilities` serves the catalog's
-use-when texts so plugins can present the choice. Every LoRA is
-sha256-pinned (`.sha256` sidecar next to the file) and was validated with
-the package's `h3_image_mlx.qwen.lora.inspect_adapter` before cataloguing
-it; validate any new LoRA the same way, and never catalogue speed/turbo
-LoRAs (the turbo sampler is already 4-step) or NSFW entries. Qwen-Image
-weights themselves carry the Qwen RESEARCH LICENSE (non-commercial);
-`anime` is apache-2.0 on top of them.
-
-Current catalog (all trained for Qwen-Image 2.1; spot-checked with real
-jobs 2026-12-03):
-
-| style | kind | notes |
-|---|---|---|
-| `consistency` | edit helper | pixel-stable edits with `reference_mode: edit`; no trigger word; skip for big removals/new poses; do not stack with outfit-swap variants |
-| `anime` | t2i style | Japanese anime/illustration; trigger "Anime"; recommended `negative_prompt: NSFW` |
-| `clay-sculpture` | style | claymation look; keep the trigger phrase in the prompt |
-| `voxel` | style | isometric voxel art |
-| `outrun` | style | synthwave/neon 80s |
-| `dot-film` | style | direct-flash 35 mm point-and-shoot film look, hard flash + coarse grain |
-| `natural-exposure` | edit | rebalance a reference photo's exposure to neutral |
-| `multiple-angles` | edit | re-shoot the subject from a named camera position; prompt grammar `<view description>`, e.g. `<mva> front-right quarter view, eye-level shot`; drop scale toward 0.8 if it copies the reference; do not stack with `consistency` |
-| `anyangle` | edit | transfer a camera angle from a second coarse reference (Blender/gaussian-splat render); needs two references; shot-planning niche |
-| `outpaint-v2` | edit | extend past the edges: pad the reference on a gray-filled larger canvas first; keeps the original pixels registered |
-| `object-remover` | edit | remove an object highlighted with a red overlay drawn on the reference, at full quality |
-
-
-
-Same story for video: `mtplx-video-service.py` runs MiniMax H3-Video via
+`mtplx-video-service.py` runs MiniMax H3-Video via
 MLX (`minimax-h3-mlx` port under `~/.mtplx/h3-video-mlx`) and serves the
 same JSON job API from `127.0.0.1:8005` (`GET /v1/jobs/<id>/video` returns
 the finished MP4; `GET /v1/jobs/<id>/frame` returns a first-frame PNG the
 worker extracts with ffmpeg so a vision chat model can check a clip cheaply
 — best-effort, jobs never fail over it; health reports `ready: false` until
-the ~115 GB weights are downloaded). Jobs still run **serially** — image and
-video share one host-wide MLX lock (`~/.mtplx/mlx-generation.lock`) so
-generation never competes with itself. H3-Video is *slow*: a 5 s clip takes
+the ~115 GB weights are downloaded). Jobs still run **serially** — behind one
+host-wide MLX lock (`~/.mtplx/mlx-generation.lock`; the image service shared it until
+2026-12-19) so generation never competes with itself. H3-Video is *slow*: a 5 s clip takes
 roughly 9 min per sampling step and a 15 s clip about 1 h per step, so jobs
 need hours, and the service enforces a 6 h timeout per job. Wall-clock is
 heavily load-dependent, though: the per-step numbers above are a benchmark
@@ -534,10 +311,9 @@ case. Canvas options
 are limited to `16x9 / 9x16 / 1x1 / 4x3 / 3x4` (H3 is trained for a 768-px
 short edge). Exposed with `tailscale funnel --bg --set-path /video
 http://127.0.0.1:8005`, managed by launchd agent `com.anlanglu.mtplx-video`,
-and covered by the same MiniMax Community License caveat as H3-Image.
-Like image generation, remote users install nothing extra — the
-`mtplx-image-generation` plugin also ships a `generate_video` tool that
-polls this service (multi-hour timeout).
+and covered by the MiniMax Community License (not usable in US/EU/UK/South Korea).
+Remote users install nothing extra — the `mtplx-image-generation` plugin (the name is
+historical) ships a `generate_video` tool that polls this service (multi-hour timeout).
 
 One-time install on the host (~115 GB of weights, nothing committed):
 
@@ -570,9 +346,9 @@ in the patch header.
 
 **Stepped video workflow — approve cheap, render expensive.** The intended
 flow puts a gate between every expensive step: (1) make keyframes with the
-image service; (2) review them with `POST /image/v1/review` (the host's
-vision tower checks artifacts and, given `reference_base64`, likeness 0–10
-— seconds to minutes, no MLX lock); (3) get the user's OK on the still
+ComfyUI kit (the image service until 2026-12-19); (2) review them with the kit's
+`review_image` on the result's handle (a host vision model checks artifacts and, given a
+`reference`, likeness 0–10 — seconds to minutes, no lease); (3) get the user's OK on the still
 keyframe; (4) submit a job with `"preview": true` — a draft canvas render
 (`DRAFT_SIZES` in the service, ≈⅓ the tokens per step) that lands in minutes
 (the older ~15–30 min estimate was for a loaded host; ~5 min observed idle,
@@ -581,13 +357,13 @@ draft-grade sharpness (H3 is trained for a 768-px short edge — a preview
 is for approving the *clip*, not judging final quality); (5) only after
 that, the full render, same keyframe and prompt. Preview jobs queue like
 any job (a draft holds the queue slot for its length) and their status
-carries `"preview": true`; the client plugin surfaces both as
-`review_image` and `generate_video(preview: true)`.
+carries `"preview": true`; the client plugin surfaces it as
+`generate_video(preview: true)`.
 
 The gates run **hands-free** — no waiting at each gate for a pre-approving
 user. A chat model cannot watch the MP4 itself, so approve the draft by
 extracting frames (`ffmpeg -ss <t> -i <preview>.mp4 -frames:v 1 -q:v 2
-f.jpg`) and `review_image`-ing them against the keyframe as `reference`
+f.jpg`), sending them with `comfy_upload` and `review_image`-ing them against the keyframe as `reference`
 (likeness + artifacts); then render the full clip with the **preview's
 seed** so the approved motion carries over. Verified end-to-end
 2026-12-05 (beach-run clip: keyframe review 8/10 → draft frames consistent
@@ -754,16 +530,13 @@ read-only, and reaches only public addresses.
 How to connect each client, and the owner's commands: `TASKS_MCP.md`.
 Security: `SECURITY.md`.
 
-### Memory leases (image, video and 3D)
+### Memory leases (video, 3D, ComfyUI and Studio)
 
-Those three services are not router models, but their working sets are huge
-(image ~46 GB, video ~85 GB, 3D ~20-25 GB). Before each job a service takes the
-host-wide MLX file lock and then asks the router for a **memory lease**
-(`mtplx_lease.py`; image 52 GB for H3 / 11 GB for Qwen / 4–6 GB per
-Real-ESRGAN upscale, video 92 GB, 3D
-24-30 GB). Image leases are per-model and sized from
-`benchmark/run.sh media` measurements via `fit.py` (rise + ~2 GB); never
-lower one on a single measurement:
+Those services are not router models, but their working sets are huge
+(video ~85 GB, 3D ~20-25 GB; ComfyUI and Studio below). Before each job a service asks the
+router for a **memory lease** (`mtplx_lease.py`; video 92 GB, 3D 24-30 GB; the retired image
+service took 52 GB for H3 / 11 GB for Qwen). Leases are sized from `benchmark/run.sh media`
+measurements via `fit.py` (rise + ~2 GB); never lower one on a single measurement:
 
 - The router evicts idle chat models to make room, then counts the lease in
   its used-memory ledger, so chat requests cannot start models into that
@@ -773,12 +546,13 @@ lower one on a single measurement:
   crashed service cannot pin memory. After a router restart a running job
   re-registers its lease automatically.
 - If the router is unreachable the job runs anyway (file lock only).
-- Access: `image`, `video` and `3d` have classes like chat models
-  (`./mtplx-router.sh model set image|video|3d restricted`; stored in
+- Access: `video`, `3d` and `comfy` have classes like chat models
+  (`./mtplx-router.sh model set video|3d|comfy restricted`; stored in
   `model-classes.json`, enforced by the services via `mtplx_access.py`, which
   re-reads the files per request). A key needs the capability's class in its
   grant (`key classes NAME --classes ...`); the admin key is never gated.
-  Currently all three are `restricted`.
+  Currently all of them are `restricted` (`image` too, which gates nothing since the image
+  service was retired).
 - API (admin key only): `POST /router/lease {name, gb}`,
   `GET|DELETE /router/lease/<id>`; active leases show in `/router/status`
   under `leases`. `GET /router/lease/<id>?wait=<s>` (max 30) holds the answer
@@ -847,8 +621,8 @@ listings, admin-only process tools, **sealed results and settings** (`~/.mtplx/c
 48 h / 1 h after download, same vault as image/video/3D), and downloads instead of host
 paths: `GET /comfy/v1/jobs/<id>[/files/<file>]`, `POST /comfy/v1/uploads`, the
 `fetch_output` tool, and the client plugin's `comfy_download` / `comfy_upload`; and a
-`review_image` tool (a host vision model looks at one of your handles; see "Vision review"
-above). The wrapper
+`review_image` tool (a host vision model looks at one of your handles with
+`mtplx_review.py`; `benchmark/review_e2e.py` tests that code). The wrapper
 refuses to start without the `cryptography` package (the kit's venv has it). Test it
 without a GPU or the router: `benchmark/comfy/secure_e2e.py` runs the real kit against a
 fake ComfyUI (`KIT=~/.mtplx/comfyui-kit-v3 <kit venv python> benchmark/comfy/secure_e2e.py
@@ -1161,8 +935,8 @@ configured during Tailscale setup. Serve config routes:
 - `/status` → `http://127.0.0.1:8198/` (`serve_site.py`, CORS-enabled
   static server over the TimeShare website repo; needed so the GitHub
   Pages site can fetch `status.json` cross-origin)
-- `/image` → `http://127.0.0.1:8006` (image job service; see
-  "Image generation" above)
+- `/image` was `http://127.0.0.1:8006` (the image service) until 2026-12-19; removed, so
+  old callers reach the router's 410 (see "Image generation (retired 2026-12-19)")
 - `/video` → `http://127.0.0.1:8005` (video job service; see
   "Video generation" above)
 - `/3d` → `http://127.0.0.1:8009` (image-to-3D job service; see

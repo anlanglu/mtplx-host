@@ -1,6 +1,7 @@
 # How the host protects your prompts and generated files
 
-This is the scheme for **images, video and 3D** (the job services) and for
+This is the scheme for **video and 3D** (the job services; the image service followed it
+until it was retired on 2026-12-19), the **ComfyUI kit** and **Studio**, and for
 **background chat jobs** (a chat reply the host finishes even if the client
 goes away), plus what happens to ordinary **chat** data. The website's *Privacy* tab says the same thing in
 plain language; this file is the technical version. Code: `mtplx_vault.py`.
@@ -112,9 +113,9 @@ made them, so they had seen them. Now a key can be made in the person's own brow
 
 ## ComfyUI kit
 
-The extra image/edit/upscale/video workflows (S.'s agent kit, served by
-`mtplx-comfy-mcp.py` at `/comfy/mcp`) follow the same rules as the image
-service. The kit itself was written for one person on their own machine (no
+The image, edit, upscale and video workflows (S.'s agent kit, served by
+`mtplx-comfy-mcp.py` at `/comfy/mcp`; since 2026-12-19 the only way to make pictures on the
+host) follow the same rules as the job services. The kit itself was written for one person on their own machine (no
 sign-in, results as host file paths, prompts in plain manifests), so
 `mtplx_comfy_secure.py` wraps it without editing it:
 
@@ -159,12 +160,13 @@ memory until your job has run, for opening your uploads and for look_at_video).
 
 ## Vision reviews
 
-`POST /image/v1/review` (the image plugin's `review_image` tool) and the ComfyUI kit's own
-`review_image` tool (`/comfy/mcp`, since 2026-12-18) show an image to one of the host's vision
-models and return its written review. Both use the same code (`mtplx_review.py`).
+The ComfyUI kit's `review_image` tool (`/comfy/mcp`, since 2026-12-18) shows an image to one
+of the host's vision models and returns its written review (`mtplx_review.py`). Until
+2026-12-19 the image service's `POST /image/v1/review` (the image plugin's own `review_image`)
+did the same with the same code; that service is retired.
 
 * **Nothing is written to disk.** The image(s), the question and the reply exist in the
-  service's memory (the image service's, or the ComfyUI wrapper's) for the request. The reply is also kept in memory for 10 minutes, keyed by
+  ComfyUI wrapper's memory for the request. The reply is also kept in memory for 10 minutes, keyed by
   the person and a hash of the images and question, so an identical repeat is answered without
   running again; nobody else can get it.
 * **ComfyUI handles** (`job:…`, `upload:…`) are opened with the caller's own key, like a
@@ -173,8 +175,7 @@ models and return its written review. Both use the same code (`mtplx_review.py`)
   restricted-class) but is labelled with the caller's key name (`x-mtplx-on-behalf-of`, accepted
   only from the admin key), so usage and the status page show who asked. The label never grants
   anything.
-* Access needs the `image` class through the image service, as for image jobs, or the `comfy`
-  class through the ComfyUI kit (which takes handles only, never host paths).
+* Access needs the `comfy` class (the ComfyUI kit takes handles only, never host paths).
 
 ## Background chat jobs
 
@@ -454,10 +455,10 @@ chat client in the browser:
 
 ## For operators
 
-* `GET /health` on the image, video and 3D services reports
+* `GET /health` on the video and 3D services reports
   `"at_rest_encryption": true` when the library loaded. If it says `false`
   new jobs are **not** sealed; fix the venv (`pip install cryptography`) and
-  restart. The three venvs used by the launchd jobs each need it.
+  restart. The venvs used by the launchd jobs each need it.
 * Background chat jobs need `cryptography` in the **router's** Python (the
   launchd job runs `/usr/bin/python3`; install with
   `/usr/bin/python3 -m pip install --user cryptography`). The router logs
