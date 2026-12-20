@@ -437,8 +437,9 @@ roughly two minutes for a 100,000-token session).
 
 **The website's chat page** (`timeshare-website/chat.html`, luckysourdough.com) is a
 chat client in the browser:
-- Its conversations are saved in that browser's `localStorage`, one list per key (a
-  SHA-256 tag of the key), and never on the host.
+- Its conversations are saved in that browser, one record per chat in IndexedDB (database
+  `mtplx-chat`; until 2026-12-19 one `localStorage` list), under a SHA-256 tag of the key,
+  and never on the host. A browser without IndexedDB keeps the `localStorage` list.
 - The key is kept in the tab's `sessionStorage`, or in `localStorage` if the person
   ticks "Remember me".
 - Replies are resumable chats (above: sealed while kept, deleted 15 minutes after the
