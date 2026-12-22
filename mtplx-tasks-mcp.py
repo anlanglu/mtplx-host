@@ -2548,6 +2548,23 @@ def selftest() -> None:  # noqa: C901 - one linear script
         ok('OK:Added "NVDA watch" (every 15m, with tools, quiet: posted only when' in a3 and "qrule=True" in a3,
            "schedules: a quiet check can be asked for, and the rules say when")
         ok(res.get("schedules") == [] and "SCHED" not in res["answer"], "schedules: none without a home base")
+        # time windows (2026-12-22): checked as the home base checks them, only offered when it runs them
+        wp = mtplx_agent.when_problem
+        ok(all(wp(w) == "" for w in ("weekdays 06:00-19:00 every 15m", "weekdays every 15m from 6am to 7pm",
+                                     "mon,wed 9-5pm every 2h", "weekdays 9:00-17:00 hourly", "weekdays every 30m",
+                                     "every 15m between 9 and 5pm", "daily 22:00-02:00 every 30m",
+                                     "hourly :15", "every 30m", "weekdays 07:30")),
+           "schedules: time windows and the old forms pass")
+        ok(all(wp(w) for w in ("weekdays 06:00-19:00 every 5m", "weekdays 06:00-06:00 every 15m",
+                               "funday 06:00-19:00 every 15m", "weekdays 25:00-19:00 every 15m", "every 15m sometime")),
+           "schedules: bad windows are refused")
+        ok("too old for time windows" in wp("weekdays 06:00-19:00 every 15m", False) and wp("every 30m", False) == "",
+           "schedules: an older home base gets no window")
+        base = dict(sched, list=[])
+        ok("06:00-19:00 every 15m" in mtplx_agent.sched_rules(dict(mtplx_agent.sched_conf(base), windows=True))
+           and "06:00-19:00" not in mtplx_agent.sched_rules(mtplx_agent.sched_conf(base))
+           and mtplx_agent.sched_conf(dict(base, windows=True))["windows"] is True,
+           "schedules: the rules offer windows only when the home base runs them")
         text, err = tool(good, "delegate_task", {"task": "an MCP caller", "schedules": sched, "wait_seconds": 60})
         ok(not err and "SCHED" not in text, "schedules: never for an MCP caller")
         st, _, _ = req("GET", "/tasks/v1/agent/info")

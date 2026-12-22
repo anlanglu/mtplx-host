@@ -269,8 +269,8 @@ these up with the `schedules` tools: schedule_add, schedule_remove and schedule_
   schedule_add once for each, up to {adds} in one reply.
 - Times in `when` are in the home base's time zone, {tz}{here}. Forms: daily 08:00,
   weekdays 07:30, weekends 10:00, mon,wed,fri 18:00, monthly 5 19:00, hourly, hourly :15,
-  every 30m, every 2h (at least 15 minutes apart). There are no one-time runs: for a one-time
-  request ("tomorrow at 3pm") say so, and add nothing unless they want it to repeat.
+  every 30m, every 2h (at least 15 minutes apart).{window} There are no one-time runs: for a
+  one-time request ("tomorrow at 3pm") say so, and add nothing unless they want it to repeat.
 - Check their schedules below (or schedule_list) before adding: if one already does the same
   thing, even under another name, say so instead of adding a duplicate. To change one, add it
   again with the same name (that replaces it); schedule_remove removes one.
@@ -287,13 +287,21 @@ these up with the `schedules` tools: schedule_add, schedule_remove and schedule_
 Their schedules now: {have}
 """
 
+# only when the home base can run them (info feature "sched-window", 2026-12-22)
+WINDOW_RULE = """ A repeating run can also be kept to a time window:
+  weekdays 06:00-19:00 every 15m runs at 06:00, 06:15, ... 19:00 on weekdays (also
+  mon,wed 09:00-17:00 every 1h, daily 22:00-02:00 every 30m). Use a window when something only
+  matters at certain hours (market hours, office hours) instead of a schedule that runs all day
+  and stops itself; the task may still check for holidays."""
+
 SCHED_TOOLS = [
     {"name": "schedule_add",
      "description": ("Set up a task that runs later on a repeating schedule on the person's home base "
                      "(added when your reply reaches them, with Undo). One call per schedule."),
      "inputSchema": {"type": "object", "required": ["when", "name", "task"], "properties": {
          "when": {"type": "string", "description": "daily 08:00, weekdays 07:30, weekends 10:00, "
-                  "mon,wed,fri 18:00, monthly 5 19:00, hourly, hourly :15, every 30m, every 2h "
+                  "mon,wed,fri 18:00, monthly 5 19:00, hourly, hourly :15, every 30m, every 2h, and, "
+                  "where the rules say their home base can, a time window: weekdays 06:00-19:00 every 15m "
                   "(home base time zone)"},
          "name": {"type": "string", "description": "short name; an existing schedule's name replaces it"},
          "task": {"type": "string", "description": "what each run should do, complete on its own"},
@@ -315,9 +323,54 @@ SCHED_TOOLS = [
 SCHED_DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 
-def when_problem(spec: str) -> str:
-    """Why the home base would refuse this `when`, or "" (the same rules as its parse_when)."""
+SCHED_EVERY = r"every (\d+) ?(m|min|mins|minutes|h|hr|hrs|hours)"
+SCHED_CLOCK = r"(\d{1,2})(?::(\d{2}))? ?(am|pm)?"
+
+
+def _days_problem(word: str) -> str:
+    if word in ("daily", "every day", "weekdays", "weekends"):
+        return ""
+    bad = [d for d in word.split(",") if d.strip()[:3] not in SCHED_DAYS]
+    return 'unknown day "%s" (use mon,tue,wed,thu,fri,sat,sun)' % bad[0] if bad else ""
+
+
+def window_problem(s: str) -> Optional[str]:
+    """For a time window ("weekdays 06:00-19:00 every 15m"): why the home base would refuse it, or "".
+    None when `s` is not a window (the same rules as the home base's parse_window)."""
+    if re.fullmatch(r"hourly(?: (?:at )?:?\d{1,2})?", s):
+        return None
+    every = re.search(r"\b" + SCHED_EVERY + r"\b", s) or re.search(r"\bhourly\b", s)
+    if not every:
+        return None
+    rest = re.sub(r"\s+", " ", s[:every.start()] + " " + s[every.end():]).strip()
+    if not rest:
+        return None
+    mins = 60 if every.group(0) == "hourly" else int(every.group(1)) * (60 if every.group(2).startswith("h") else 1)
+    m = re.fullmatch(r"(?:on )?(daily|every day|weekdays|weekends|(?!from |between )[a-z,]+?)?,? ?"
+                     r"(?:(?:from|between) )?(?:" + SCHED_CLOCK + r" ?(?:-|–|to|and|until|till) ?" + SCHED_CLOCK + r")?", rest)
+    if not m or not (m.group(1) or m.group(2)):
+        return 'could not read "%s": a time window looks like weekdays 06:00-19:00 every 15m' % s
+    why = _days_problem(m.group(1) or "daily")
+    if not why and m.group(2) is not None:
+        why = _time_problem(m.group(2), m.group(3), m.group(4) or m.group(7)) or \
+            _time_problem(m.group(5), m.group(6), m.group(7))
+        if not why and (m.group(2), m.group(3) or "00", m.group(4)) == (m.group(5), m.group(6) or "00", m.group(7)):
+            why = "the window must not start and end at the same time"
+    if not why and not 15 <= mins <= 24 * 60:
+        why = "schedules run at most every 15 minutes" if mins < 15 else "the gap between runs must be 24 hours at most"
+    return why
+
+
+def when_problem(spec: str, windows: bool = True) -> str:
+    """Why the home base would refuse this `when`, or "" (the same rules as its parse_when). `windows`:
+    the person's home base runs time windows (older ones refuse them)."""
     s = re.sub(r"\s+", " ", str(spec or "").strip().lower())
+    why = window_problem(s)
+    if why is not None:
+        if why or windows:
+            return why
+        return ("their home base is too old for time windows; ask them to update it (the home base "
+                "installer), or use a schedule without a window")
     m = re.fullmatch(r"every (\d+) ?(m|min|mins|minutes|h|hr|hrs|hours)", s)
     if m:
         return "" if int(m.group(1)) * (60 if m.group(2).startswith("h") else 1) >= 15 \
@@ -333,13 +386,8 @@ def when_problem(spec: str) -> str:
     m = re.fullmatch(r"(?:(daily|every day|weekdays|weekends|[a-z,]+) )?(?:at )?(\d{1,2})(?::(\d{2}))? ?(am|pm)?", s)
     if not m:
         return ('could not read "%s": use daily 08:00, weekdays 07:30, mon,wed 18:00, monthly 5 19:00, '
-                'hourly or every 30m' % spec)
-    word = m.group(1) or "daily"
-    if word not in ("daily", "every day", "weekdays", "weekends"):
-        bad = [d for d in word.split(",") if d.strip()[:3] not in SCHED_DAYS]
-        if bad:
-            return 'unknown day "%s" (use mon,tue,wed,thu,fri,sat,sun)' % bad[0]
-    return _time_problem(m.group(2), m.group(3), m.group(4))
+                'hourly, every 30m%s' % (spec, " or weekdays 06:00-19:00 every 15m" if windows else ""))
+    return _days_problem(m.group(1) or "daily") or _time_problem(m.group(2), m.group(3), m.group(4))
 
 
 def _time_problem(hour: str, minute, ampm) -> str:
@@ -362,7 +410,7 @@ def sched_conf(v) -> Optional[dict]:
         return None
     items = [x for x in (v.get("list") or []) if isinstance(x, dict)][:50]
     return {"tz": _line(v.get("tz"), 64) or "UTC", "utc": _line(v.get("utc"), 16),
-            "here": _line(v.get("here"), 64), "chats": bool(v.get("chats")),
+            "here": _line(v.get("here"), 64), "chats": bool(v.get("chats")), "windows": bool(v.get("windows")),
             "list": [{"name": _line(x.get("name"), 60), "when": _line(x.get("when"), 60),
                       "tools": bool(x.get("tools")), "quiet": bool(x.get("quiet")), "here": bool(x.get("here")),
                       "task": _line(x.get("task"), 150)} for x in items]}
@@ -380,7 +428,8 @@ def sched_rules(c: dict) -> str:
     return SCHED_RULES.format(adds=MAX_SCHED_ADDS, where=where, have=have,
                               tz=c["tz"] + (" (%s)" % c["utc"] if c["utc"] else ""),
                               here="; the person is in %s, so convert times they give" % c["here"]
-                              if c["here"] else "; convert times they give in another zone")
+                              if c["here"] else "; convert times they give in another zone",
+                              window=WINDOW_RULE if c.get("windows") else "")
 
 
 def sched_call(t, name: str, args: dict) -> tuple:
@@ -411,7 +460,7 @@ def sched_call(t, name: str, args: dict) -> tuple:
         task = str(args.get("task") or "").strip()[:20000]
         if not (when and label and task):
             return "schedule_add needs when, name and task.", True
-        why = when_problem(when)
+        why = when_problem(when, bool(t.sched.get("windows")))
         if why:
             return "Not added: " + why + ".", True
         tools = args.get("tools")
