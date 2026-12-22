@@ -67,6 +67,23 @@ MTP_DRAFTER=
 #                   chat_template_kwargs or reasoning_effort "none" still wins);
 #                   unset leaves oMLX's own setting unchanged
 THINKING=
+#   DFLASH          omlx only: yes|no, DFlash speculative decoding with a
+#                   separate draft model (oMLX 0.8.8+: Qwen4, Gemma 4, Muse
+#                   Glimmer; Glimmer and Gemma speculate for one request at a
+#                   time). Not together with MTP=yes. unset leaves it unchanged
+DFLASH=
+#   DFLASH_DRAFTER  omlx only: Hugging Face org/repo of the DFlash draft model,
+#                   downloaded to ~/.mtplx/models/<org>--<repo> (with .sha256);
+#                   if it is missing, the model starts without DFlash
+DFLASH_DRAFTER=
+#   DFLASH_DRAFT_QUANT  omlx only: yes|no, let oMLX quantize a bf16 draft model
+#                   to 4-bit at load (oMLX's default is yes); unset = default
+DFLASH_DRAFT_QUANT=
+#   REASONING_EFFORT  omlx only: the chat template's reasoning_effort default
+#                   (Muse Glimmer: low|medium|high|xhigh; its template's own
+#                   default is xhigh); a request's reasoning_effort or
+#                   chat_template_kwargs still wins; unset leaves it unchanged
+REASONING_EFFORT=
 
 # Size cap for oMLX's prompt cache on disk (~/.omlx/cache). Every oMLX model
 # shares that folder and one size budget, so this is set here for all of them,
@@ -469,8 +486,29 @@ PY
           OMLX_MTP_EFF=no
         fi
       fi
+      # DFlash (conf DFLASH / DFLASH_DRAFTER): oMLX loads the draft model from
+      # dflash_draft_model, a local folder here (never a Hub download at
+      # load). A missing draft means this start goes without DFlash, as with
+      # MTP_DRAFTER above.
+      OMLX_DFLASH_EFF="${DFLASH:-}"
+      OMLX_DFLASH_DRAFT=""
+      if [ "$OMLX_DFLASH_EFF" = yes ]; then
+        if [ -z "$DFLASH_DRAFTER" ]; then
+          echo "DFLASH=yes needs DFLASH_DRAFTER; serving without DFlash" >&2
+          OMLX_DFLASH_EFF=no
+        else
+          OMLX_DFLASH_DRAFT="$HOME/.mtplx/models/${DFLASH_DRAFTER/\//--}"
+          if [ ! -f "$OMLX_DFLASH_DRAFT/config.json" ] || [ ! -f "$OMLX_DFLASH_DRAFT/.sha256" ]; then
+            echo "DFlash drafter $DFLASH_DRAFTER is not downloaded ($OMLX_DFLASH_DRAFT); serving without DFlash" >&2
+            OMLX_DFLASH_EFF=no
+            OMLX_DFLASH_DRAFT=""
+          fi
+        fi
+      fi
       OMLX_MODEL_ID="$PACK" OMLX_ALIAS="$MODEL_ID" OMLX_TRUST="${TRUST_REMOTE_CODE:-no}" \
-      OMLX_MTP="$OMLX_MTP_EFF" OMLX_THINKING="${THINKING:-}" python3 - <<'PY' || true
+      OMLX_MTP="$OMLX_MTP_EFF" OMLX_THINKING="${THINKING:-}" \
+      OMLX_DFLASH="$OMLX_DFLASH_EFF" OMLX_DFLASH_DRAFT="$OMLX_DFLASH_DRAFT" \
+      OMLX_DFLASH_QUANT="${DFLASH_DRAFT_QUANT:-}" OMLX_EFFORT="${REASONING_EFFORT:-}" python3 - <<'PY' || true
 import json, os, pathlib, sys
 p = pathlib.Path(os.environ["HOME"]) / ".omlx" / "model_settings.json"
 try:
@@ -498,6 +536,31 @@ if think is None and os.environ["OMLX_THINKING"]:
 if think is not None and m.get("enable_thinking") is not think:
     m["enable_thinking"] = think
     changed = True
+dflash = {"yes": True, "no": False}.get(os.environ["OMLX_DFLASH"])
+if dflash is None and os.environ["OMLX_DFLASH"]:
+    print(f"DFLASH={os.environ['OMLX_DFLASH']!r} ignored: use yes or no", file=sys.stderr)
+if dflash is not None and m.get("dflash_enabled") is not dflash:
+    m["dflash_enabled"] = dflash
+    changed = True
+draft = os.environ["OMLX_DFLASH_DRAFT"]
+if dflash and draft and m.get("dflash_draft_model") != draft:
+    m["dflash_draft_model"] = draft
+    changed = True
+quant = {"yes": True, "no": False}.get(os.environ["OMLX_DFLASH_QUANT"])
+if quant is None and os.environ["OMLX_DFLASH_QUANT"]:
+    print(f"DFLASH_DRAFT_QUANT={os.environ['OMLX_DFLASH_QUANT']!r} ignored: use yes or no", file=sys.stderr)
+if quant is not None and m.get("dflash_draft_quant_enabled") is not quant:
+    m["dflash_draft_quant_enabled"] = quant
+    changed = True
+effort = os.environ["OMLX_EFFORT"]
+if effort:
+    ct = m.get("chat_template_kwargs")
+    if not isinstance(ct, dict):
+        ct = {}
+    if ct.get("reasoning_effort") != effort:
+        ct["reasoning_effort"] = effort
+        m["chat_template_kwargs"] = ct
+        changed = True
 if changed:
     d.setdefault("version", 3)
     p.parent.mkdir(parents=True, exist_ok=True)

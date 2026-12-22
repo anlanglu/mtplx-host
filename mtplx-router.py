@@ -188,6 +188,10 @@ class Spec:
     # conf FAST_LANE=yes: kept loaded and allowed ahead of the queue (see the
     # module docstring). At most one model should set it.
     fast_lane: bool = False
+    # conf REASONING_EFFORTS="low medium high xhigh": the only reasoning_effort values the model's
+    # chat template names, weakest first (Muse Glimmer always reasons; other values reach it as
+    # unknown strengths). Empty = pass whatever the client sends. See effort_fix.
+    efforts: tuple[str, ...] = ()
 
     @property
     def base_bytes(self) -> int:
@@ -265,6 +269,7 @@ def load_specs(
             not in ("no", "false", "0", "off"),
             fast_lane=c.get("FAST_LANE", "no").strip().lower()
             in ("yes", "true", "1", "on"),
+            efforts=tuple(c.get("REASONING_EFFORTS", "").lower().split()),
         ))
     # Port order keeps the same catalogue order as the old hardcoded tuple.
     return tuple(sorted(specs, key=lambda s: s.port))
@@ -2135,6 +2140,46 @@ def resolve_key(body: dict, provider: str | None) -> str | None:
     return None
 
 
+EFFORT_WEAKEST = ("none", "off", "minimal", "min", "lowest", "disabled", "false")
+EFFORT_STRONGEST = ("max", "maximum", "highest", "extreme")
+
+
+def effort_fix(body: dict, provider: str | None) -> bool:
+    """Fit a request's reasoning effort to what its model accepts (conf REASONING_EFFORTS).
+    "none"/"minimal" and the like become the weakest value (a model that always reasons cannot
+    skip it), "max" the strongest, anything else unknown is dropped (the model's default then
+    applies). Looks at reasoning_effort, chat_template_kwargs.reasoning_effort and
+    reasoning.effort. True if it changed the body."""
+    if not isinstance(body, dict):
+        return False
+    key = resolve_key(body, provider)
+    spec = BY_KEY.get(key) if key else None
+    if not spec or not spec.efforts:
+        return False
+    changed = False
+    spots = [(body, "reasoning_effort")]
+    for sub in ("chat_template_kwargs", "reasoning"):
+        if isinstance(body.get(sub), dict):
+            spots.append((body[sub], "reasoning_effort" if sub == "chat_template_kwargs" else "effort"))
+    for d, k in spots:
+        if k not in d:
+            continue
+        v = d[k]
+        low = v.strip().lower() if isinstance(v, str) else ""
+        if low in spec.efforts:
+            if v != low:
+                d[k], changed = low, True
+            continue
+        if low in EFFORT_WEAKEST or v is False:
+            d[k] = spec.efforts[0]
+        elif low in EFFORT_STRONGEST:
+            d[k] = spec.efforts[-1]
+        else:
+            del d[k]
+        changed = True
+    return changed
+
+
 SESSION_HEADER_KEYS = (
     "x-mtplx-session-id",
     "x-session-affinity",
@@ -2204,6 +2249,9 @@ DISPLAY_NAMES: dict[str, str] = {
     "mtplx-qwen48":    "Qwen4 35B-A3B 8-bit",
     "mtplx-gemma4u":   "Gemma 4 26B-A4B Uncensored",
     "mtplx-gemma4":    "Gemma 4 31B",
+    "mtplx-glimmer":   "Muse Glimmer 1.5 30B",
+    "mtplx-glimmerou": "Muse Glimmer 1.5 30B OpenUncensored",
+    "mtplx-mistral5u": "Mistral 5 Nano 95B-A7B OpenUncensored",
 }
 
 
@@ -2975,7 +3023,7 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(parsed, dict):
             self._error(400, "request body must be a JSON object", "invalid_request_error")
             return
-        if strip_queue_notices(parsed) | retired_rewrite(parsed):   # every path below gets the clean copy
+        if strip_queue_notices(parsed) | retired_rewrite(parsed) | effort_fix(parsed, provider):   # every path below gets the clean copy
             body = json.dumps(parsed, ensure_ascii=False).encode("utf-8")
 
         if path == "/v1/chat/jobs":
@@ -4784,6 +4832,31 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     assert _m[6]["content"] == [{"type": "text", "text": "Done."}] and _m[7]["content"].startswith("[mtplx] Queued")
     assert not strip_queue_notices({"messages": [{"role": "assistant", "content": "plain"}]})
     assert not strip_queue_notices({"prompt": "x"}) and not strip_queue_notices([])
+    # reasoning effort fitted to a model that lists REASONING_EFFORTS (a stand-in spec)
+    import dataclasses as _dc
+    _es = _dc.replace(SPECS[0], key="effort-test", provider="effort-test-prov", model_id="effort-test-id",
+                      efforts=("low", "medium", "high", "xhigh"))
+    BY_KEY[_es.key] = _es; BY_MODEL_ID[_es.model_id] = _es; BY_PROVIDER[_es.provider] = _es
+    try:
+        _b = {"model": "effort-test-id", "reasoning_effort": "none"}
+        assert effort_fix(_b, None) and _b["reasoning_effort"] == "low"
+        _b = {"model": "effort-test-id", "reasoning_effort": "Minimal", "chat_template_kwargs": {"reasoning_effort": "max"}}
+        assert effort_fix(_b, None) and _b["reasoning_effort"] == "low" and _b["chat_template_kwargs"]["reasoning_effort"] == "xhigh"
+        _b = {"model": "effort-test-id", "reasoning_effort": "turbo", "reasoning": {"effort": "HIGH"}}
+        assert effort_fix(_b, None) and "reasoning_effort" not in _b and _b["reasoning"]["effort"] == "high"
+        _b = {"model": "x", "reasoning_effort": "medium"}                  # provider path names the model
+        assert not effort_fix(_b, "effort-test-prov") and _b["reasoning_effort"] == "medium"
+        _b = {"model": "effort-test-id"}
+        assert not effort_fix(_b, None) and _b == {"model": "effort-test-id"}
+        _b = {"model": SPECS[0].model_id, "reasoning_effort": "none"}       # a model without the list: untouched
+        assert SPECS[0].efforts or (not effort_fix(_b, None) and _b["reasoning_effort"] == "none")
+    finally:
+        BY_KEY.pop(_es.key); BY_MODEL_ID.pop(_es.model_id); BY_PROVIDER.pop(_es.provider)
+    import tempfile as _tf
+    with _tf.TemporaryDirectory() as _d:                                # the conf key is read
+        _src = (MODEL_CONFIG_DIR / f"{SPECS[0].key}.conf").read_text()
+        Path(_d, "efftest.conf").write_text(_src + '\nREASONING_EFFORTS="Low high"\n')
+        assert load_specs(Path(_d))[0].efforts == ("low", "high")
     if mtplx_chatjobs is not None:
         mtplx_chatjobs.selftest()
     # CORS: the website's origin passes the preflight and gets its header back; others don't

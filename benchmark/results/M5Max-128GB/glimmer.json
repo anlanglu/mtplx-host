@@ -1,0 +1,247 @@
+{
+ "key": "glimmer",
+ "model_id": "mtplx-muse-glimmer-1.5-30b",
+ "port": 8017,
+ "parallel": 4,
+ "config": {
+  "CONTEXT_WINDOW": "262144",
+  "KV_QUANT": "q8",
+  "BASE_GB": "66",
+  "KV_KIB": "14",
+  "PARALLEL": "4",
+  "MTP": null
+ },
+ "overrides": {
+  "REASONING_EFFORT": "low"
+ },
+ "hardware": {
+  "type": "meta",
+  "ts": 1797940902.002563,
+  "chip": "Apple M5 Max",
+  "model": "Mac17,10",
+  "cores_total": "18 (6 Super and 12 Performance)",
+  "gpu_cores": "40",
+  "ram_gb": 128,
+  "macos": "27.3",
+  "gpu_wired_limit_mb": 0,
+  "swap_total_gb": 26.0,
+  "disk_free_gb": 5960,
+  "sampler": {
+   "slow_s": 15.0,
+   "fast_s": 5.0
+  }
+ },
+ "tested_ctx_window": 262144,
+ "started": "2026-12-22 04:01:42",
+ "rungs": [
+  {
+   "peak_sampled_gb": 63.05,
+   "peak_phys_gb": 67.72,
+   "target": 1000,
+   "answer": "Remember secret code is B4NFMA.\n\nThen long text.\n\nWhat was s",
+   "prompt_tokens": 995,
+   "ttft_s": 1.98,
+   "prefill_tok_s": 503.0,
+   "decode_tok_s": 38.1,
+   "needle_ok": true,
+   "peak_gb": 67.72,
+   "settled_gb": 62.72,
+   "swap_gb": 24.72
+  },
+  {
+   "peak_sampled_gb": 65.06,
+   "peak_phys_gb": 67.72,
+   "target": 8000,
+   "answer": "Remember secret code is F43RXW.\n\nUser asks: What was secret ",
+   "prompt_tokens": 7345,
+   "ttft_s": 9.54,
+   "prefill_tok_s": 770.0,
+   "decode_tok_s": 24.2,
+   "needle_ok": true,
+   "peak_gb": 67.72,
+   "settled_gb": 62.86,
+   "swap_gb": 24.72
+  },
+  {
+   "peak_sampled_gb": 65.45,
+   "peak_phys_gb": 67.72,
+   "target": 32000,
+   "answer": "Remember secret code is 99D4QU.\n\nUser asks: What was secret ",
+   "prompt_tokens": 29266,
+   "ttft_s": 39.46,
+   "prefill_tok_s": 742.0,
+   "decode_tok_s": 28.3,
+   "needle_ok": true,
+   "peak_gb": 67.72,
+   "settled_gb": 62.9,
+   "swap_gb": 24.72
+  },
+  {
+   "peak_sampled_gb": 65.9,
+   "peak_phys_gb": 67.72,
+   "target": 64000,
+   "answer": "Remember secret code is 8Q9TPS.\n\nUser asks: What was secret ",
+   "prompt_tokens": 58282,
+   "ttft_s": 86.27,
+   "prefill_tok_s": 676.0,
+   "decode_tok_s": 32.4,
+   "needle_ok": true,
+   "peak_gb": 67.72,
+   "settled_gb": 62.94,
+   "swap_gb": 24.66
+  },
+  {
+   "peak_sampled_gb": 66.4,
+   "peak_phys_gb": 67.72,
+   "target": 100000,
+   "answer": "Remember secret code is 5C87VR.\n\nUser asks: What was secret ",
+   "prompt_tokens": 91009,
+   "ttft_s": 145.03,
+   "prefill_tok_s": 628.0,
+   "decode_tok_s": 27.2,
+   "needle_ok": true,
+   "peak_gb": 67.72,
+   "settled_gb": 62.99,
+   "swap_gb": 24.66
+  },
+  {
+   "peak_sampled_gb": 67.1,
+   "peak_phys_gb": 67.72,
+   "target": 128000,
+   "answer": "Remember secret code is 47E27N.\n\nUser asks: What was secret ",
+   "prompt_tokens": 116552,
+   "ttft_s": 193.13,
+   "prefill_tok_s": 603.0,
+   "decode_tok_s": 26.7,
+   "needle_ok": true,
+   "peak_gb": 67.72,
+   "settled_gb": 63.05,
+   "swap_gb": 24.66
+  },
+  {
+   "peak_sampled_gb": 67.2,
+   "peak_phys_gb": 67.72,
+   "target": 200000,
+   "answer": "Remember secret code is CVL8LB.\n\nUser asks: What was secret ",
+   "prompt_tokens": 182202,
+   "ttft_s": 337.7,
+   "prefill_tok_s": 540.0,
+   "decode_tok_s": 27.9,
+   "needle_ok": true,
+   "peak_gb": 67.72,
+   "settled_gb": 64.89,
+   "swap_gb": 24.66
+  },
+  {
+   "peak_sampled_gb": 67.75,
+   "peak_phys_gb": 67.83,
+   "target": 250000,
+   "answer": "Remember secret code is 5U5RTB.\n\nUser asks: What was secret ",
+   "prompt_tokens": 227973,
+   "ttft_s": 447.91,
+   "prefill_tok_s": 509.0,
+   "decode_tok_s": 24.8,
+   "needle_ok": true,
+   "peak_gb": 67.83,
+   "settled_gb": 66.74,
+   "swap_gb": 24.59
+  }
+ ],
+ "load_s": 8.8,
+ "start_rc": 0,
+ "footprint_loaded_gb": 62.43,
+ "seed": 1797940913,
+ "chars_per_token": 4.65,
+ "footprint_warm_gb": 62.71,
+ "raw_probe": {
+  "id": "chatcmpl-6c27ccbc",
+  "object": "chat.completion",
+  "created": 1797940921,
+  "model": "mtplx-muse-glimmer-1.5-30b",
+  "choices": [
+   {
+    "index": 0,
+    "message": {
+     "role": "assistant",
+     "content": "pong",
+     "reasoning_content": "We need reply with single word: pong\n\nProbably just output pong"
+    },
+    "finish_reason": "stop"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 159,
+   "completion_tokens": 23,
+   "total_tokens": 182,
+   "input_tokens": 159,
+   "output_tokens": 23,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 13
+   },
+   "time_to_first_token": 0.49,
+   "total_time": 1.76,
+   "prompt_eval_duration": 0.49,
+   "generation_duration": 1.27,
+   "prompt_tokens_per_second": 326.39,
+   "generation_tokens_per_second": 18.1
+  }
+ },
+ "decode_short": {
+  "completion_tokens": 320,
+  "decode_tok_s": 103.9,
+  "ttft_s": 0.74
+ },
+ "decode_prose": {
+  "runs_tok_s": [
+   18.4,
+   33.9,
+   25.7
+  ],
+  "median_tok_s": 25.7
+ },
+ "decode_after_30k": {
+  "prompt_tokens": 27373,
+  "completion_tokens": 320,
+  "decode_tok_s": 54.8,
+  "prefill_tok_s": 700.0
+ },
+ "concurrency": [
+  {
+   "label": "short",
+   "n": 4,
+   "prompt_tokens_each": 500,
+   "wall_s": 31.9,
+   "agg_completion_tok_s": 25.0,
+   "per_req_decode_tok_s": [
+    8.9,
+    10.2,
+    9.8,
+    9.7
+   ],
+   "peak_gb": 63.96,
+   "errors": []
+  },
+  {
+   "label": "long",
+   "n": 3,
+   "prompt_tokens_each": 32000,
+   "wall_s": 143.7,
+   "agg_completion_tok_s": 2.1,
+   "per_req_decode_tok_s": [
+    8.6,
+    10.0,
+    9.4
+   ],
+   "peak_gb": 66.08,
+   "errors": []
+  }
+ ],
+ "footprint_end_gb": 66.58,
+ "phys_footprint_peak_gb": 67.83,
+ "swap_start_gb": 24.73,
+ "swap_end_gb": 24.57,
+ "finished": "2026-12-22 04:28:14"
+}

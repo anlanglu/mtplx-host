@@ -2,7 +2,7 @@
 
 ## Overview
 
-Five local models run on a 128 GB MacBook via a FIFO RAM queue/router
+Seven local models run on a 128 GB MacBook via a FIFO RAM queue/router
 (port 8100), exposed over Tailscale. Each remote user runs their own OpenCode
 so only prompts and token streams cross the wire (~1.2 MB/s upload).
 
@@ -15,6 +15,8 @@ so only prompts and token streams cross the wire (~1.2 MB/s upload).
 | `mtplx-qwen4ou8` | Qwen4 35B-A3B OpenUncensored 8-bit *(restricted)* | 6 GB |
 | `mtplx-gemma4u` | Gemma 4 26B-A4B Uncensored, bf16 *(restricted)* | none |
 | `mtplx-gemma4` | Gemma 4 31B, dense, bf16 *(unrestricted)* | none |
+| `mtplx-glimmer` | Muse Glimmer 1.5 30B, dense, bf16 *(unrestricted)* | none |
+| `mtplx-glimmerou` | Muse Glimmer 1.5 30B OpenUncensored, dense, bf16 *(restricted)* | none |
 
 **The 6-bit Qwen4 packs were retired 2026-12-14** (owner: "retire both of the 6 bit models
 ... make qwen48 default. keep the 6 bit model files on the host though. we can come back to
@@ -264,6 +266,36 @@ oMLX's prefill guard. Conf window 98304 (the 100 GB budget: 131072 would reserve
 predictable text 48 vs 7.2, after a 30k prompt 22 vs 4.4. By hand (2026-12-18, port 8016 behind a
 lease): pong, arithmetic with thinking on and off, the vision test, a tool call and its result
 turn, Chinese.
+
+**Muse Glimmer 1.5 30B** (`glimmer`, and its uncensored twin `glimmerou`, added 2026-12-22; owner,
+2026-12-21: "There is a new muse glimmer, can we support that? I want full 16 bit, normal and
+uncensored") is Meta's `meta-models/Muse-Glimmer-1.5-30B` (2026-12-18) at bf16 (59.6 GB, 12 shards,
+commit 4bc2b405), and `OpenUncensored/Muse-Glimmer-1.5-30B-Uncensored` (commit c3dfca9f: 104 o_proj /
+down_proj tensors edited by directional ablation, everything else byte-identical to Meta's; card:
+refusals 5/100, MMLU unchanged, KL 0.017). Ports 8017 / 8018, confs `glimmer.conf` / `glimmerou.conf`,
+classes `unrestricted` / `restricted`, oMLX engine (needs **0.8.8+**: DFlash for Glimmer and right
+positions for non-square images; the host went 0.8.5 -> 0.8.8 on 2026-12-21, rollback kit in
+`~/.mtplx/omlx-upgrade-20261221/`). Dense: 52 layers (13 global + 39 sliding-2048, 2 KV heads), so
+about 10 tok/s at bf16 is the bandwidth limit; Meta's DFlash-2 drafter
+`meta-models/Muse-Glimmer-1.5-30B-assistant` (commit f8417c12, 5.5 GB bf16, shared by both; conf
+`DFLASH`/`DFLASH_DRAFTER`, the launcher writes `dflash_enabled`/`dflash_draft_model` into
+`~/.omlx/model_settings.json` at each start) lifts that for one request at a time. Reasoning is
+`reasoning_effort` low/medium/high/xhigh (the template always reasons); conf `REASONING_EFFORTS` makes
+the router map anything else ("none"/"minimal" -> low, "max" -> xhigh). The OpenUncensored repo also
+holds `abliteration_edit.safetensors` (the 7 MB edit itself): it lives in
+`~/.mtplx/models/OpenUncensored--Muse-Glimmer-1.5-30B-Uncensored-extra/`, never in the pack folder
+(oMLX loads every `*.safetensors` there; `newhost.py` skips it via conf `PACK_EXCLUDE`).
+Benchmarked 2026-12-22 (`results/M5Max-128GB/glimmer{,_dfoff}.json`, efforts at low): 62.4 GB
+loaded, peak 67.7 GB already at 1k with DFlash (62.1 without) and 67.8 GB at 228k, every planted code
+found to 228k, cold prefill 500-770 tok/s (145 s at 91k, 193 s at 117k, 338 s at 182k). DFlash vs
+off: prose 26 vs 9.9 tok/s (runs 18-34), predictable text 104 vs 10, after a 30k prompt 55 vs 9.8;
+four at once 9-10 tok/s each. Conf window 131072 (163840 would take ~303 s cold, over fit.py's 300 s),
+BASE 67.5, KV 9, guard 95: it runs beside small leases only. By hand on the same run (port 8017):
+37x43 at every effort, a tool call and its result turn, the vision test on square, wide and tall
+pictures, Chinese, streaming (reasoning first).
+The uncensored pack measured the same (`glimmerou.json`, 1k/32k/128k: 62.4 GB loaded, peak 67.7 GB,
+prefill 486-746 tok/s, DFlash prose 16-33 tok/s, code ~78) and passed the same checks by hand on 8018;
+its conf takes glimmer's BASE/KV/window.
 
 ### Image generation (retired 2026-12-19)
 
@@ -689,8 +721,8 @@ deprecated` is refused, and a hand-edited grant containing it is ignored).
 New models should be added to `testing` or `restricted` with `model set`. Key grants live
 in `~/.mtplx/router-keys.json` (`classes` per key entry; keys without a
 grant default to `unrestricted` + `testing`). The admin key and `--no-auth`
-bypass class gating. As of 2026-12-18: `qwen48`, `gemma4`, `inkling` unrestricted; `qwen4ou8`, `gemma4u`,
-image, video, 3D, comfy restricted. `deprecated` is only for the few days
+bypass class gating. As of 2026-12-22: `qwen48`, `gemma4`, `glimmer`, `inkling` unrestricted; `qwen4ou8`, `gemma4u`,
+`glimmerou`, video, 3D, comfy and studio restricted. `deprecated` is only for the few days
 before a retired model is removed. Run `./mtplx-router.sh model list` for the current
 assignment (the live `~/.mtplx/model-classes.json` is not in git).
 
@@ -1026,7 +1058,9 @@ What the Usage tab counts (2026-12-08):
   took over when the 6-bit packs were retired), gemma4 3D's violet in 45° stripes (a tenth series; validated
   between qwen48 and qwen4ou8 2026-12-18; gauges use the solid violet), qwen4ou8 aqua, gemma4u Studio's blue in
   135° stripes (a ninth series gets no new hue; validated between qwen4ou8 and inkling 2026-12-16; gauges use the
-  solid blue),
+  solid blue), glimmer ComfyUI's coral in 135° stripes (after gemma4), mistral5u qwen48's orange in 45° stripes
+  (between qwen4ou8 and gemma4u), glimmerou the image pink in 45° stripes (after gemma4u; the three validated
+  2026-12-21 in both modes, media jobs after them: no neighbour pair worse than before; gauges use the solid hue),
   inkling yellow, images magenta, video green, 3D violet,
   ComfyUI red, Studio blue (the slot qwen4ou freed; validated 2026-12-14), retired grey (`app.css`, `CHAT_ORDER` / `modelOrder` in
   `usage.js`). Neighbours pass the colour-blind and normal-vision checks

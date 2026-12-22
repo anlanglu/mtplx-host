@@ -294,11 +294,13 @@ def build_items(plan: Plan) -> list:
     packs = [f"{m['org']}--{m['pack']}" for m in plan.models]
     # A separate MTP head (conf MTP_DRAFTER, Gemma 4) lives next to the packs; the
     # launcher merges it in at the first start, so a copied pack may already hold it.
-    packs += [d.replace("/", "--", 1) for d in sorted({m["conf"].get("MTP_DRAFTER", "")
-                                                        for m in plan.models} - {""})]
+    # A DFlash draft model (conf DFLASH_DRAFTER, Muse Glimmer) lives there too.
+    packs += [d.replace("/", "--", 1) for d in sorted({m["conf"].get(k, "")
+                                                        for m in plan.models
+                                                        for k in ("MTP_DRAFTER", "DFLASH_DRAFTER")} - {""})]
     packs += [f"{o}--{r}" for o, r in plan.unknown_links]
     items = [
-        Item("models", MT / "models", "chat", 167, only=packs),
+        Item("models", MT / "models", "chat", 450, only=packs),   # 8 chat models + 3 drafters, 2026-12-22
         Item("mtplx-app", MTPLX_APP, "chat", 0.6, placeable=False),
         Item("mtplx-runtime", MTPLX_VENV, "chat", 1.5, placeable=False, venv_item=True),
         Item("comfyui", MT / "comfyui", "comfy", 586, split="ComfyUI/models", venvs=[".venv"],
@@ -1007,12 +1009,14 @@ def hf_token_ready() -> None:
         tok.chmod(0o600)
 
 
-def hf_download(repo: str, local_dir=None, include=None) -> bool:
+def hf_download(repo: str, local_dir=None, include=None, exclude=None) -> bool:
     cmd = [hf_cli(), "download", repo]
     if local_dir:
         cmd += ["--local-dir", str(local_dir)]
     for pat in include or []:
         cmd += ["--include", pat]
+    for pat in exclude or []:
+        cmd += ["--exclude", pat]
     for attempt in range(1, 7):
         # straight to the terminal so the progress bar shows
         if run(cmd, check=False, interactive=sys.stdout.isatty(), quiet=True).returncode == 0:
@@ -1051,18 +1055,23 @@ def download_all(plan: Plan, items: list, only_missing_jobs=None) -> None:
             if only_missing_jobs is not None and not any(j.rel == d.name for j in only_missing_jobs):
                 continue
             log(f"  chat model {m['key']}: {m['org']}/{m['pack']}")
-            if hf_download(f"{m['org']}/{m['pack']}", d):
+            # conf PACK_EXCLUDE: repo files that must stay out of the pack folder (oMLX loads
+            # every *.safetensors there; glimmerou's repo also holds its 7 MB edit file).
+            if hf_download(f"{m['org']}/{m['pack']}", d,
+                           exclude=m["conf"].get("PACK_EXCLUDE", "").split()):
                 if not safetensors_ok(d):
                     die(f"{d} has a damaged .safetensors file; delete it and run again")
                 if ".sha256" in m["conf"].get("CHECK_FILES", "") and not (d / ".sha256").exists():
                     out = out_of(["/bin/sh", "-c", f"cd {shlex.quote(str(d))} && "
                                   "shasum -a 256 *.safetensors"])
                     (d / ".sha256").write_text(out + "\n")
-            drafter = m["conf"].get("MTP_DRAFTER", "")
-            if drafter:
+            for kind, what in (("MTP_DRAFTER", "MTP head"), ("DFLASH_DRAFTER", "DFlash drafter")):
+                drafter = m["conf"].get(kind, "")
+                if not drafter:
+                    continue
                 dd = MT / "models" / drafter.replace("/", "--", 1)
-                log(f"  MTP head for {m['key']}: {drafter}")
-                # The launcher merges it only once .sha256 shows the download is whole.
+                log(f"  {what} for {m['key']}: {drafter}")
+                # The launcher uses it only once .sha256 shows the download is whole.
                 if hf_download(drafter, dd) and safetensors_ok(dd) and not (dd / ".sha256").exists():
                     out = out_of(["/bin/sh", "-c", f"cd {shlex.quote(str(dd))} && "
                                   "shasum -a 256 *.safetensors"])

@@ -1,0 +1,133 @@
+{
+ "key": "glimmer",
+ "model_id": "mtplx-muse-glimmer-1.5-30b",
+ "port": 8017,
+ "parallel": 4,
+ "config": {
+  "CONTEXT_WINDOW": "262144",
+  "KV_QUANT": "q8",
+  "BASE_GB": "66",
+  "KV_KIB": "14",
+  "PARALLEL": "4",
+  "MTP": null
+ },
+ "overrides": {
+  "DFLASH": "no",
+  "REASONING_EFFORT": "low"
+ },
+ "hardware": {
+  "type": "meta",
+  "ts": 1797942494.551425,
+  "chip": "Apple M5 Max",
+  "model": "Mac17,10",
+  "cores_total": "18 (6 Super and 12 Performance)",
+  "gpu_cores": "40",
+  "ram_gb": 128,
+  "macos": "27.3",
+  "gpu_wired_limit_mb": 0,
+  "swap_total_gb": 26.0,
+  "disk_free_gb": 5911,
+  "sampler": {
+   "slow_s": 15.0,
+   "fast_s": 5.0
+  }
+ },
+ "tested_ctx_window": 262144,
+ "started": "2026-12-22 04:28:14",
+ "rungs": [
+  {
+   "peak_sampled_gb": 61.22,
+   "peak_phys_gb": 62.07,
+   "target": 1000,
+   "answer": "Remember secret code is 5NV6FR.\n\nThen lots words.\n\nWhat was ",
+   "prompt_tokens": 957,
+   "ttft_s": 1.85,
+   "prefill_tok_s": 517.0,
+   "decode_tok_s": 10.2,
+   "needle_ok": true,
+   "peak_gb": 62.07,
+   "settled_gb": 60.8,
+   "swap_gb": 24.57
+  },
+  {
+   "peak_sampled_gb": 63.37,
+   "peak_phys_gb": 63.45,
+   "target": 32000,
+   "answer": "Remember secret code NDHZ72. User asks what was secret code ",
+   "prompt_tokens": 28750,
+   "ttft_s": 34.83,
+   "prefill_tok_s": 825.0,
+   "decode_tok_s": 10.1,
+   "needle_ok": true,
+   "peak_gb": 63.45,
+   "settled_gb": 60.95,
+   "swap_gb": 24.57
+  }
+ ],
+ "load_s": 10.5,
+ "start_rc": 0,
+ "footprint_loaded_gb": 60.55,
+ "seed": 1797942508,
+ "chars_per_token": 4.59,
+ "footprint_warm_gb": 60.81,
+ "raw_probe": {
+  "id": "chatcmpl-f468ae61",
+  "object": "chat.completion",
+  "created": 1797942517,
+  "model": "mtplx-muse-glimmer-1.5-30b",
+  "choices": [
+   {
+    "index": 0,
+    "message": {
+     "role": "assistant",
+     "content": "pong",
+     "reasoning_content": "We need reply with single word: pong\n\nProbably just output pong"
+    },
+    "finish_reason": "stop"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 159,
+   "completion_tokens": 23,
+   "total_tokens": 182,
+   "input_tokens": 159,
+   "output_tokens": 23,
+   "prompt_tokens_details": {
+    "cached_tokens": 157
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 13
+   },
+   "time_to_first_token": 0.3,
+   "total_time": 2.63,
+   "prompt_eval_duration": 0.3,
+   "generation_duration": 2.34,
+   "prompt_tokens_per_second": 6.72,
+   "generation_tokens_per_second": 9.84
+  }
+ },
+ "decode_short": {
+  "completion_tokens": 320,
+  "decode_tok_s": 10.0,
+  "ttft_s": 0.61
+ },
+ "decode_prose": {
+  "runs_tok_s": [
+   9.9,
+   9.9,
+   9.9
+  ],
+  "median_tok_s": 9.9
+ },
+ "decode_after_30k": {
+  "prompt_tokens": 27034,
+  "completion_tokens": 320,
+  "decode_tok_s": 9.8,
+  "prefill_tok_s": 811.0
+ },
+ "footprint_end_gb": 61.62,
+ "phys_footprint_peak_gb": 63.53,
+ "swap_start_gb": 24.57,
+ "swap_end_gb": 24.56,
+ "finished": "2026-12-22 04:33:10"
+}
