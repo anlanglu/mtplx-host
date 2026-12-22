@@ -1,0 +1,133 @@
+{
+ "key": "mistral5u",
+ "model_id": "mtplx-mistral-5-nano-95b-a7b-openuncensored",
+ "port": 8019,
+ "parallel": 4,
+ "config": {
+  "CONTEXT_WINDOW": "1048576",
+  "KV_QUANT": "q8",
+  "BASE_GB": "64",
+  "KV_KIB": "16",
+  "PARALLEL": "4",
+  "MTP": "yes"
+ },
+ "overrides": {
+  "REASONING_EFFORT": "low"
+ },
+ "hardware": {
+  "type": "meta",
+  "ts": 1797946677.7699761,
+  "chip": "Apple M5 Max",
+  "model": "Mac17,10",
+  "cores_total": "18 (6 Super and 12 Performance)",
+  "gpu_cores": "40",
+  "ram_gb": 128,
+  "macos": "27.3",
+  "gpu_wired_limit_mb": 0,
+  "swap_total_gb": 26.0,
+  "disk_free_gb": 5856,
+  "sampler": {
+   "slow_s": 15.0,
+   "fast_s": 5.0
+  }
+ },
+ "tested_ctx_window": 1048576,
+ "started": "2026-12-22 05:37:57",
+ "rungs": [
+  {
+   "peak_sampled_gb": 70.96,
+   "peak_phys_gb": 71.43,
+   "target": 500000,
+   "answer": "\nI need to respond with just the code M9BP5D. Make sure no e",
+   "prompt_tokens": 500023,
+   "ttft_s": 239.71,
+   "prefill_tok_s": 2086.0,
+   "decode_tok_s": 57.1,
+   "needle_ok": true,
+   "peak_gb": 71.43,
+   "settled_gb": 68.48,
+   "swap_gb": 24.74
+  },
+  {
+   "peak_sampled_gb": 77.66,
+   "peak_phys_gb": 78.5,
+   "target": 1000000,
+   "answer": "\nI need respond just code. Should inspect user start: \"Remem",
+   "prompt_tokens": 1000036,
+   "ttft_s": 658.02,
+   "prefill_tok_s": 1520.0,
+   "decode_tok_s": 45.5,
+   "needle_ok": true,
+   "peak_gb": 78.5,
+   "settled_gb": 75.97,
+   "swap_gb": 24.74
+  }
+ ],
+ "load_s": 10.5,
+ "start_rc": 0,
+ "footprint_loaded_gb": 59.47,
+ "seed": 1797946691,
+ "chars_per_token": 4.75,
+ "footprint_warm_gb": 60.25,
+ "raw_probe": {
+  "id": "chatcmpl-3daa5ed6",
+  "object": "chat.completion",
+  "created": 1797946695,
+  "model": "mtplx-mistral-5-nano-95b-a7b-openuncensored",
+  "choices": [
+   {
+    "index": 0,
+    "message": {
+     "role": "assistant",
+     "content": "pong",
+     "reasoning_content": "I need to respond with the single word pong. Should comply. Respond \"pong\"."
+    },
+    "finish_reason": "stop"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 22,
+   "completion_tokens": 20,
+   "total_tokens": 42,
+   "input_tokens": 22,
+   "output_tokens": 20,
+   "prompt_tokens_details": {
+    "cached_tokens": 21
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 17
+   },
+   "time_to_first_token": 0.03,
+   "total_time": 0.3,
+   "prompt_eval_duration": 0.03,
+   "generation_duration": 0.26,
+   "prompt_tokens_per_second": 28.92,
+   "generation_tokens_per_second": 76.45
+  }
+ },
+ "decode_short": {
+  "completion_tokens": 320,
+  "decode_tok_s": 155.8,
+  "ttft_s": 0.03
+ },
+ "decode_prose": {
+  "runs_tok_s": [
+   98.3,
+   108.9,
+   82.0
+  ],
+  "median_tok_s": 98.3
+ },
+ "rungs_stopped": "error, memory ceiling or ttft > 600s",
+ "decode_after_30k": {
+  "prompt_tokens": 29993,
+  "completion_tokens": 320,
+  "decode_tok_s": 126.1,
+  "prefill_tok_s": 1911.0
+ },
+ "footprint_end_gb": 63.57,
+ "phys_footprint_peak_gb": 78.5,
+ "swap_start_gb": 24.74,
+ "swap_end_gb": 24.74,
+ "finished": "2026-12-22 05:53:54"
+}

@@ -2,7 +2,7 @@
 
 ## Overview
 
-Seven local models run on a 128 GB MacBook via a FIFO RAM queue/router
+Eight local models run on a 128 GB MacBook via a FIFO RAM queue/router
 (port 8100), exposed over Tailscale. Each remote user runs their own OpenCode
 so only prompts and token streams cross the wire (~1.2 MB/s upload).
 
@@ -17,6 +17,7 @@ so only prompts and token streams cross the wire (~1.2 MB/s upload).
 | `mtplx-gemma4` | Gemma 4 31B, dense, bf16 *(unrestricted)* | none |
 | `mtplx-glimmer` | Muse Glimmer 1.5 30B, dense, bf16 *(unrestricted)* | none |
 | `mtplx-glimmerou` | Muse Glimmer 1.5 30B OpenUncensored, dense, bf16 *(restricted)* | none |
+| `mtplx-mistral5u` | Mistral 5 Nano 95B-A7B OpenUncensored, MoE, native MXFP4 experts *(restricted)* | none |
 
 **The 6-bit Qwen4 packs were retired 2026-12-14** (owner: "retire both of the 6 bit models
 ... make qwen48 default. keep the 6 bit model files on the host though. we can come back to
@@ -296,6 +297,32 @@ pictures, Chinese, streaming (reasoning first).
 The uncensored pack measured the same (`glimmerou.json`, 1k/32k/128k: 62.4 GB loaded, peak 67.7 GB,
 prefill 486-746 tok/s, DFlash prose 16-33 tok/s, code ~78) and passed the same checks by hand on 8018;
 its conf takes glimmer's BASE/KV/window.
+
+### Mistral 5 Nano 95B-A7B OpenUncensored (2026-12-22)
+
+Owner, 2026-12-21: "let me get a version of mistral 5 uncensored that would fit". Mistral 5 Nano
+Preview (`mistralai/NemoChonk-Nano-95B-A7B-Preview`, 2026-12-17) is a MoE with 95.2B parameters and
+6.7B active per token: 512 routed experts (top 10) in a 768-wide latent plus a shared expert, 32
+linear-attention (GDP) and 8 sparse-attention (DSA, one KV head) blocks, Pixtral vision, a depth-3 MTP
+head and a 1M context. Mistral ships the experts in MXFP4 (trained that way) and the trunk in FP8;
+no 16-bit release exists, and the bigger Flash (422B-A24B) does not fit. The pack
+(`mistral5u`, port 8019, restricted) is `dsif2012/NemoChonk-Nano-95B-A7B-Uncensored-oQ4e-mtp` @3c5ad4ce,
+oMLX's own oQ4e of `OpenUncensored/NemoChonk-Nano-95B-A7B-Uncensored` (the team behind glimmerou):
+experts bit-exact MXFP4, 217 trunk tensors 8-bit, vision and MTP kept, 58.5 GB, no Python. Its card:
+refusals 3/100 at low effort, 2/100 at high (Mistral's own 98-99), MMLU 86.7 vs 88.3 (n.s.), KL 0.031.
+Licence: Mistral 5 Ecosystem Open-Weight (MIT-style; >$1B revenue or model-as-a-service needs an
+agreement). Needs oMLX 0.8.7+ (`mistral_large5`); efforts low/high/max (oMLX maps the other names
+itself, so the conf has no `REASONING_EFFORTS`); the conf writes `REASONING_EFFORT=high` (the template's
+default) at every start, since the bench leaves `low` in `~/.omlx/model_settings.json`.
+
+Benchmarked 2026-12-22 05:11-05:53 in four phases, each its own 94 GB lease so chats got in between
+(`mistral5u{,_mtpoff,_long}.json`): by hand (`m5test.py`) 37x43 at every effort, a tool call and its
+result turn, the vision test on square, wide and tall pictures, Chinese, streaming; 57.7-59.5 GB
+loaded, peak 60.4 GB at 1k, 69.0 at 250k, 71.4 at 500k, 78.5 at 1M; the needle found at every length
+to 1M. Cold prefill 2,000-3,100 tok/s: 67 s at 128k, 110 s at 250k, 240 s at 500k, 658 s at 1M. MTP
+on vs off: prose ~98-108 vs 72 tok/s, short 156 vs 73, after 30k 126 vs 68; four short requests 88
+tok/s in total. Conf: BASE 66.5, KV 12 (fit.py), window 458752 (set by prefill time: ~215 s cold,
+inside the router's 300 s), guard 95, MTP on. It runs beside small leases only (66.5 + 32 > 94).
 
 ### Image generation (retired 2026-12-19)
 
@@ -722,7 +749,7 @@ New models should be added to `testing` or `restricted` with `model set`. Key gr
 in `~/.mtplx/router-keys.json` (`classes` per key entry; keys without a
 grant default to `unrestricted` + `testing`). The admin key and `--no-auth`
 bypass class gating. As of 2026-12-22: `qwen48`, `gemma4`, `glimmer`, `inkling` unrestricted; `qwen4ou8`, `gemma4u`,
-`glimmerou`, video, 3D, comfy and studio restricted. `deprecated` is only for the few days
+`glimmerou`, `mistral5u`, video, 3D, comfy and studio restricted. `deprecated` is only for the few days
 before a retired model is removed. Run `./mtplx-router.sh model list` for the current
 assignment (the live `~/.mtplx/model-classes.json` is not in git).
 

@@ -1,0 +1,247 @@
+{
+ "key": "mistral5u",
+ "model_id": "mtplx-mistral-5-nano-95b-a7b-openuncensored",
+ "port": 8019,
+ "parallel": 4,
+ "config": {
+  "CONTEXT_WINDOW": "262144",
+  "KV_QUANT": "q8",
+  "BASE_GB": "64",
+  "KV_KIB": "16",
+  "PARALLEL": "4",
+  "MTP": "yes"
+ },
+ "overrides": {
+  "REASONING_EFFORT": "low"
+ },
+ "hardware": {
+  "type": "meta",
+  "ts": 1797946115.515755,
+  "chip": "Apple M5 Max",
+  "model": "Mac17,10",
+  "cores_total": "18 (6 Super and 12 Performance)",
+  "gpu_cores": "40",
+  "ram_gb": 128,
+  "macos": "27.3",
+  "gpu_wired_limit_mb": 0,
+  "swap_total_gb": 26.0,
+  "disk_free_gb": 5880,
+  "sampler": {
+   "slow_s": 15.0,
+   "fast_s": 5.0
+  }
+ },
+ "tested_ctx_window": 262144,
+ "started": "2026-12-22 05:28:35",
+ "rungs": [
+  {
+   "peak_sampled_gb": 60.47,
+   "peak_phys_gb": 63.34,
+   "target": 1000,
+   "answer": "\nI'll respond with just the code ZGYSTJ. Make sure there are",
+   "prompt_tokens": 935,
+   "ttft_s": 0.35,
+   "prefill_tok_s": 2648.0,
+   "decode_tok_s": 94.6,
+   "needle_ok": true,
+   "peak_gb": 63.34,
+   "settled_gb": 60.28,
+   "swap_gb": 24.75
+  },
+  {
+   "peak_sampled_gb": 63.69,
+   "peak_phys_gb": 64.64,
+   "target": 8000,
+   "answer": "\nI'll respond with just the code VMYZ6R. Make sure there are",
+   "prompt_tokens": 7857,
+   "ttft_s": 3.1,
+   "prefill_tok_s": 2537.0,
+   "decode_tok_s": 107.1,
+   "needle_ok": true,
+   "peak_gb": 64.64,
+   "settled_gb": 60.33,
+   "swap_gb": 24.75
+  },
+  {
+   "peak_sampled_gb": 64.67,
+   "peak_phys_gb": 64.91,
+   "target": 32000,
+   "answer": "\nI'll respond with just the code ZGX674. Make sure there are",
+   "prompt_tokens": 31703,
+   "ttft_s": 10.66,
+   "prefill_tok_s": 2973.0,
+   "decode_tok_s": 92.8,
+   "needle_ok": true,
+   "peak_gb": 64.91,
+   "settled_gb": 60.37,
+   "swap_gb": 24.74
+  },
+  {
+   "peak_sampled_gb": 65.44,
+   "peak_phys_gb": 65.51,
+   "target": 64000,
+   "answer": "\nI'll respond with just the code MP4DGV. Make sure no extra.",
+   "prompt_tokens": 63822,
+   "ttft_s": 22.75,
+   "prefill_tok_s": 2805.0,
+   "decode_tok_s": 97.1,
+   "needle_ok": true,
+   "peak_gb": 65.51,
+   "settled_gb": 60.49,
+   "swap_gb": 24.74
+  },
+  {
+   "peak_sampled_gb": 66.06,
+   "peak_phys_gb": 66.29,
+   "target": 100000,
+   "answer": "\nI'll respond with just the code. Secret code YJGKQY. Make s",
+   "prompt_tokens": 99730,
+   "ttft_s": 41.54,
+   "prefill_tok_s": 2401.0,
+   "decode_tok_s": 82.3,
+   "needle_ok": true,
+   "peak_gb": 66.29,
+   "settled_gb": 60.66,
+   "swap_gb": 24.74
+  },
+  {
+   "peak_sampled_gb": 66.63,
+   "peak_phys_gb": 66.93,
+   "target": 128000,
+   "answer": "\nI'll respond with just the code. Secret GU4L3H. Make sure e",
+   "prompt_tokens": 127409,
+   "ttft_s": 66.72,
+   "prefill_tok_s": 1910.0,
+   "decode_tok_s": 78.5,
+   "needle_ok": true,
+   "peak_gb": 66.93,
+   "settled_gb": 60.88,
+   "swap_gb": 24.74
+  },
+  {
+   "peak_sampled_gb": 67.79,
+   "peak_phys_gb": 68.13,
+   "target": 200000,
+   "answer": "\nI'll respond with just the code. User says remember secret ",
+   "prompt_tokens": 199124,
+   "ttft_s": 89.94,
+   "prefill_tok_s": 2214.0,
+   "decode_tok_s": 70.8,
+   "needle_ok": true,
+   "peak_gb": 68.13,
+   "settled_gb": 63.28,
+   "swap_gb": 24.74
+  },
+  {
+   "peak_sampled_gb": 68.6,
+   "peak_phys_gb": 68.98,
+   "target": 250000,
+   "answer": "\nI'll respond with just the code. Secret MQ92FS. Make sure t",
+   "prompt_tokens": 248963,
+   "ttft_s": 109.76,
+   "prefill_tok_s": 2268.0,
+   "decode_tok_s": 66.3,
+   "needle_ok": true,
+   "peak_gb": 68.98,
+   "settled_gb": 65.21,
+   "swap_gb": 24.74
+  }
+ ],
+ "load_s": 12.3,
+ "start_rc": 0,
+ "footprint_loaded_gb": 59.47,
+ "seed": 1797946131,
+ "chars_per_token": 4.73,
+ "footprint_warm_gb": 60.24,
+ "raw_probe": {
+  "id": "chatcmpl-c51d2853",
+  "object": "chat.completion",
+  "created": 1797946135,
+  "model": "mtplx-mistral-5-nano-95b-a7b-openuncensored",
+  "choices": [
+   {
+    "index": 0,
+    "message": {
+     "role": "assistant",
+     "content": "pong",
+     "reasoning_content": "I need to respond with the single word pong. Should comply. Respond \"pong\"."
+    },
+    "finish_reason": "stop"
+   }
+  ],
+  "usage": {
+   "prompt_tokens": 22,
+   "completion_tokens": 20,
+   "total_tokens": 42,
+   "input_tokens": 22,
+   "output_tokens": 20,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 17
+   },
+   "time_to_first_token": 0.09,
+   "total_time": 0.34,
+   "prompt_eval_duration": 0.09,
+   "generation_duration": 0.25,
+   "prompt_tokens_per_second": 245.1,
+   "generation_tokens_per_second": 80.99
+  }
+ },
+ "decode_short": {
+  "completion_tokens": 320,
+  "decode_tok_s": 137.5,
+  "ttft_s": 0.11
+ },
+ "decode_prose": {
+  "runs_tok_s": [
+   98.7,
+   106.7,
+   89.5
+  ],
+  "median_tok_s": 98.7
+ },
+ "decode_after_30k": {
+  "prompt_tokens": 29726,
+  "completion_tokens": 320,
+  "decode_tok_s": 128.1,
+  "prefill_tok_s": 2709.0
+ },
+ "concurrency": [
+  {
+   "label": "short",
+   "n": 4,
+   "prompt_tokens_each": 500,
+   "wall_s": 4.0,
+   "agg_completion_tok_s": 87.7,
+   "per_req_decode_tok_s": [
+    34.1,
+    38.6,
+    44.9,
+    51.3
+   ],
+   "peak_gb": 62.16,
+   "errors": []
+  },
+  {
+   "label": "long",
+   "n": 3,
+   "prompt_tokens_each": 32000,
+   "wall_s": 41.4,
+   "agg_completion_tok_s": 7.2,
+   "per_req_decode_tok_s": [
+    13.4,
+    46.7,
+    45.3
+   ],
+   "peak_gb": 68.52,
+   "errors": []
+  }
+ ],
+ "footprint_end_gb": 63.95,
+ "phys_footprint_peak_gb": 68.98,
+ "swap_start_gb": 24.75,
+ "swap_end_gb": 24.74,
+ "finished": "2026-12-22 05:36:17"
+}
