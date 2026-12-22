@@ -39,6 +39,7 @@ REVIEW_MODELS = (
     ("mtplx-gemma-4-31b", 79.5),                         # gemma4 (dense, bf16)
     ("mtplx-muse-glimmer-1.5-30b", 67.5),                # glimmer (dense, bf16, 2026-12-22)
     ("mtplx-muse-glimmer-1.5-30b-openuncensored", 67.5), # glimmerou
+    ("mtplx-mistral-5-nano-95b-a7b-openuncensored", 66.5),  # mistral5u (MoE, 2026-12-22)
 )
 REVIEW_MODEL_ALLOW = tuple(m for m, _ in REVIEW_MODELS)
 REVIEW_MODEL_DEFAULT = REVIEW_MODELS[0][0]   # when the router cannot be asked

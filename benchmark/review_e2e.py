@@ -76,7 +76,8 @@ check("gemma4 loaded alone is used", out.get("model") == FOURTH, out)
 st, out = review(alice, question="q8", model=FOURTH)
 check("gemma4 by name is allowed", st == 200 and out.get("model") == FOURTH, (st, out))
 for n, (k, mid) in enumerate((("glimmer", "mtplx-muse-glimmer-1.5-30b"),             # added 2026-12-22
-                              ("glimmerou", "mtplx-muse-glimmer-1.5-30b-openuncensored"))):
+                              ("glimmerou", "mtplx-muse-glimmer-1.5-30b-openuncensored"),
+                              ("mistral5u", "mtplx-mistral-5-nano-95b-a7b-openuncensored"))):
     state["models"] = {k: {"model_id": mid, "status": "ready"}}
     st, out = review(alice, question=f"q{20 + 2 * n}")
     check(f"{k} loaded alone is used", out.get("model") == mid, out)
