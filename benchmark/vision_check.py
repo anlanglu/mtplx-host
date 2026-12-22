@@ -12,6 +12,8 @@ Results 2026-12-06 (all passed): qwen4ou 17 s, qwen4 25 s, qwen4ou8 15 s (cold l
 2026-12-14: qwen48 passed (0.8 s, loaded). qwen4 and qwen4ou were retired that day.
 2026-12-16: gemma4u passed (56 s, cold load included; the by-hand test on its own port gave the same line).
 2026-12-18: gemma4 (Gemma 4 31B) passed (22 s, cold load included).
+2026-12-22: glimmer (Muse Glimmer 1.5 30B) passed (17 s, loaded) and glimmerou passed (40 s, cold load
+included), both at their default effort xhigh.
 """
 import base64, json, os, sys, time, urllib.error, urllib.request
 

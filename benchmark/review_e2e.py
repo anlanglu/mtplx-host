@@ -75,6 +75,13 @@ st, out = review(alice, question="q7")
 check("gemma4 loaded alone is used", out.get("model") == FOURTH, out)
 st, out = review(alice, question="q8", model=FOURTH)
 check("gemma4 by name is allowed", st == 200 and out.get("model") == FOURTH, (st, out))
+for n, (k, mid) in enumerate((("glimmer", "mtplx-muse-glimmer-1.5-30b"),             # added 2026-12-22
+                              ("glimmerou", "mtplx-muse-glimmer-1.5-30b-openuncensored"))):
+    state["models"] = {k: {"model_id": mid, "status": "ready"}}
+    st, out = review(alice, question=f"q{20 + 2 * n}")
+    check(f"{k} loaded alone is used", out.get("model") == mid, out)
+    st, out = review(alice, question=f"q{21 + 2 * n}", model=mid)
+    check(f"{k} by name is allowed", st == 200 and out.get("model") == mid, (st, out))
 state["models"] = {}
 st, out = review(alice, question="q9")
 check("nothing loaded still -> the first, never the 31B", st == 200 and out["model"] == FIRST, out)
