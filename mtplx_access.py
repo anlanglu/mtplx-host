@@ -1,4 +1,4 @@
-"""Access classes for the host's non-chat capabilities (image, video, 3d).
+"""Access classes for the host's non-chat capabilities (video, 3d, comfy, studio).
 
 Same rules as chat models in the router: a capability has a class in
 ~/.mtplx/model-classes.json (missing = unrestricted); a key may use it if

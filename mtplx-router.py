@@ -298,7 +298,9 @@ BY_MODEL_ID.update({f"{s.provider}/{s.model_id}": s for s in SPECS})
 # "comfy" is the ComfyUI wrapper (mtplx_comfy_secure.py checks it). It was
 # missing here until 2026-12-08, so `model set` dropped its entry from the file
 # and ComfyUI became unrestricted for ~1.5 h (no job ran meanwhile).
-MEDIA_CAPABILITIES = ("image", "video", "3d", "comfy")
+# "studio" is mtplx-studio.py. "image" went with the image service (retired 2026-12-19;
+# its model-classes.json entry was removed 2026-12-22).
+MEDIA_CAPABILITIES = ("video", "3d", "comfy", "studio")
 
 # Retired services whose Funnel path is gone: their requests reach the router (Funnel's "/"),
 # which answers 410 with where to go instead (Handler._retired_route).
