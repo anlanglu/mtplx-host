@@ -41,8 +41,8 @@ stay as the record.
 **Retired models are removed (2026-12-08, owner's rule).** The 9B, 27B, 35B,
 Flash-Next, Flash-Next Uncensored (Sushi), Qwen4 Uncensored and the 9B
 Uncensored fast lane are gone: confs, weights, the Sushi engine branch and their
-launchd jobs. Their usage history stays in the logs and shows on the website as
-one "Retired" entry. Their ports (8000-8002, 8004, 8007, 8010, 8013) are not
+launchd jobs. Their usage history stays in the logs; the website showed it as
+one "Retired" entry until 2026-12-22 and leaves it out since. Their ports (8000-8002, 8004, 8007, 8010, 8013) are not
 reused. Their benchmark results stay in `benchmark/results/` for reference.
 How to remove a model: `skills/adding-a-model/SKILL.md`, "Retiring a model".
 
@@ -352,7 +352,7 @@ answers **410 `service_retired`** with a pointer to ComfyUI and `--update`
 (`RETIRED_PATHS` in `mtplx-router.py`). Client installers from 2026-12-19 drop the plugin's
 `generate_image`, `cancel_image`, `upscale_image` and `review_image`. The `image` capability
 class stays in `model-classes.json` but gates nothing. Usage history (`launchd-image.log`)
-still counts in the Usage tab. Port 8006 is not reused. The code, the LoRA table and the
+is kept; the Usage tab counted it until 2026-12-22 and leaves it out since. Port 8006 is not reused. The code, the LoRA table and the
 upscaler setup are in git history: `git show bff2ef8:mtplx-image-service.py`,
 `git show bff2ef8:README.md`.
 
@@ -894,7 +894,11 @@ big requests really are, how good the router's token estimate is
 (`real_prompt / est_prompt`), how often a model has to reload, and what each
 load costs. `generate_dashboard.py` summarises both logs into `stats.json`
 (`context` and `host` sections), shown on the Usage page as "How much each
-request carries", "Memory in use" and "GPU busy".
+request carries", "Memory in use" and "GPU busy". The memory chart's top is the
+Mac's RAM (128 GB), and readings above it are capped there (2026-12-22, owner: the
+axis went to 150): while macOS swaps hard, `mem.used` (anonymous + wired + compressor
+pages from one `vm_stat` call) can read a few GB over the RAM because the counters
+move while they are read (one sample of 2,402 read 130.3 GB, at pressure 4).
 
 Things to look at after a week: peak `mem.used` vs RAM (can the 100 GB budget
 rise?), `pressure`/`swapout_s` samples (is it already too high?), the
@@ -1058,18 +1062,23 @@ computer works: edit + push, and the `com.anlanglu.mtplx-sync` job
 re-runs the generator. Generated output is never committed, so refreshes
 don't churn git history.
 
-What the Usage tab counts (2026-12-08):
+What the Usage tab counts (2026-12-08; retired models left out since 2026-12-22):
+- **Only the models and services on the host today.** Owner, 2026-12-22: "stop
+  tracking the usage of retired models. im ok with keeping the logs for future
+  stats. but no need to show the data in the graphs anymore". A usage line whose
+  provider has no conf (a removed model, or one of the few early records that
+  name no model) is skipped as it is read, so every number (totals, people, per
+  day, waits, sizes, the host charts) is about current models. The retired image
+  service's jobs (`launchd-image.log`) and leases are skipped the same way. In the
+  host charts' 7 days, their memory and GPU time count as "macOS and other". The
+  logs stay on the host. Retiring a model needs no change here: deleting its conf
+  takes it off the tab. (Until then they were one grey "Retired" entry.)
 - **Chat requests** come from the router's `usage.jsonl`, one per finished
-  request, under the model's provider. A provider with no conf is a removed
-  model and counts under one **"retired"** entry (grey), as do the few early
-  records that name no model. Retiring a model needs no change here: deleting
-  its conf moves its history into "retired".
-- **Image, video and 3D jobs** come from the services' own logs
-  (`launchd-image.log`, `launchd-video.log`, `launchd-3d.log`), because they
-  never pass through the router as requests. A job counts once, when it is
-  done, for the key that queued it. Its time runs from its "running" line to
-  "done", so the queue wait is left out. The image log does not record H3 vs
-  Qwen, so images are one entry.
+  request, under the model's provider.
+- **Video and 3D jobs** come from the services' own logs (`launchd-video.log`,
+  `launchd-3d.log`), because they never pass through the router as requests. A
+  job counts once, when it is done, for the key that queued it. Its time runs
+  from its "running" line to "done", so the queue wait is left out.
 - **ComfyUI jobs** come from `~/.mtplx/logs/comfy-usage.jsonl`, one line per
   finished kit job (owner, workflow, status, ComfyUI's run time), written by
   `mtplx-comfy-mcp.py` since 2026-12-08. Only "done" jobs count. Earlier ComfyUI
@@ -1088,9 +1097,10 @@ What the Usage tab counts (2026-12-08):
 - **Colours** are the dataviz reference palette's dark slots in its tested
   order, given out in one fixed stacking order: qwen48 orange (qwen4's, which it
   took over when the 6-bit packs were retired), qwen4ou8 aqua, glimmer 3D's violet in 135° stripes,
-  mistral5u qwen48's orange in 45° stripes, glimmerou Studio's blue in 45° stripes, then images
-  magenta, video green, 3D violet, ComfyUI red, Studio blue (the slot qwen4ou freed; 2026-12-14),
-  retired grey (`app.css`, `CHAT_ORDER` / `modelOrder` in `usage.js`). Models past the palette's
+  mistral5u qwen48's orange in 45° stripes, glimmerou Studio's blue in 45° stripes, then
+  video green, 3D violet, ComfyUI red, Studio blue (the slot qwen4ou freed; 2026-12-14)
+  (`app.css`, `CHAT_ORDER` / `modelOrder` in `usage.js`; validated again in this order on
+  2026-12-22 once images and "retired" left the tab: dark CVD 9.4, light 9.2). Models past the palette's
   hues get a media job's hue in stripes, always named in a legend or table; gauges use the solid
   hue. When Inkling (yellow) and the Gemmas (violet and blue stripes) were retired on 2026-12-22,
   the Glimmers' old coral and pink stripes ended up beside qwen48's orange and the image

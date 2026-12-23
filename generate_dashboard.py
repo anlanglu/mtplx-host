@@ -96,10 +96,12 @@ def hist(values, buckets, max_val):
 
 # The models on the host today, from their confs: provider, model id, port.
 # A retired model is removed (its conf deleted), so every other provider in the
-# logs belongs to a retired model; they are all counted as one "retired" entry
-# (owner's call, 2026-12-08: one row instead of one per old model). Requests
-# that arrive without a provider prefix log the model id, sometimes in the
-# provider field; those map back to their model.
+# logs belongs to a retired model. Those requests are left out of the stats
+# altogether (owner, 2026-12-22: "stop tracking the usage of retired models. im
+# ok with keeping the logs for future stats. but no need to show the data in the
+# graphs anymore"); until then they were one "Retired" entry. Their lines stay in
+# usage.jsonl. Requests that arrive without a provider prefix log the model id,
+# sometimes in the provider field; those map back to their model.
 import re as _re
 RETIRED = "retired"
 CURRENT_PROVIDERS = set()
@@ -118,7 +120,8 @@ for _p in sorted(glob.glob(os.path.join(os.path.dirname(os.path.abspath(__file__
 
 def record_provider(r):
     """The current model's provider for a usage record, else "retired": a model
-    that is gone, or one of the few early records that name no model at all."""
+    that is gone, or one of the few early records that name no model at all
+    (both left out below)."""
     p = r.get("provider") or ""
     if p in CURRENT_PROVIDERS:
         return p
@@ -132,7 +135,9 @@ with open(f"{LOG_DIR}/usage.jsonl") as f:
         line = line.strip()
         if line:
             try:
-                usage_records.append(json.loads(line))
+                _r = json.loads(line)
+                if record_provider(_r) != RETIRED:   # retired models are not shown (see above)
+                    usage_records.append(_r)
             except json.JSONDecodeError:
                 pass
 
@@ -279,22 +284,22 @@ for r in done_records:
 
 sorted_hours = sorted(hourly_requests.keys())
 
-# ── media jobs (image, video, 3D) ────────────────────────────────────────────
+# ── media jobs (video, 3D, ComfyUI, Studio) ──────────────────────────────────
 # These never pass through the router as requests (they only take a memory
 # lease), so usage.jsonl has none of them. Each service logs every job:
 # "job <id> queued at position N (key=<name>[, seed=N | , upscale xN])" and
 # "job <id>: running ..." (or "upscaling") and "job <id>: done (<path>, <secs>s)".
 # A finished job counts once, for its key. Its time is running -> done (the
 # logged secs count from the queue, so they include the wait).
-# The image log does not say which image model ran (H3 or Qwen), so images are
-# one entry. ComfyUI kit jobs come from comfy-usage.jsonl, which the wrapper
+# ComfyUI kit jobs come from comfy-usage.jsonl, which the wrapper
 # (mtplx-comfy-mcp.py) writes per finished job since 2026-12-08; earlier ComfyUI
 # jobs have no owner on record anywhere and are not counted.
 # A video steps aside for a chat (2026-12-15): "job <id>: a chat needs the memory; pausing ..."
 # until "job <id>: memory is back after pause N ...". Those minutes are not its running time, and
 # the GPU spans (host_parts) leave them out.
-MEDIA_LOGS = (("media-image", "launchd-image.log"),
-              ("media-video", "launchd-video.log"),
+# The image service (launchd-image.log) was retired on 2026-12-19: its jobs are left out like
+# retired models' requests (2026-12-22), and its log is kept.
+MEDIA_LOGS = (("media-video", "launchd-video.log"),
               ("media-3d", "launchd-3d.log"))
 _JOB_QUEUED = _re.compile(r"^\S+ \S+ INFO job (\S+) queued at position \d+ "
                           r"\(key=(.*?)(?:, seed=\d+|, upscale x\S+)?\)\s*$")
@@ -494,8 +499,8 @@ for uname in sorted(user_stats, key=lambda u: -user_stats[u]["total_use"]):
         "requests": us["total_requests"],
         "jobs": us["media_jobs"],
         "total": us["total_use"],
-        # chat requests per model ("retired" for removed models) and media jobs
-        # per service, for the bar's colour segments
+        # chat requests per model and media jobs per service, for the bar's
+        # colour segments
         "byModel": dict(sorted(us["models_used"].items(), key=lambda kv: -kv[1])),
         "out": fmt_tokens(us["total_output_tokens"]),
         "prompt": fmt_tokens(us["total_prompt_tokens"]),
@@ -665,9 +670,6 @@ for m, recs in ctx_by_model.items():
               if safe_int(r, "real_prompt") > 0 and safe_int(r, "est_prompt") > 0]
     cached = sum(safe_int(r, "real_cached") for r in recs)
     real_total = sum(safe_int(r, "real_prompt") for r in recs)
-    # "retired" mixes several old models: their limits differ, so it has none
-    if m == RETIRED:
-        limit = None
     ctx_models[m] = {
         "n": len(recs), "limit": limit,
         "p50": int(percentile(sizes, 50)), "p95": int(percentile(sizes, 95)), "max": max(sizes),
@@ -717,20 +719,14 @@ def dig(rec, path):
 # held memory (granted leases). Their sizes (conf BASE_GB, lease GB) colour that
 # much of the bar, scaled down if they add up to more than was measured; the
 # rest is "other" (macOS, file cache, conversation memory, other programs).
+# Retired models and the retired image service's leases are not shown (2026-12-22):
+# in samples from before their removal their memory and GPU time count as "other".
 # GPU: each sample's busy % is shared equally among what was running at that
 # moment: chat requests per model (usage.jsonl, admitted to finished) and media
 # jobs (their logs, running to done). Nothing running counts as "other"
 # (a model loading, the system). Keys match the Usage tab's model keys.
 OTHER = "other"
-LEASE_KEYS = {"image": "media-image", "video": "media-video", "3d": "media-3d", "comfy": "media-comfy",
-              "studio": "media-studio"}
-# BASE_GB of models since removed, for samples from before their removal. Add a model here when its
-# conf is deleted: without it, its memory in the samples counts as 0 and its share of the bar goes
-# to "other" (2026-12-14: qwen4 and qwen4ou were missing, so the week's memory chart showed their
-# ~56 GB as macOS/other while the GPU chart showed them as retired; owner noticed).
-RETIRED_BASE_GB = {"9b": 17, "27b": 37, "35b": 38.5, "flashnext": 87, "sushi": 71.5,
-                   "qwen4u": 38, "qwen35u": 9, "qwen4": 58, "qwen4ou": 56,
-                   "inkling": 34.5, "gemma4u": 58.5, "gemma4": 79.5}
+LEASE_KEYS = {"video": "media-video", "3d": "media-3d", "comfy": "media-comfy", "studio": "media-studio"}
 KEY_PROVIDER, KEY_BASE_GB = {}, {}
 for _p in glob.glob(os.path.join(os.path.dirname(os.path.abspath(__file__)), "model-config", "*.conf")):
     _t = open(_p).read()
@@ -769,15 +765,12 @@ def host_parts(by_hour):
         rs = by_hour[h]
         gpu_parts.append({k: round(v / len(rs), 1) for k, v in gpu_sum[h].items() if v / len(rs) >= 0.05})
         peak = max(rs, key=lambda x: dig(x, "mem.used") or 0)
-        used = dig(peak, "mem.used") or 0
+        used = cap("mem.used", dig(peak, "mem.used") or 0)
         comp = defaultdict(float)
         rt = peak.get("router") or {}
         for k, st in (rt.get("models") or {}).items():
-            if st in ("ready", "starting", "stopping"):
-                if k in KEY_PROVIDER:
-                    comp[KEY_PROVIDER[k]] += KEY_BASE_GB.get(k, 0)
-                else:
-                    comp[RETIRED] += RETIRED_BASE_GB.get(k, 0)
+            if st in ("ready", "starting", "stopping") and k in KEY_PROVIDER:
+                comp[KEY_PROVIDER[k]] += KEY_BASE_GB.get(k, 0)
         for l in rt.get("leases") or []:
             if l.get("status") == "granted":
                 comp[LEASE_KEYS.get(l.get("name"), OTHER)] += float(l.get("gb") or 0)
@@ -798,7 +791,7 @@ if host_samples:
     def series(path, fn):
         vals = []
         for h in sorted(by_hour):
-            xs = [x for x in (dig(r, path) for r in by_hour[h]) if isinstance(x, (int, float))]
+            xs = [cap(path, x) for x in (dig(r, path) for r in by_hour[h]) if isinstance(x, (int, float))]
             vals.append(round(fn(xs), 1) if xs else 0)
         return vals
     busy_cpu = lambda rs: [100 - r["cpu"]["idle"] for r in rs if "idle" in r.get("cpu", {})]
@@ -806,8 +799,13 @@ if host_samples:
     for h in sorted(by_hour):
         xs = busy_cpu(by_hour[h])
         cpu_hour.append(round(sum(xs) / len(xs), 1) if xs else 0)
-    allv = lambda path: [x for x in (dig(r, path) for r in host_samples) if isinstance(x, (int, float))]
     ram = host_meta.get("ram_gb") or 0
+    # "used" (anonymous + wired + compressor, from one vm_stat call) can read a little above the
+    # physical RAM while macOS is swapping hard: the counters move while vm_stat reads them (one
+    # sample of 2,402 on 2026-12-22 read 130.3 GB, at pressure 4, its pages adding up to 135 of 128).
+    # Memory in use can't pass the RAM, so readings are capped there (the chart's top is the RAM).
+    cap = lambda path, x: min(x, ram) if ram and path.startswith("mem.used") else x
+    allv = lambda path: [cap(path, x) for x in (dig(r, path) for r in host_samples) if isinstance(x, (int, float))]
     data["host"] = {
         "chip": host_meta.get("chip", ""), "ramGb": ram,
         "samples": len(host_samples),

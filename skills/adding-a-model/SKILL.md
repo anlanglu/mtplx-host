@@ -319,9 +319,8 @@ admin-only. The `deprecated` class is only for the few days before removal.
 Check first that nothing depends on it (`git grep` the key, provider and
 model id in all three repos; `REVIEW_MODELS` in `mtplx_review.py`). Then:
 
-- `mtplx-host`: delete the conf; add its key and BASE_GB to `RETIRED_BASE_GB` in
-  `generate_dashboard.py` (else the Usage tab's memory chart files its past memory as "other");
-  drop it from `DISPLAY_NAMES` and
+- `mtplx-host`: delete the conf (the Usage tab then leaves its history out: its log lines
+  stay); drop it from `DISPLAY_NAMES` and
   `setup/model-classes.default.json`; fix any selftest that names it (they
   use the made-up `small-test` model / qwen48 / qwen4ou8); README models table and its
   section. Router restart when idle (specs load at start).
@@ -330,7 +329,7 @@ model id in all three repos; `REVIEW_MODELS` in `mtplx_review.py`). Then:
   readable (the base URL and key can still be found in an old provider entry)
   and lets `--update` delete the stale entry. Release a new installer (step 10).
 - Website: drop its `cast-i` card, its `usage.js` `MODELS` entry and its
-  `app.css` colour (the Usage tab shows it under "Retired" automatically),
+  `app.css` colour (re-run the palette validator on the Usage tab's new stacking order),
   and its `learn.js` simulator entry.
 - Host, after the router restart: delete `~/.mtplx/models/<org>--<pack>`
   (and any copy in `~/.cache/huggingface/hub`), its
