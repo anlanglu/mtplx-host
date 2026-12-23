@@ -63,18 +63,9 @@ check("a loaded vision model is used (no new load)", out.get("model") == SECOND,
 state["models"] = {"qwen48": {"model_id": FIRST, "status": "ready"}, "qwen4ou8": {"model_id": SECOND, "status": "ready"}}
 st, out = review(alice, question="q3")
 check("two loaded: the first in the preference", out.get("model") == FIRST, out)
-THIRD = "mtplx-gemma-4-26b-a4b-uncensored"   # gemma4u, added 2026-12-16
-state["models"] = {"gemma4u": {"model_id": THIRD, "status": "ready"}}
-st, out = review(alice, question="q5")
-check("gemma4u loaded alone is used", out.get("model") == THIRD, out)
-st, out = review(alice, question="q6", model=THIRD)
-check("gemma4u by name is allowed", st == 200 and out.get("model") == THIRD, (st, out))
-FOURTH = "mtplx-gemma-4-31b"   # gemma4, added 2026-12-18
-state["models"] = {"gemma4": {"model_id": FOURTH, "status": "ready"}}
-st, out = review(alice, question="q7")
-check("gemma4 loaded alone is used", out.get("model") == FOURTH, out)
-st, out = review(alice, question="q8", model=FOURTH)
-check("gemma4 by name is allowed", st == 200 and out.get("model") == FOURTH, (st, out))
+for gone in ("mtplx-gemma-4-26b-a4b-uncensored", "mtplx-gemma-4-31b"):   # retired 2026-12-22
+    st, out = review(alice, question="q5", model=gone)
+    check(f"retired {gone} is refused", st == 400, (st, out))
 for n, (k, mid) in enumerate((("glimmer", "mtplx-muse-glimmer-1.5-30b"),             # added 2026-12-22
                               ("glimmerou", "mtplx-muse-glimmer-1.5-30b-openuncensored"),
                               ("mistral5u", "mtplx-mistral-5-nano-95b-a7b-openuncensored"))):
@@ -85,7 +76,7 @@ for n, (k, mid) in enumerate((("glimmer", "mtplx-muse-glimmer-1.5-30b"),        
     check(f"{k} by name is allowed", st == 200 and out.get("model") == mid, (st, out))
 state["models"] = {}
 st, out = review(alice, question="q9")
-check("nothing loaded still -> the first, never the 31B", st == 200 and out["model"] == FIRST, out)
+check("nothing loaded still -> the first", st == 200 and out["model"] == FIRST, out)
 st, out = review(alice, question="q4", model="mtplx-untested-model")
 check("an untested model is refused", st == 400, (st, out))
 

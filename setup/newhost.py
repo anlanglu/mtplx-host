@@ -292,7 +292,7 @@ class Item:
 
 def build_items(plan: Plan) -> list:
     packs = [f"{m['org']}--{m['pack']}" for m in plan.models]
-    # A separate MTP head (conf MTP_DRAFTER, Gemma 4) lives next to the packs; the
+    # A separate MTP head (conf MTP_DRAFTER; Gemma 4 used one until 2026-12-22) lives next to the packs; the
     # launcher merges it in at the first start, so a copied pack may already hold it.
     # A DFlash draft model (conf DFLASH_DRAFTER, Muse Glimmer) lives there too.
     packs += [d.replace("/", "--", 1) for d in sorted({m["conf"].get(k, "")
@@ -300,7 +300,7 @@ def build_items(plan: Plan) -> list:
                                                         for k in ("MTP_DRAFTER", "DFLASH_DRAFTER")} - {""})]
     packs += [f"{o}--{r}" for o, r in plan.unknown_links]
     items = [
-        Item("models", MT / "models", "chat", 450, only=packs),   # 8 chat models + 3 drafters, 2026-12-22
+        Item("models", MT / "models", "chat", 310, only=packs),   # 5 chat models + 1 drafter, 2026-12-22
         Item("mtplx-app", MTPLX_APP, "chat", 0.6, placeable=False),
         Item("mtplx-runtime", MTPLX_VENV, "chat", 1.5, placeable=False, venv_item=True),
         Item("comfyui", MT / "comfyui", "comfy", 586, split="ComfyUI/models", venvs=[".venv"],
@@ -854,7 +854,8 @@ def git_clone_into(url: str, folder: Path, tag: str = "") -> None:
 def install_mtplx_runtime() -> bool:
     if not MTPLX_APP.exists():
         log("  MTPLX app missing: install it from https://mtplx.com (or copy it with "
-            "--copy-from), open it once, then run this again. Only Inkling needs it.")
+            "--copy-from), open it once, then run this again. Only ENGINE=mtplx models need it "
+            "(none since Inkling was retired, 2026-12-22).")
         return False
     if not venv_ok(MTPLX_VENV, "import mtplx"):
         wheels = sorted((MTPLX_APP / "Contents/Resources/Runtime/Native").glob("mtplx-*.whl"))
@@ -1102,7 +1103,7 @@ def download_all(plan: Plan, items: list, only_missing_jobs=None) -> None:
                               "~/.mtplx/comfyui-kit-v3) or use --copy-from")
     if want("mtplx-app") and not MTPLX_APP.exists():
         plan.notes.append("install the MTPLX app from https://mtplx.com and open it once "
-                          "(only Inkling needs it), then run this again")
+                          "(only ENGINE=mtplx models need it), then run this again")
 
 
 def starter_confs(plan: Plan) -> None:

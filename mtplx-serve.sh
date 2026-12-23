@@ -8,7 +8,7 @@
 #                       [session-cache=off|on|<GB>]
 #                       [parallel=off|agent|throughput]
 #
-#   <model>             inkling | qwen4ou8 | qwen48 (one per conf)
+#   <model>             qwen48 | qwen4ou8 | glimmer | glimmerou | mistral5u (one per conf)
 #   session-cache=off   disable the on-disk KV prefix cache (default)
 #   session-cache=on    enable it with MTPLX's automatic disk budget
 #   session-cache=16    enable it capped at 16 GB (disk and RAM bank)

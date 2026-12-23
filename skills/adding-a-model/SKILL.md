@@ -20,7 +20,8 @@ every 10 minutes. Host shell: `mtplx` and `brew` are not on the SSH PATH —
   image/video/3D leases and other resident weights — a model's resident
   footprint (not its file size) is what matters; MLX packs stream weights
   via mmap, so a quant larger than free RAM can still run.
-- Engine: `mtplx` (default) serves the known Qwen3.x archs (Inkling); `omlx`
+- Engine: `mtplx` (default in the launcher) serves the known Qwen3.x archs (Inkling, the last
+  model on it, retired 2026-12-22; no conf uses it now); `omlx`
   (`ENGINE=omlx`, jundot/omlx, port-scoped daemons) for brand-new archs —
   it added `qwen4_moe` day one. Prefer a quant the target engine explicitly
   supports (for oMLX, oQ builds; verify exotic quants load BEFORE writing
@@ -37,9 +38,10 @@ every 10 minutes. Host shell: `mtplx` and `brew` are not on the SSH PATH —
 ## 2. Port
 
 Allocate the next free port above the media services. In use:
-8003 inkling, 8005 video service, 8009 3D service, 8012 qwen4ou8,
-8014 qwen48, 8015 gemma4u, 8016 gemma4, 8017 glimmer, 8018 glimmerou, 8019 mistral5u, 8100 router, 8199 static site. Ports of removed models (8000-8002, 8004, 8007,
-8008 qwen4 and 8011 qwen4ou since 2026-12-14, 8010, 8013) and of the retired image service (8006,
+8005 video service, 8009 3D service, 8012 qwen4ou8,
+8014 qwen48, 8017 glimmer, 8018 glimmerou, 8019 mistral5u, 8100 router, 8199 static site. Ports of removed models (8000-8002, 8004, 8007,
+8008 qwen4 and 8011 qwen4ou since 2026-12-14, 8010, 8013; 8003 inkling, 8015 gemma4u and 8016 gemma4
+since 2026-12-22) and of the retired image service (8006,
 2026-12-19) are not reused, so old logs
 (`request-log-<port>.jsonl`) never mix two models. Next free: **8020+**.
 (`setup/newhost.py` starter confs also count up from 8013, skipping ports in use.)
@@ -150,8 +152,9 @@ one request alone is 13-20% faster on prose. Benchmark both ways with
 "-assistant" MTP head, merged into the pack once), `THINKING` (oMLX only: `yes`/`no` = the
 template's `enable_thinking` default; Gemma 4 thinks only when it is on, Qwen4 thinks unless it
 is off; a request's own setting still wins), plus launcher-required
-`SCHED_MODE PROFILE DEPTH`. Copy `inkling.conf` (mtplx) / `qwen4ou8.conf` (omlx)
-as the template.
+`SCHED_MODE PROFILE DEPTH` (mtplx engine). Copy `qwen4ou8.conf` (omlx) as the template; the
+last mtplx-engine conf, `inkling.conf`, and the Gemma confs with `MTP_DRAFTER`/`THINKING` are in
+git history (deleted 2026-12-22).
 
 Memory numbers: `BASE_GB` = resident under load, `KV_KIB` = KiB per token —
 measure with the context ladder (`benchmark/run.sh all`, `fit.py`) and put
@@ -320,7 +323,7 @@ model id in all three repos; `REVIEW_MODELS` in `mtplx_review.py`). Then:
   `generate_dashboard.py` (else the Usage tab's memory chart files its past memory as "other");
   drop it from `DISPLAY_NAMES` and
   `setup/model-classes.default.json`; fix any selftest that names it (they
-  use inkling / qwen48 / qwen4ou8); README models table and its
+  use the made-up `small-test` model / qwen48 / qwen4ou8); README models table and its
   section. Router restart when idle (specs load at start).
 - Installers: drop it from lists 2-6 above, and add its provider to
   `RETIRED_PROVIDERS` in both installers. That list keeps old OpenCode configs

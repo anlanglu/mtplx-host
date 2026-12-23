@@ -44,6 +44,7 @@ R = load("mtplx_router_mod", repo / "mtplx-router.py")
 R.pressure_level = lambda: 1                       # deterministic memory probes
 R.preflight = lambda spec: None                   # no model files in a scratch home
 R.system_available_bytes = lambda: 120_000_000_000
+R.set_specs(R.with_small_test(R.SPECS))          # a 34.5 GB model for step 7 (no small model is live)
 router = R.Router(budget_gb=100, margin_gb=6, dry_run=True, adopt=False)
 router.start()
 R.Handler.router = router
@@ -174,8 +175,8 @@ wrapper._unload_comfy = lambda: (unloads.append(time.time()) or True)
 LEASE.sync_idle()
 check("lease idle again", wait_for(lambda: lease_on_router() is not None and lease_on_router().idle, 3))
 n = len(unloads)
-sp = R.BY_KEY["inkling"]
-small = router.enqueue("inkling", 1000, b"{}", "/v1/chat/completions", {},
+sp = R.BY_KEY[R.SMALL_TEST]
+small = router.enqueue(R.SMALL_TEST, 1000, b"{}", "/v1/chat/completions", {},
                        provider=sp.provider, model_id=sp.model_id)
 check("a chat that fits makes the idle lease go", wait_for(lambda: lease_on_router() is None, 15)
       and len(unloads) == n + 1 and LEASE.lease is None)

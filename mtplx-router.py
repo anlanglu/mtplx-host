@@ -15,7 +15,7 @@ the daemons and makes one decision per request:
                models, and admit it once enough memory is free
 
 Strict FIFO is deliberate: a 68 GB qwen4ou8 request cannot be starved by a
-steady stream of Inkling requests, because later requests are not admitted while an
+steady stream of requests to smaller models, because later requests are not admitted while an
 earlier one is waiting.
 
 One exception is the fast lane: a small model whose conf sets FAST_LANE=yes.
@@ -286,6 +286,11 @@ BY_KEY = {s.key: s for s in SPECS}
 RETIRED_TO = {k: v for k, v in {
     "mtplx-qwen4": "qwen48", "mtplx-qwen4-35b-a3b": "qwen48",
     "mtplx-qwen4ou": "qwen4ou8", "mtplx-qwen4-35b-a3b-openuncensored": "qwen4ou8",
+    # Retired 2026-12-22 (owner: "Let's retire inkling and the Gemma models"): each goes to the
+    # default model of its access class, as above.
+    "mtplx-inkling": "qwen48", "mtplx-inkling-2-mini-optimized-quality": "qwen48",
+    "mtplx-gemma4": "qwen48", "mtplx-gemma-4-31b": "qwen48",
+    "mtplx-gemma4u": "qwen4ou8", "mtplx-gemma-4-26b-a4b-uncensored": "qwen4ou8",
 }.items() if v in BY_KEY}
 DEFAULT_KEY = "qwen48" if "qwen48" in BY_KEY else (SPECS[0].key if SPECS else "")  # bare GETs
 BY_PROVIDER = {s.provider: s for s in SPECS}
@@ -2246,11 +2251,8 @@ def models_payload(specs: list[Spec]) -> dict:
 # Public endpoint — no auth.  Returns every model keyed by its provider prefix
 # so the client installer can discover model IDs at install time.
 DISPLAY_NAMES: dict[str, str] = {
-    "mtplx-inkling":   "Inkling 2 Mini",
     "mtplx-qwen4ou8":  "Qwen4 35B-A3B OpenUncensored 8-bit",
     "mtplx-qwen48":    "Qwen4 35B-A3B 8-bit",
-    "mtplx-gemma4u":   "Gemma 4 26B-A4B Uncensored",
-    "mtplx-gemma4":    "Gemma 4 31B",
     "mtplx-glimmer":   "Muse Glimmer 1.5 30B",
     "mtplx-glimmerou": "Muse Glimmer 1.5 30B OpenUncensored",
     "mtplx-mistral5u": "Mistral 5 Nano 95B-A7B OpenUncensored",
@@ -3970,17 +3972,46 @@ def cmd_estimate(args: argparse.Namespace) -> int:
     return 0
 
 
+# The selftests' small model. Every model on the host is 58-80 GB since Inkling 2 Mini (34.5 GB)
+# was retired on 2026-12-22, and the checks need one small enough to sit beside a lease or another
+# model (34.5 + 68 > the 100 GB budget, 34.5 alone fits). This is a made-up spec with Inkling's
+# measured numbers (BASE 34.5, KV 41, 192k, 8 slots), never started: every router in the tests is
+# a dry run. benchmark/comfy/lease_e2e.py uses it too.
+SMALL_TEST = "small-test"
+
+
+def with_small_test(specs: tuple[Spec, ...]) -> tuple[Spec, ...]:
+    if not specs or any(s.key == SMALL_TEST for s in specs):
+        return specs
+    base = next((s for s in specs if s.key == "qwen48"), specs[0])
+    return specs + (replace(base, key=SMALL_TEST, provider="mtplx-small-test", model_id=SMALL_TEST,
+                            port=2, base_gb=34.5, kv_kib=41, parallel=8, context=196608,
+                            output=16384, fast_lane=False, efforts=()),)
+
+
+def set_specs(specs: tuple[Spec, ...]) -> tuple[Spec, ...]:
+    """Swap the model table (tests only). Returns the old one, to put back the same way."""
+    global SPECS, BY_KEY, BY_PROVIDER, BY_MODEL_ID
+    old = SPECS
+    SPECS = tuple(specs)
+    BY_KEY = {s.key: s for s in SPECS}
+    BY_PROVIDER = {s.provider: s for s in SPECS}
+    BY_MODEL_ID = {s.model_id: s for s in SPECS}
+    BY_MODEL_ID.update({f"{s.provider}/{s.model_id}": s for s in SPECS})
+    return old
+
+
 def _fast_lane_selftest() -> int:
     """The fast lane's rules, on dry-run routers with a real scheduler thread.
     The caller pins the OS memory probes. Returns the number of checks. No conf
     sets FAST_LANE=yes since the 9B fast lane was retired (2026-12-08), so a
-    made-up 9 GB model (Inkling's settings, never started: dry-run routers)
-    stands in for one here: the rules, and the chat-first checks that use them,
+    made-up 9 GB model (the small test model's settings, never started: dry-run
+    routers) stands in for one here: the rules, and the chat-first checks that use them,
     keep being tested."""
     global SPECS, BY_KEY
     saved = SPECS, BY_KEY
-    if not any(sp.fast_lane for sp in SPECS) and "inkling" in BY_KEY:
-        stand_in = replace(BY_KEY["inkling"], key="fast-test", provider="mtplx-fast-test",
+    if not any(sp.fast_lane for sp in SPECS) and SMALL_TEST in BY_KEY:
+        stand_in = replace(BY_KEY[SMALL_TEST], key="fast-test", provider="mtplx-fast-test",
                            model_id="fast-test", port=1, base_gb=9.0, fast_lane=True)
         SPECS = SPECS + (stand_in,)
         BY_KEY = {sp.key: sp for sp in SPECS}
@@ -3992,9 +4023,9 @@ def _fast_lane_selftest() -> int:
 
 def _fast_lane_checks() -> int:
     fast = next((sp for sp in SPECS if sp.fast_lane), None)
-    if fast is None or "qwen48" not in BY_KEY or "inkling" not in BY_KEY:
+    if fast is None or "qwen48" not in BY_KEY or SMALL_TEST not in BY_KEY:
         return 0
-    big, mid = BY_KEY["qwen48"], BY_KEY["inkling"]
+    big, mid = BY_KEY["qwen48"], BY_KEY[SMALL_TEST]
     assert fast.base_bytes + 1e9 < mid.base_bytes <= big.base_bytes
     checks = 0
 
@@ -4472,13 +4503,21 @@ def _fast_lane_checks() -> int:
 
 
 def cmd_selftest(_args: argparse.Namespace) -> int:
+    saved = set_specs(with_small_test(SPECS))
+    try:
+        return _selftest(_args)
+    finally:
+        set_specs(saved)
+
+
+def _selftest(_args: argparse.Namespace) -> int:
     # never the real usage log: the public stats count every line in it (audit R10)
     global USAGE_LOG_FILE
     import tempfile as _tf
     USAGE_LOG_FILE = Path(_tf.mkdtemp(prefix="mtplx-selftest-usage-")) / "usage.jsonl"
-    # The checks below use the models on the host today: Inkling (34.5 GB,
-    # small), qwen48 and qwen4ou8 (69 / 68 GB, large).
-    ink, ou, ou8 = BY_KEY["inkling"], BY_KEY["qwen48"], BY_KEY["qwen4ou8"]
+    # The checks below use the small test model (34.5 GB, see SMALL_TEST) and two models on the
+    # host today, qwen48 and qwen4ou8 (69 / 68 GB, large).
+    ink, ou, ou8 = BY_KEY[SMALL_TEST], BY_KEY["qwen48"], BY_KEY["qwen4ou8"]
 
     # estimation is monotonic and caps at context
     body = {"messages": [{"role": "user", "content": "x" * (ink.context * 5)}], "max_tokens": 16384}
@@ -4494,18 +4533,18 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     assert abs(kv - expect) < 1e6 and 1e9 < kv < 12e9, kv
 
     # lookup paths
-    assert resolve_key({"model": ink.model_id}, None) == "inkling"
-    assert resolve_key({"model": f"{ink.provider}/{ink.model_id}"}, None) == "inkling"
+    assert resolve_key({"model": ink.model_id}, None) == SMALL_TEST
+    assert resolve_key({"model": f"{ink.provider}/{ink.model_id}"}, None) == SMALL_TEST
     assert resolve_key({}, ou.provider) == "qwen48"
 
     # FIFO order is preserved by the queue
     r = Router(dry_run=True, adopt=False)
-    a = r.enqueue("inkling", 1000, b"{}", "/v1/chat/completions", {},
+    a = r.enqueue(SMALL_TEST, 1000, b"{}", "/v1/chat/completions", {},
                   provider=ink.provider, model_id=ink.model_id)
     b = r.enqueue("qwen48", 1000, b"{}", "/v1/chat/completions", {},
                   provider=ou.provider, model_id=ou.model_id)
     assert [p.seq for p in r.pending] == [a.seq, b.seq]
-    assert r.pending[0].key == "inkling"
+    assert r.pending[0].key == SMALL_TEST
     assert a.provider == ink.provider
     assert b.model_id == ou.model_id
 
@@ -4524,6 +4563,16 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
         _rb = {"model": BY_KEY["qwen48"].model_id}
         assert not retired_rewrite(_rb) and not retired_rewrite({"model": "nope"})
         assert "mtplx-qwen4" not in BY_PROVIDER and DEFAULT_KEY == "qwen48"
+    # Inkling and the two Gemmas (retired 2026-12-22) go to their class's default model
+    if "mtplx-gemma4u" in RETIRED_TO:
+        assert split_provider("/mtplx-gemma4u/v1/chat/completions") == ("mtplx-qwen4ou8", "/v1/chat/completions")
+        assert split_provider("/mtplx-inkling/v1/chat/completions") == ("mtplx-qwen48", "/v1/chat/completions")
+        for _old, _new in (("mtplx-gemma-4-31b", "qwen48"), ("mtplx-gemma4/mtplx-gemma-4-31b", "qwen48"),
+                           ("mtplx-gemma-4-26b-a4b-uncensored", "qwen4ou8"),
+                           ("mtplx-inkling/mtplx-inkling-2-mini-optimized-quality", "qwen48")):
+            _rb = {"model": _old}
+            assert retired_rewrite(_rb) and _rb["model"] == BY_KEY[_new].model_id, (_old, _rb)
+        assert not {"mtplx-inkling", "mtplx-gemma4", "mtplx-gemma4u"} & set(BY_PROVIDER)
     assert split_provider("/v1/models") == (None, "/v1/models")
 
     # ledger math. Pin the OS probes so the test is deterministic on a busy box.
@@ -4533,11 +4582,11 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     pressure_level = lambda: 1
     try:
         r.used = 0
-        st = r.models["inkling"]
+        st = r.models[SMALL_TEST]
         st.status = "ready"
         st.base_bytes = ink.base_bytes
         r.used = st.base_bytes
-        assert not r._fits(ou8.base_bytes)              # inkling + qwen4ou8 > budget
+        assert not r._fits(ou8.base_bytes)              # small + qwen4ou8 > budget
         r.used = 0
         assert r._fits(ou8.base_bytes)                  # qwen4ou8 alone fits
         # system gates hold a request, but not forever when the router is idle
@@ -4545,16 +4594,16 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
         r.pending.clear(); r.leases.clear()
         for m in r.models.values():
             m.active = 0
-        r.models["inkling"].status = "stopped"; r.used = 0
+        r.models[SMALL_TEST].status = "stopped"; r.used = 0
         assert not r._fits(ink.base_bytes)              # pressure 2 holds it
-        r.enqueue("inkling", 1000, b"{}", "/v1/chat/completions", {},
+        r.enqueue(SMALL_TEST, 1000, b"{}", "/v1/chat/completions", {},
                   provider=ink.provider, model_id="x")
         assert not r._fits(ink.base_bytes)              # not waited long enough
         r.pending[0].created -= STARVE_OVERRIDE_S + 1
         assert r._fits(ink.base_bytes)                  # idle + starved: admit
-        r.models["inkling"].active = 1
+        r.models[SMALL_TEST].active = 1
         assert not r._fits(ink.base_bytes)              # busy router: still held
-        r.models["inkling"].active = 0
+        r.models[SMALL_TEST].active = 0
         r.used = r.budget
         assert not r._fits(ink.base_bytes)              # ledger always applies
         r.pending.clear(); r.used = 0
@@ -4564,11 +4613,11 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
 
     # cancel/release are idempotent and return the slot exactly once
     r2 = Router(dry_run=True, adopt=False)
-    st2 = r2.models["inkling"]
+    st2 = r2.models[SMALL_TEST]
     st2.status = "ready"
     st2.base_bytes = ink.base_bytes
     r2.used = st2.base_bytes
-    p = r2.enqueue("inkling", 1000, b"{}", "/v1/chat/completions", {},
+    p = r2.enqueue(SMALL_TEST, 1000, b"{}", "/v1/chat/completions", {},
                    provider=ink.provider, model_id=ink.model_id)
     with r2.lock:
         r2.pending.popleft()
@@ -4586,14 +4635,14 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
 
     # LRU victim choice skips busy models and the head's own model
     r3 = Router(dry_run=True, adopt=False, max_queue=1)
-    for k, used_at in (("inkling", 100.0), ("qwen4ou8", 200.0), ("qwen48", 300.0)):
+    for k, used_at in ((SMALL_TEST, 100.0), ("qwen4ou8", 200.0), ("qwen48", 300.0)):
         s = r3.models[k]
         s.status = "ready"
         s.base_bytes = BY_KEY[k].base_bytes
-        s.last_used = used_at                      # inkling is the least recently used
+        s.last_used = used_at                      # the small model is the least recently used
     r3.models["qwen4ou8"].active = 1
-    assert r3._victim(exclude="qwen48").spec.key == "inkling"
-    r3.models["inkling"].active = 1
+    assert r3._victim(exclude="qwen48").spec.key == SMALL_TEST
+    r3.models[SMALL_TEST].active = 1
     assert r3._victim(exclude="qwen48") is None
     r3.enqueue("qwen48", 1000, b"{}", "/v1/chat/completions", {},
                provider=ou.provider, model_id=ou.model_id)
@@ -4611,7 +4660,7 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     # background chat job policy)
     rb = Router(dry_run=True, adopt=False)
     assert rb.head_blockers() is None
-    for k in ("inkling", "qwen48"):
+    for k in (SMALL_TEST, "qwen48"):
         rb.models[k].status = "ready"
         rb.models[k].base_bytes = BY_KEY[k].base_bytes
         rb.models[k].last_used = 1.0
@@ -4623,10 +4672,10 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
     assert hb["kind"] == "slots" and hb["models"] == ["qwen48"], hb
     rb.models["qwen48"].active = 0
     rb._fits = lambda need: False                  # no room, and...
-    rb.models["inkling"].active = 1                # ...the only other model is busy
+    rb.models[SMALL_TEST].active = 1                # ...the only other model is busy
     hb = rb.head_blockers()
-    assert hb["kind"] == "memory" and hb["models"] == ["inkling"], hb
-    rb.models["inkling"].active = 0                # an idle model can be evicted
+    assert hb["kind"] == "memory" and hb["models"] == [SMALL_TEST], hb
+    rb.models[SMALL_TEST].active = 0                # an idle model can be evicted
     assert rb.head_blockers()["kind"] == "ok"
     rb.models["qwen48"].status = "starting"
     assert rb.head_blockers()["kind"] == "loading"
@@ -4658,9 +4707,9 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
 
     # model classes: models without an entry are unrestricted; a key's
     # class grant gates which models it can use; admin/no-auth see all
-    mc = ModelClassStore(loader=lambda: {"inkling": "testing",
+    mc = ModelClassStore(loader=lambda: {SMALL_TEST: "testing",
                                           "qwen4ou8": "restricted"})
-    assert mc.class_of("inkling") == "testing"
+    assert mc.class_of(SMALL_TEST) == "testing"
     assert mc.class_of("qwen48") == "unrestricted"  # not in the mapping
     ks2 = KeyStore("mtr_admin", mc, loader=lambda: {
         "pat": {"hash": "", "classes": ["unrestricted"]},
@@ -4668,9 +4717,9 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
         "alice": {"hash": ""},  # default grant: unrestricted + testing
     })
     # Written against the mock's classes dynamically so a new model conf
-    # does not silently break the suite (only inkling/qwen4ou8 are
+    # does not silently break the suite (only small-test/qwen4ou8 are
     # non-unrestricted in the mock mapping above).
-    assert ks2.allowed_models("pat") == set(BY_KEY) - {"inkling", "qwen4ou8"}
+    assert ks2.allowed_models("pat") == set(BY_KEY) - {SMALL_TEST, "qwen4ou8"}
     assert ks2.allowed_models("sam") == set(BY_KEY)
     assert ks2.allowed_models("alice") == set(BY_KEY) - {"qwen4ou8"}
     assert ks2.allowed_models("admin") is None

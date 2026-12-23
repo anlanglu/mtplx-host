@@ -316,10 +316,10 @@ async def main():
     check("an unknown handle is refused", res.isError or "unknown handle" in t, t[:200])
     res, t = await call(bob, "review_image", {"image": "/etc/hosts"})
     check("a host path is refused", (res.isError or "not a handle" in t) and len(rstate["calls"]) == n, t[:200])
-    rstate["models"] = {"gemma4u": {"model_id": "mtplx-gemma-4-26b-a4b-uncensored", "status": "ready"}}
+    rstate["models"] = {"glimmer": {"model_id": "mtplx-muse-glimmer-1.5-30b", "status": "ready"}}
     res, t = await call(bob, "review_image", {"image": handle, "question": "loaded model?"})
-    check("without a model: the vision model already loaded", "mtplx-gemma-4-26b-a4b-uncensored" in t
-          and rstate["calls"][-1]["model"] == "mtplx-gemma-4-26b-a4b-uncensored", t[:200])
+    check("without a model: the vision model already loaded", "mtplx-muse-glimmer-1.5-30b" in t
+          and rstate["calls"][-1]["model"] == "mtplx-muse-glimmer-1.5-30b", t[:200])
     rstate["models"] = {}
     # a slow review: the wait ends, the review carries on, the same call again picks it up
     rstate["delay"] = 3.0; n = len(rstate["calls"])

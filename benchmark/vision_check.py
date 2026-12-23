@@ -15,6 +15,7 @@ Results 2026-12-06 (all passed): qwen4ou 17 s, qwen4 25 s, qwen4ou8 15 s (cold l
 2026-12-22: glimmer (Muse Glimmer 1.5 30B) passed (17 s, loaded) and glimmerou passed (40 s, cold load
 included), both at their default effort xhigh.
 2026-12-22: mistral5u (Mistral 5 Nano 95B-A7B OpenUncensored) passed (18 s, loaded, effort high).
+gemma4u and gemma4 were retired 2026-12-22.
 """
 import base64, json, os, sys, time, urllib.error, urllib.request
 

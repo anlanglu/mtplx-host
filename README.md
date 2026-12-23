@@ -2,7 +2,7 @@
 
 ## Overview
 
-Eight local models run on a 128 GB MacBook via a FIFO RAM queue/router
+Five local models run on a 128 GB MacBook via a FIFO RAM queue/router
 (port 8100), exposed over Tailscale. Each remote user runs their own OpenCode
 so only prompts and token streams cross the wire (~1.2 MB/s upload).
 
@@ -10,11 +10,8 @@ so only prompts and token streams cross the wire (~1.2 MB/s upload).
 
 | Provider ID | Model | Session Bank |
 |---|---|---|
-| `mtplx-inkling` | Inkling 2 Mini | 6 GB |
 | `mtplx-qwen48` | Qwen4 35B-A3B 8-bit *(unrestricted: every key; the default)* | 6 GB |
 | `mtplx-qwen4ou8` | Qwen4 35B-A3B OpenUncensored 8-bit *(restricted)* | 6 GB |
-| `mtplx-gemma4u` | Gemma 4 26B-A4B Uncensored, bf16 *(restricted)* | none |
-| `mtplx-gemma4` | Gemma 4 31B, dense, bf16 *(unrestricted)* | none |
 | `mtplx-glimmer` | Muse Glimmer 1.5 30B, dense, bf16 *(unrestricted)* | none |
 | `mtplx-glimmerou` | Muse Glimmer 1.5 30B OpenUncensored, dense, bf16 *(restricted)* | none |
 | `mtplx-mistral5u` | Mistral 5 Nano 95B-A7B OpenUncensored, MoE, native MXFP4 experts *(restricted)* | none |
@@ -30,6 +27,16 @@ history (`usage.jsonl`, `request-log-8008/8011.jsonl`) is kept. A request that s
 installer that removed them) is answered by its 8-bit successor, same base model and class:
 `mtplx-qwen4` -> qwen48, `mtplx-qwen4ou` -> qwen4ou8 (`RETIRED_TO` in `mtplx-router.py`; the
 router rewrites the model id, logs the first use of each, and never lists them).
+
+**Inkling 2 Mini and both Gemma 4 models were retired 2026-12-22** (owner: "Let's retire inkling
+and the Gemma models"): `inkling` (port 8003), `gemma4u` (8015) and `gemma4` (8016) have no conf
+any more. In the week before, Gemma 4 26B Uncensored had ~36 requests from people, Gemma 4 31B 6
+and Inkling 2. Old OpenCode configs reach the default model of the same class: `mtplx-inkling`
+and `mtplx-gemma4` -> qwen48, `mtplx-gemma4u` -> qwen4ou8 (`RETIRED_TO`). Inkling was the last
+model on the mtplx engine: the launcher still supports `ENGINE=mtplx`, but no conf uses it, so
+nothing writes the MTPLX session bank or reply debug files any more, and `mtplx-tps.sh` (live
+tokens/sec of mtplx-engine models) was removed. Their benchmark results and the sections below
+stay as the record.
 
 **Retired models are removed (2026-12-08, owner's rule).** The 9B, 27B, 35B,
 Flash-Next, Flash-Next Uncensored (Sushi), Qwen4 Uncensored and the 9B
@@ -222,7 +229,7 @@ every needle found to 520k, 138 tok/s on prose with MTP; window 458752, BASE 69,
 **Since 2026-12-14 the two oQ6e packs (the first two above) are retired** (see the Models
 table): qwen48 is the default model and qwen4ou8 the OpenUncensored one.
 
-**Gemma 4 26B-A4B Uncensored** (`gemma4u`, added 2026-12-16; owner: an uncensored Gemma 4, "is
+**Gemma 4 26B-A4B Uncensored** (`gemma4u`, added 2026-12-16, **retired 2026-12-22**; owner: an uncensored Gemma 4, "is
 there any chance of running full 16B instead of the quantized model?", then this repo) is
 `llmfan46/gemma-4-26B-A4B-it-ultra-uncensored-heretic`: Google's Gemma 4 26B-A4B with refusals
 ablated by Heretic (only `attn.o_proj` in layers 11-22), at **full bf16 precision, not quantized**
@@ -252,7 +259,7 @@ adaptive depth (`mtp_adaptive_max_depth` in `~/.omlx/model_settings.json`; the d
 text (94 and 107 vs 139), so the default stays. On a MoE each drafted word wakes other experts, so
 a verify step costs several plain ones: that is why MTP gains little on its prose.
 
-**Gemma 4 31B** (`gemma4`, added 2026-12-18; owner: "a regular dense gemma4 model going. i want
+**Gemma 4 31B** (`gemma4`, added 2026-12-18, **retired 2026-12-22**; owner: "a regular dense gemma4 model going. i want
 full 16 bit, and it doesnt have to be uncensored", then "it doesnt need to be restricted") is
 Google's own `google/gemma-4-31B-it` at bf16 (62.6 GB, two shards). Port 8016, conf
 `gemma4.conf`, class `unrestricted`, oMLX engine, MTP through the merged
@@ -748,7 +755,7 @@ deprecated` is refused, and a hand-edited grant containing it is ignored).
 New models should be added to `testing` or `restricted` with `model set`. Key grants live
 in `~/.mtplx/router-keys.json` (`classes` per key entry; keys without a
 grant default to `unrestricted` + `testing`). The admin key and `--no-auth`
-bypass class gating. As of 2026-12-22: `qwen48`, `gemma4`, `glimmer`, `inkling` unrestricted; `qwen4ou8`, `gemma4u`,
+bypass class gating. As of 2026-12-22: `qwen48` and `glimmer` unrestricted; `qwen4ou8`,
 `glimmerou`, `mistral5u`, video, 3D, comfy and studio restricted. `deprecated` is only for the few days
 before a retired model is removed. Run `./mtplx-router.sh model list` for the current
 assignment (the live `~/.mtplx/model-classes.json` is not in git).
@@ -761,8 +768,6 @@ Every model daemon is started by one script; per-model settings live in
 ```bash
 ./mtplx-serve.sh qwen48 start        # start a model (args from its conf)
 ./mtplx-serve.sh qwen4ou8 status     # check one daemon
-./mtplx-serve.sh inkling parallel=off  # start with 1 decode (serial; mtplx engine)
-./mtplx-serve.sh inkling session-cache=16 parallel=agent
 ```
 
 The router normally starts and stops models on its own; use these commands
@@ -787,7 +792,7 @@ were started directly from a scratch copy of the launcher with
 
 | Model | Idle GB | Peak GB at 8k / 64k / 250k | Prefill tok/s (8k / 128k) | Decode tok/s (short / after 30k) | Retrieval | Context now |
 |---|---|---|---|---|---|---|
-| `mtplx-inkling` Inkling 2 Mini | 21.7 | 30 / 36 / 45 | 2322 / 1817 | n/a (output is buffered) | ok to 247k (reasons first, needs ~800 answer tokens) | 192k |
+| `mtplx-inkling` Inkling 2 Mini (retired 2026-12-22) | 21.7 | 30 / 36 / 45 | 2322 / 1817 | n/a (output is buffered) | ok to 247k (reasons first, needs ~800 answer tokens) | 192k |
 
 The same run covered the models since removed (9B, 27B, 35B, Flash-Next,
 Sushi); their rows are in `benchmark/results/M5Max-128GB/`. The Qwen4 family
@@ -819,7 +824,7 @@ results.
 ```bash
 benchmark/run.sh quick        # 1k-64k ladder on every conf: sanity check, ~1 h
 benchmark/run.sh              # the full ladder to ~250k tokens, all confs (hours)
-benchmark/run.sh qwen48,inkling  # only some confs
+benchmark/run.sh qwen48,glimmer  # only some confs
 benchmark/run.sh media        # image + 3D jobs: peak memory, time, lease size
 benchmark/run.sh fit          # recompute recommendations from stored results
 benchmark/run.sh apply        # ...and rewrite BASE_GB / KV_KIB / CONTEXT_WINDOW
@@ -1082,17 +1087,16 @@ What the Usage tab counts (2026-12-08):
   keys, counted as Admin). Add future alias names there.
 - **Colours** are the dataviz reference palette's dark slots in its tested
   order, given out in one fixed stacking order: qwen48 orange (qwen4's, which it
-  took over when the 6-bit packs were retired), gemma4 3D's violet in 45° stripes (a tenth series; validated
-  between qwen48 and qwen4ou8 2026-12-18; gauges use the solid violet), qwen4ou8 aqua, gemma4u Studio's blue in
-  135° stripes (a ninth series gets no new hue; validated between qwen4ou8 and inkling 2026-12-16; gauges use the
-  solid blue), glimmer ComfyUI's coral in 135° stripes (after gemma4), mistral5u qwen48's orange in 45° stripes
-  (between qwen4ou8 and gemma4u), glimmerou the image pink in 45° stripes (after gemma4u; the three validated
-  2026-12-21 in both modes, media jobs after them: no neighbour pair worse than before; gauges use the solid hue),
-  inkling yellow, images magenta, video green, 3D violet,
-  ComfyUI red, Studio blue (the slot qwen4ou freed; validated 2026-12-14), retired grey (`app.css`, `CHAT_ORDER` / `modelOrder` in
-  `usage.js`). Neighbours pass the colour-blind and normal-vision checks
-  against the card surface; a new model or colour means re-running the
-  validator on the new order.
+  took over when the 6-bit packs were retired), qwen4ou8 aqua, glimmer 3D's violet in 135° stripes,
+  mistral5u qwen48's orange in 45° stripes, glimmerou Studio's blue in 45° stripes, then images
+  magenta, video green, 3D violet, ComfyUI red, Studio blue (the slot qwen4ou freed; 2026-12-14),
+  retired grey (`app.css`, `CHAT_ORDER` / `modelOrder` in `usage.js`). Models past the palette's
+  hues get a media job's hue in stripes, always named in a legend or table; gauges use the solid
+  hue. When Inkling (yellow) and the Gemmas (violet and blue stripes) were retired on 2026-12-22,
+  the Glimmers' old coral and pink stripes ended up beside qwen48's orange and the image
+  service's pink, so they took the Gemmas' slots (validated in that order, both modes: worst
+  adjacent CVD 9.2, normal vision 22.5). Neighbours pass the colour-blind and normal-vision checks
+  against the card surface; a new model or colour means re-running the validator on the new order.
 - **Writing speed** is a speedometer per model (`gauge()` in `usage.js`): a
   240° arc in the model's colour on one shared scale (the fastest model's
   median plus 15%, rounded up to 50 tok/s), with the median tok/s printed beside

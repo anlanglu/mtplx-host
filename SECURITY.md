@@ -416,10 +416,11 @@ servers write do contain conversation content:
   derived from the text, so a long conversation is not re-read on every
   message;
 * the **MTPLX prefix cache** (`~/.mtplx/session-bank`), used by the mtplx
-  engine (Inkling). It stores the conversation's token ids, which decode back
-  to the prompt text;
+  engine. It stores the conversation's token ids, which decode back to the
+  prompt text. No model has used that engine since Inkling was retired
+  (2026-12-22), so nothing new is written there;
 * **reply debug files** (`~/.mtplx/metrics/gen/chatcmpl-*.txt`), the text of
-  recent answers from the mtplx engine.
+  recent answers from the mtplx engine (none since 2026-12-22).
 
 All three are deleted 48 hours after they were saved (the MTPLX bank: after
 last use), hourly, by `mtplx-bank-prune.py` (launchd

@@ -8,7 +8,7 @@ port, model = int(conf["PORT"]), conf["MODEL_ID"]
 r = sh(f"bash '{BENCH}/run/mtplx-serve.sh' {key} start", 900)
 assert listener_pid(port), r.stdout + r.stderr
 rng = random.Random(11)
-cpt = 4.97 if key != "inkling" else 4.22
+cpt = 4.97   # chars per token (Inkling's tokenizer gave 4.22; retired 2026-12-22)
 P = make_text(int(30000 * cpt), rng)
 def turn(msgs, label):
     c = chat(port, model, msgs, 16)
