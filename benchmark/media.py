@@ -9,7 +9,7 @@ The image service was retired on 2026-12-19 (pictures come from ComfyUI; its
 cases are gone from here: ComfyUI has its own benchmark, comfy/comfy_bench.py).
 
 For each service this submits real jobs through its own HTTP API (admin key
-from ~/.mtplx/router.key), samples the memory of the service's process tree
+from ~/.local_ai/router.key), samples the memory of the service's process tree
 (the worker is a child process that loads the weights per job) and of the
 whole machine while the job runs, and writes results/<host>/media-<name>.json:
 wall time, peak footprint, how much the system's memory use rose, and the
@@ -27,7 +27,7 @@ REPO = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import bench  # noqa: E402  (host_id, hardware, footprint helpers)
 
-KEY = open(os.path.expanduser("~/.mtplx/router.key")).read().strip()
+KEY = open(os.path.expanduser("~/.local_ai/router.key")).read().strip()
 SERVICES = {"3d": 8009, "video": 8005}
 
 
@@ -103,7 +103,7 @@ class Sampler(threading.Thread):
 
 
 def configured_lease(name):
-    src = open(os.path.join(REPO, f"mtplx-{name}-service.py")).read()
+    src = open(os.path.join(REPO, f"local-ai-{name}-service.py")).read()
     m = re.search(r"(?m)^LEASE_GB\s*=\s*(.+)$", src)
     lease = eval(m.group(1), {}) if m else None            # a float or a {pipeline: GB} dict
     mu = re.search(r"(?m)^LEASE_GB_UPSCALE\s*=\s*(.+)$", src)

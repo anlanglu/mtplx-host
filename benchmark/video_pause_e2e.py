@@ -1,12 +1,12 @@
 """A running video steps aside for a chat and carries on afterwards (2026-12-15).
 
 Real Router (dry-run, no models, in this process) + its real HTTP handler + the real MemoryLease
-client + the real JobStore.run from mtplx-video-service.py. Only the engine is a stand-in: a
+client + the real JobStore.run from local-ai-video-service.py. Only the engine is a stand-in: a
 small script that behaves like the patched generate.py (prints its step lines, saves
 state.json after every step under --state, stops after the step in flight on SIGUSR1 with exit
 75, carries on from the saved step, prints "decoding", writes the output). The real engine's
 resume (same result as a run never paused) is checked on the host with the real model:
-mtplx-host README, "Videos pause for chat".
+local-ai-host README, "Videos pause for chat".
 
 Run with a SCRATCH home (the router writes usage logs):
 
@@ -40,7 +40,7 @@ def load(name, path):
 
 
 # ---- the real router, in-process, no models ------------------------------------------------
-R = load("mtplx_router_mod", repo / "mtplx-router.py")
+R = load("local_ai_router_mod", repo / "local-ai-router.py")
 R.pressure_level = lambda: 1
 R.preflight = lambda spec: None
 R.system_available_bytes = lambda: 120_000_000_000
@@ -122,11 +122,11 @@ def events(kind=None):
 
 
 # ---- the real video service's job runner, pointed at the scratch router and engine ---------
-V = load("mtplx_video_mod", repo / "mtplx-video-service.py")
-import mtplx_lease
+V = load("local_ai_video_mod", repo / "local-ai-video-service.py")
+import local_ai_lease
 
 
-class ScratchLease(mtplx_lease.MemoryLease):
+class ScratchLease(local_ai_lease.MemoryLease):
     def __init__(self, *a, **k):
         k.setdefault("router_url", f"http://127.0.0.1:{PORT}")
         super().__init__(*a, **k)

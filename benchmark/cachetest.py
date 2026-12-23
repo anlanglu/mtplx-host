@@ -5,7 +5,7 @@ from bench import *
 key = sys.argv[1]
 conf = read_conf(scratch_launcher(key, 262144))
 port, model = int(conf["PORT"]), conf["MODEL_ID"]
-r = sh(f"bash '{BENCH}/run/mtplx-serve.sh' {key} start", 900)
+r = sh(f"bash '{BENCH}/run/local-ai-serve.sh' {key} start", 900)
 assert listener_pid(port), r.stdout + r.stderr
 rng = random.Random(11)
 cpt = 4.97   # chars per token (Inkling's tokenizer gave 4.22; retired 2026-12-22)
@@ -22,4 +22,4 @@ turn(m2, "next agent turn (prefix + 2 msgs)")
 m3 = [{"role": "user", "content": make_text(int(30000 * cpt), rng) + "\nSay hello."}]
 turn(m3, "different 30k prompt (cold again)")
 turn(m2, "back to first conversation")
-sh(f"bash '{BENCH}/run/mtplx-serve.sh' {key} stop", 300)
+sh(f"bash '{BENCH}/run/local-ai-serve.sh' {key} stop", 300)

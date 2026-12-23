@@ -2,12 +2,12 @@
 """
 Refresh the website status.json with live router status.
 
-Reads the admin key from ~/.mtplx/router.key, polls the router's
+Reads the admin key from ~/.local_ai/router.key, polls the router's
 /router/status endpoint, and writes the payload to
 repos/timeshare-website/status.json so the static status page can
 show it without ever needing an API key in the browser.
 
-Run from launchd once a minute (see launchd/com.anlanglu.mtplx-status-refresh.plist).
+Run from launchd once a minute (see launchd/com.anlanglu.local-ai-status-refresh.plist).
 """
 
 from __future__ import annotations
@@ -20,10 +20,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from mtplx_access import capability_class  # noqa: E402  (same rules as the router)
+from local_ai_access import capability_class  # noqa: E402  (same rules as the router)
 
 HOME = Path(os.path.expanduser("~"))
-KEY_FILE = HOME / ".mtplx" / "router.key"
+KEY_FILE = HOME / ".local_ai" / "router.key"
 ROUTER = "http://127.0.0.1:8100/router/status"
 OUT = HOME / "repos/timeshare-website/status.json"
 
@@ -48,14 +48,14 @@ def fetch_status() -> dict:
 
 
 # Media job services shown next to the chat models: port, health URL.
-# comfy is the ComfyUI MCP wrapper (mtplx-comfy-mcp.py), which serves
+# comfy is the ComfyUI MCP wrapper (local-ai-comfy-mcp.py), which serves
 # /health and /v1/queue from the kit's job registry on the same port.
 # The image service (8006) was retired on 2026-12-19: pictures come from ComfyUI.
 MEDIA = {
     "video": 8005,
     "3d": 8009,
     "comfy": 8200,
-    "studio": 8204,    # mtplx-studio.py: speech, sound, music, text in images, video (lease "studio" per step)
+    "studio": 8204,    # local-ai-studio.py: speech, sound, music, text in images, video (lease "studio" per step)
 }
 
 

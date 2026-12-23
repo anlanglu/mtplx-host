@@ -8,8 +8,8 @@ kit is. Access: keys whose class allows `studio` (the `restricted` class). Secur
 
 ## Using it
 
-From an agent (OpenCode with the mtplx plugin, Claude Code, …), the MCP server is
-`https://<host>/studio/mcp` with `Authorization: Bearer <your mtplx key>`.
+From an agent (OpenCode with the Local AI plugin, Claude Code, …), the MCP server is
+`https://<host>/studio/mcp` with `Authorization: Bearer <your Local AI key>`.
 
 | Tool | What it does | Typical time |
 |---|---|---|
@@ -60,17 +60,17 @@ and a voice description in Settings → Chat. It uses three plain HTTP routes, n
 
 ## How it runs
 
-- `mtplx-studio.py serve` (launchd `com.anlanglu.mtplx-studio`, `/usr/bin/python3`, port 8204; funnel
+- `local-ai-studio.py serve` (launchd `com.anlanglu.local-ai-studio`, `/usr/bin/python3`, port 8204; funnel
   `/studio` → `127.0.0.1:8204`). One worker runs jobs in order; a second runs the chat page's voice
-  steps. Logs: `~/.mtplx/logs/studio.log`; one line
-  per finished job in `~/.mtplx/logs/studio-usage.jsonl`.
-- Each engine step runs as `<venv>/bin/python mtplx_studio_engine.py <step> <job dir>` and holds a router
+  steps. Logs: `~/.local_ai/logs/studio.log`; one line
+  per finished job in `~/.local_ai/logs/studio-usage.jsonl`.
+- Each engine step runs as `<venv>/bin/python local_ai_studio_engine.py <step> <job dir>` and holds a router
   memory lease ("studio") only for that step. Leases (GB): transcribe 7, speakers 8, speak 12, make_sound
   12, make_music 30, read_text 5, frames 7, interpolate 12 (the `STEPS` table; measured 2026-12-14, never
   lower one on a single measurement). Studio does not take the MLX generation lock.
 - `look_at_video` sends 8 frames (ffmpeg) and the transcript to qwen48 through the router with the
   caller's key.
-- Everything lives under `~/.mtplx/studio` on the host:
+- Everything lives under `~/.local_ai/studio` on the host:
 
 | Path | What |
 |---|---|
@@ -83,13 +83,13 @@ and a voice description in Settings → Chat. It uses three plain HTTP routes, n
 
 ## Checking it
 
-- `/usr/bin/python3 mtplx-studio.py selftest`: fake engines and router, temp dirs (59 checks: sign-in,
+- `/usr/bin/python3 local-ai-studio.py selftest`: fake engines and router, temp dirs (59 checks: sign-in,
   ownership, sealing, uploads and handles, downloads, failures, cancel, queue, look_at_video, prune, and
   voice: CORS, nothing kept, its own lane, 429, its interactive lease, the speech language). On the host
   it needs the cryptography package: `PYTHONPATH=~/Library/Python/3.9/lib/python/site-packages` when HOME
   is a scratch folder.
 - A test instance without launchd or the funnel: `STUDIO_PORT=8214 STUDIO_JOBS_DIR=… STUDIO_USAGE_LOG=…
-  /usr/bin/python3 mtplx-studio.py serve`, then `~/.mtplx/studio/svc/studio_e2e.py` calls every tool on
+  /usr/bin/python3 local-ai-studio.py serve`, then `~/.local_ai/studio/svc/studio_e2e.py` calls every tool on
   the real engines with the admin key.
 
 ## Known limits
@@ -97,11 +97,11 @@ and a voice description in Settings → Chat. It uses three plain HTTP routes, n
 - Speaker labels are best with Parakeet's word timings; Whisper's (other languages) are rougher.
 - Apple Vision reads tables column by column; use `engine: paddle` for tables.
 - `speak` memory (fixed 2026-12-18): the engine caps MLX's buffer cache at 1 GB and decodes the audio one
-  24 s chunk at a time (`TTS_RUN` in `mtplx_studio_engine.py`, a patch of mlx-audio 0.6.10's
+  24 s chunk at a time (`TTS_RUN` in `local_ai_studio_engine.py`, a patch of mlx-audio 0.6.10's
   `chunked_decode`: check it after an upgrade). Before, MLX kept every freed buffer and mlx-audio
   evaluated all chunks together: a 26 s line peaked at 18-20 GB and a 5,000-character text at 75 GB
   (described voice) and 97 GB (plain voice), all under a 20 GB lease. Now every case peaks at 7.3-9.4 GB
-  (lease 12), and runs as fast or faster. Measured with `~/.mtplx/studio/tts_mem.py` (the cap alone) and
+  (lease 12), and runs as fast or faster. Measured with `~/.local_ai/studio/tts_mem.py` (the cap alone) and
   `tts_mem3.py` (the engine itself, each result transcribed back with Parakeet: 7-8% word errors on short
   lines as before; a single 5,000-character paragraph comes out at ~20% with or without the fix).
 - A reference voice uses its first 30 s. Without a transcript (or with the transcript of a longer

@@ -4,7 +4,7 @@
 #   setup/set-host-url.sh https://mtplx-host.tailXXXX.ts.net          change, commit, show the diff
 #   setup/set-host-url.sh https://mtplx-host.tailXXXX.ts.net --push   ...and push all three repos
 #
-# The current URL is recorded in setup/HOST_URL. Every file in mtplx-host, mtplx-client and
+# The current URL is recorded in setup/HOST_URL. Every file in local-ai-host, local-ai-client and
 # timeshare-website that mentions its host name is rewritten. The client installers take the URL
 # as an argument, so no client release is needed; the website goes live when pushed.
 set -euo pipefail
@@ -17,11 +17,11 @@ OLD="$(tr -d '[:space:]' < "$HERE/HOST_URL")"
 [ "$OLD" = "$NEW" ] && { echo "already $NEW"; exit 0; }
 old_host="${OLD#https://}"; new_host="${NEW#https://}"
 echo "$OLD -> $NEW"
-for r in mtplx-host mtplx-client timeshare-website; do
+for r in local-ai-host local-ai-client timeshare-website; do
   d="$REPOS/$r"
   [ -d "$d/.git" ] || { echo "  $r: not found at $d, skipped"; continue; }
   files=$(git -C "$d" grep -l -F "$old_host" -- . ':!benchmark/results' 2>/dev/null || true)
-  if [ "$r" = mtplx-host ]; then files="$files"$'\n'"setup/HOST_URL"; fi
+  if [ "$r" = local-ai-host ]; then files="$files"$'\n'"setup/HOST_URL"; fi
   files=$(printf '%s\n' "$files" | sed '/^$/d' | sort -u)
   [ -z "$files" ] && { echo "  $r: nothing to change"; continue; }
   while IFS= read -r f; do

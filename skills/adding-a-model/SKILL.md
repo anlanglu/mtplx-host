@@ -1,17 +1,17 @@
 ---
 name: adding-a-model
-description: Add a new chat model to the MTPLX host (port, conf, engine, router, access class, website, client installers, release). Use when hosting a new model on mtplx-host or wiring an existing checkpoint into the router.
+description: Add a new chat model to the Local AI host (port, conf, engine, router, access class, website, client installers, release). Use when hosting a new model on local-ai-host or wiring an existing checkpoint into the router.
 ---
 
-# Adding a model to MTPLX
+# Adding a model to Local AI
 
 End to end: weights → engine → conf → router → access class → website →
 installer → release → verify. Edit and commit on the laptop under
 `~/local_ai_host` (three repos), push, and `git pull` on the host
 (`ssh anlanglu@169.254.12.162`, repos in `~/repos/`). NEVER develop on the
 host: launchd `sync-website.sh` hard-resets its checkouts to `origin/main`
-every 10 minutes. Host shell: `mtplx` and `brew` are not on the SSH PATH —
-`export PATH="$HOME/.mtplx/bin:/opt/homebrew/bin:$PATH"`.
+every 10 minutes. Host shell: `omlx` and `brew` are not on the SSH PATH —
+`export PATH="$HOME/.local_ai/bin:/opt/homebrew/bin:$PATH"`.
 
 ## 1. Pick the checkpoint
 
@@ -20,19 +20,17 @@ every 10 minutes. Host shell: `mtplx` and `brew` are not on the SSH PATH —
   image/video/3D leases and other resident weights — a model's resident
   footprint (not its file size) is what matters; MLX packs stream weights
   via mmap, so a quant larger than free RAM can still run.
-- Engine: `mtplx` (default in the launcher) serves the known Qwen3.x archs (Inkling, the last
-  model on it, retired 2026-12-22; no conf uses it now); `omlx`
-  (`ENGINE=omlx`, jundot/omlx, port-scoped daemons) for brand-new archs —
-  it added `qwen4_moe` day one. Prefer a quant the target engine explicitly
-  supports (for oMLX, oQ builds; verify exotic quants load BEFORE writing
-  the conf).
+- Engine: oMLX (`ENGINE=omlx`, jundot/omlx, port-scoped daemons), the only one since
+  2026-12-22 (the MTPLX engine went with Inkling, its last model). It added `qwen4_moe` on day
+  one. Prefer a quant it explicitly supports (oQ builds; verify exotic quants load BEFORE
+  writing the conf).
 - A repo that is full-precision (check total size: BF16 ≈ 2 bytes/param) will not
   fit the 100 GB budget: use a community MLX/oQ quant of the same model and
   verify its `base_model` tag, and that its `.py` files hash-match a pack you
   already approved for `trust_remote_code` (qwen4ou was added this way).
 - Naming convention: key = short (`qwen4ou`), `MODEL_ORG`/`PACK` = HF org +
-  repo, pack dir on host = `~/.mtplx/models/<ORG>--<PACK>`, provider =
-  `mtplx-<key>`, model id = lowercase `mtplx-<something>`, display name =
+  repo, pack dir on host = `~/.local_ai/models/<ORG>--<PACK>`, provider =
+  `local-ai-<key>`, model id = lowercase `local-ai-<something>`, display name =
   human name.
 
 ## 2. Port
@@ -51,7 +49,7 @@ Verify on the host: `lsof -iTCP:<port> -sTCP:LISTEN`.
 
 The host's link to the HF xet CDN can be throttled to ~10 KB/s on the IPs
 DNS hands out. Old-style LFS repos are fine with `hf download`. For xet-
-stored repos use the CDN-IP probing loop (template: host `~/.mtplx/
+stored repos use the CDN-IP probing loop (template: host `~/.local_ai/
 q4-curl-fetch.sh` — probes every `us.aws.cdn.hf.co` A record with a 4 MB
 range, pins the fastest, resumes with `curl -C -`, verifies every safetensors
 header, and writes `.sha256` LAST as the completion marker). Completion
@@ -76,7 +74,7 @@ a background watcher that greps the marker or notices the downloader
 process gone, and kill any `hf`/curl that stalls (a watchdog that kills the
 hf process every 5 stagnant minutes makes the retry loop actually retry).
 
-### oMLX engine: things that went wrong with Qwen4 (all fixed in `mtplx-serve.sh`)
+### oMLX engine: things that went wrong with Qwen4 (all fixed in `local-ai-serve.sh`)
 
 Test an oMLX pack by hand BEFORE trusting the router (`ssh`, then
 `curl localhost:<port>/admin/api/models` and
@@ -110,7 +108,7 @@ body names the exact failure). Order the failures show up in:
    system one: `/opt/homebrew/Cellar/omlx/<ver>/libexec/bin/python3.11 -m pip`.
    A `brew upgrade omlx` replaces that environment, so note the install
    here and in the README, and repeat it after upgrades.
-5. **"Model 'mtplx-...' not found. Available models: <pack name>"** from
+5. **"Model 'local-ai-...' not found. Available models: <pack name>"** from
    clients. The router forwards the client's model id (the conf's `MODEL_ID`)
    unchanged, but oMLX only answers to the pack directory name. The launcher
    sets oMLX's per-model `model_alias` = `MODEL_ID` in `model_settings.json`
@@ -130,9 +128,9 @@ do not hand-edit while daemons start); `/health` shows
 reliable unauthenticated "loaded" signal; the router's readiness wait is
 about 300 s, a 47 GB pack must be read from disk in that time.
 
-## 4. The conf — `mtplx-host/model-config/<key>.conf`
+## 4. The conf — `local-ai-host/model-config/<key>.conf`
 
-A shell snippet sourced by `mtplx-serve.sh` AND read by the router's
+A shell snippet sourced by `local-ai-serve.sh` AND read by the router's
 `load_specs()`. Required keys (missing one fails router load loudly):
 `NAME PACK PORT MODEL_ID PROVIDER CONTEXT_WINDOW KV_QUANT PARALLEL BASE_GB
 KV_KIB MAX_OUTPUT`. Optional: `MODEL_ORG` (HF org, default Youssofal),
@@ -163,7 +161,7 @@ with no traffic; never leave a lease held.
 
 ### Benchmark and size the conf (do this before declaring done)
 
-`cd ~/repos/mtplx-host/benchmark && python3 driver.py <key>[,<key2>]` on the
+`cd ~/repos/local-ai-host/benchmark && python3 driver.py <key>[,<key2>]` on the
 host (it holds a 94 GB router lease, so chat waits; the lease queues FIFO
 behind in-flight requests, so quiet clients first). `python3 fit.py` prints
 `BASE_GB`, `KV_KIB`, context and the reason it stopped. The default ladder
@@ -179,10 +177,10 @@ oMLX models by PACK name (the router maps MODEL_ID); if a bench run dies at
 once with "port already in use", an orphan daemon from a failed router start
 holds the port: `pkill -f omlx-server`. Fix a failing launcher with the
 oMLX section above before benchmarking. Also: `set -e` + `pipefail` in
-`mtplx-serve.sh` make any background helper exit silently on its first
+`local-ai-serve.sh` make any background helper exit silently on its first
 failed command; give every command that can fail early an `|| ...`.
 
-## 5. Router integration (`mtplx-host/mtplx-router.py`)
+## 5. Router integration (`local-ai-host/local-ai-router.py`)
 
 - Specs load automatically from `model-config/*.conf` at import →
   **router restart is required** for a new conf.
@@ -191,21 +189,21 @@ failed command; give every command that can fail early an `|| ...`.
 - `generate_dashboard.py` needs nothing: it reads ports and providers from the
   confs, and counts any provider without a conf as "retired".
 - Selftest asserts are dynamic (`set(BY_KEY)`-derived) but still run it:
-  `./mtplx-router.sh selftest` on the host (runs offline, safe anytime).
-- Restart with `./mtplx-router.sh queue-restart` on the host (since 2026-12-13): it goes ahead
+  `./local-ai-router.sh selftest` on the host (runs offline, safe anytime).
+- Restart with `./local-ai-router.sh queue-restart` on the host (since 2026-12-13): it goes ahead
   of everything waiting, waits only for the requests being answered (at most 10 min), then
   restarts and follows it until the router is back. Media jobs keep running through it. Don't
   wait for an idle window or use `launchctl kickstart -k` any more. Restarting also stops ready models (they
-  reload on next request, ~2 min). After restart: `./mtplx-router.sh check`
+  reload on next request, ~2 min). After restart: `./local-ai-router.sh check`
   and confirm the new key appears in `/router/status` models.
 
 ## 6. Access class
 
-`~/.mtplx/model-classes.json` on the host (NOT in git — edit live, it
+`~/.local_ai/model-classes.json` on the host (NOT in git — edit live, it
 hot-reloads, no restart): new model goes in `"testing"` (every default key)
 or `"restricted"` (explicitly granted keys only — that's the uncensored
 class, see qwen4ou). Default grant for new keys is `unrestricted,testing`.
-Models absent from the file are `unrestricted`. CLI: `./mtplx-router.sh
+Models absent from the file are `unrestricted`. CLI: `./local-ai-router.sh
 model set <key> <class>` / `model list`.
 
 ## 7. Website (`timeshare-website/`)
@@ -218,7 +216,7 @@ model set <key> <class>` / `model list`.
   the usage charts label it; unknown providers render as "Other".
 - `learn.js`: once benchmarked, add the simulator entry (base/kib/ctx/pre/
   dec from the conf + benchmark results) and calibrate the router's
-  `estimate_tokens` provider list in `mtplx-router.py` if it needs a
+  `estimate_tokens` provider list in `local-ai-router.py` if it needs a
   specific fallback.
 - The Models-and-media STATUS TABLE is automatic (rows come from
   `status.json`, generated on the host each minute by `update_status.py`):
@@ -231,17 +229,17 @@ model set <key> <class>` / `model list`.
 - GitHub Pages deploys on push; the host mirror refreshes within the 10-min
   sync.
 
-## 8. Client installers (`mtplx-client/`)
+## 8. Client installers (`local-ai-client/`)
 
-Every touchpoint, in BOTH `mtplx-client-install.sh` and
-`mtplx-client-install.ps1`, byte-identical where they overlap:
+Every touchpoint, in BOTH `local-ai-client-install.sh` and
+`local-ai-client-install.ps1`, byte-identical where they overlap:
 
 1. config-strip provider list (`.sh` `for pid in [...]` Python heredoc;
    `.ps1` `foreach ($pid0 in @(...))` — single quotes!)
-2. plugin provider set (`mtplxProviderIDs = new Set([...])`)
+2. plugin provider set (`localAiProviderIDs = new Set([...])`)
 3. plugin provider list in `server.js` (`const providerIDs = [...]`; the same list
    is passed to `setupResumable` in `resumable.js`, which `.sh` and `.ps1` embed
-   byte-identically with `plugins/mtplx-session-headers/resumable.js`)
+   byte-identically with `plugins/local-ai-session-headers/resumable.js`)
 4. PROVIDERS table (`.sh` is a 4-tuple `(prefix, name, "id", fallback)`,
    `.ps1` a 3-tuple `(prefix, name, fallback)` — keep the shared strings
    identical)
@@ -253,7 +251,7 @@ Then: bump `INSTALLER_VERSION` in the `.sh` only (`YYYY-MM-DD-HHMM`),
 (`efbbbf`). When Python-embedding text changes, `re.subn` replacements
 containing `\n` need a lambda, not a string.
 
-## 9. Host README (`mtplx-host/README.md`)
+## 9. Host README (`local-ai-host/README.md`)
 
 Update the model count sentence, the Models table (provider ID | model |
 session bank), and add a paragraph: engine + why, pack + size + port +
@@ -269,23 +267,23 @@ loaded is not (users would install without the provider entry and wonder
 why).
 
 The GitHub Release IS the hosting: the website buttons point at
-`.../releases/latest/download/mtplx-client-install.(sh|ps1)`, and GitHub
+`.../releases/latest/download/local-ai-client-install.(sh|ps1)`, and GitHub
 serves the newest non-prerelease as `latest` — so a successful
 `gh release create` is all it takes; no website change.
 
 ```
-cd ~/local_ai_host/mtplx-client
+cd ~/local_ai_host/local-ai-client
 git status --porcelain            # must be clean — assets are committed files
 git tag v<INSTALLER_VERSION>      # tag must equal the .sh INSTALLER_VERSION string
 git push -q origin --tags
 gh release create v<INSTALLER_VERSION> \
-  mtplx-client-install.sh mtplx-client-install.ps1 \
-  --title "MTPLX client v<INSTALLER_VERSION>" \
+  local-ai-client-install.sh local-ai-client-install.ps1 \
+  --title "Local AI client v<INSTALLER_VERSION>" \
   --notes "<one line: what's new + 're-run with --update'>"
 ```
 
 Verify: `gh release list` shows it as Latest, and
-`curl -sL https://github.com/anlanglu/mtplx-client/releases/latest/download/mtplx-client-install.sh | grep <new-provider>`
+`curl -sL https://github.com/anlanglu/local-ai-client/releases/latest/download/local-ai-client-install.sh | grep <new-provider>`
 finds the new provider (GitHub's /latest/download redirect must resolve to
 the NEW tag, not the old one). Then tell users: existing installs re-run
 with `--update` (keeps base+key); a restricted-class model also needs their
@@ -294,16 +292,16 @@ key granted that class before it will serve them.
 ## 11. Verify
 
 - Do not stop at the router's `models` status: after the first request the
-  router status error text can lag. Read `~/.mtplx/logs/launchd-router.log`
+  router status error text can lag. Read `~/.local_ai/logs/launchd-router.log`
   (`starting` → `ready <key>` → `admit`) and the model's own log
-  (`~/.mtplx/logs/mtplx-<key>.log`).
+  (`~/.local_ai/logs/local-ai-<key>.log`).
 - A client "Retry ... attempt N" loop hammering the new model (several
   requests per second from OpenCode) makes the router stop and start other
   models while you debug; do the manual `curl` load test above instead of
   reading the router log through that noise.
 
-- `./mtplx-router.sh check` → `ok` (or BLOCKED while weights download).
-- Chat: admin key POST `/mtplx-<key>/v1/chat/completions` with a small
+- `./local-ai-router.sh check` → `ok` (or BLOCKED while weights download).
+- Chat: admin key POST `/local-ai-<key>/v1/chat/completions` with a small
   prompt; if `VISION=yes`, a 1x1-image request; a tool-calls request.
 - Website: `https://mtplx-host.taild96075.ts.net/status/status.json`
   includes the model with the right `access`/`need_gb`.
@@ -315,9 +313,9 @@ key granted that class before it will serve them.
 Owner's rule (2026-12-08): a retired model is **removed**, not kept around
 admin-only. The `deprecated` class is only for the few days before removal.
 Check first that nothing depends on it (`git grep` the key, provider and
-model id in all three repos; `REVIEW_MODELS` in `mtplx_review.py`). Then:
+model id in all three repos; `REVIEW_MODELS` in `local_ai_review.py`). Then:
 
-- `mtplx-host`: delete the conf (the Usage tab then leaves its history out: its log lines
+- `local-ai-host`: delete the conf (the Usage tab then leaves its history out: its log lines
   stay); drop it from `DISPLAY_NAMES` and
   `setup/model-classes.default.json`; fix any selftest that names it (they
   use the made-up `small-test` model / qwen48 / qwen4ou8); README models table and its
@@ -329,10 +327,10 @@ model id in all three repos; `REVIEW_MODELS` in `mtplx_review.py`). Then:
 - Website: drop its `cast-i` card, its `usage.js` `MODELS` entry and its
   `app.css` colour (re-run the palette validator on the Usage tab's new stacking order),
   and its `learn.js` simulator entry.
-- Host, after the router restart: delete `~/.mtplx/models/<org>--<pack>`
+- Host, after the router restart: delete `~/.local_ai/models/<org>--<pack>`
   (and any copy in `~/.cache/huggingface/hub`), its
-  `~/.mtplx/omlx-models/<key>` dir, its `~/.omlx/model_settings.json` entry,
-  its `~/.mtplx/model-classes.json` entry, its fetch scripts in `~/.mtplx`,
+  `~/.local_ai/omlx-models/<key>` dir, its `~/.omlx/model_settings.json` entry,
+  its `~/.local_ai/model-classes.json` entry, its fetch scripts in `~/.local_ai`,
   and any launchd job that only served it. Keep `usage.jsonl` and the
   `request-log-<port>.jsonl` files: they are the usage history.
 

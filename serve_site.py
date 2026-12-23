@@ -7,7 +7,7 @@ URL. Python's stock http.server sends no CORS headers, so those fetches
 would be blocked. This wrapper adds `Access-Control-Allow-Origin: *` to
 every response and serves the site checkout on port 8198.
 
-Run by the com.anlanglu.mtplx-site launchd job (see launchd/ in this
+Run by the com.anlanglu.local-ai-site launchd job (see launchd/ in this
 repo). Intentionally serves only the public site directory and requires
 no secrets.
 """

@@ -1,10 +1,10 @@
 """The ComfyUI lease is released on demand, and held only while nobody is waiting.
 
 Real Router (dry-run, no models, in this process) + the real HTTP handler + the real
-MemoryLease client + the real _ComfyLease class from mtplx-comfy-mcp.py. Only ComfyUI's /free
+MemoryLease client + the real _ComfyLease class from local-ai-comfy-mcp.py. Only ComfyUI's /free
 is faked. Run with the kit's venv python and a SCRATCH home (the router writes usage logs):
 
-  HOME=$(mktemp -d) KIT=~/.mtplx/comfyui-kit-v3 <kit venv python> benchmark/comfy/lease_e2e.py <repo dir>
+  HOME=$(mktemp -d) KIT=~/.local_ai/comfyui-kit-v3 <kit venv python> benchmark/comfy/lease_e2e.py <repo dir>
 
 Checks: (1) an idle lease is NOT asked to release while nobody waits; (2) a request that does
 not fit makes the router ask, and the wrapper unloads ComfyUI and releases within seconds;
@@ -40,7 +40,7 @@ def load(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
     m = importlib.util.module_from_spec(spec); sys.modules[name] = m; spec.loader.exec_module(m)
     return m
-R = load("mtplx_router_mod", repo / "mtplx-router.py")
+R = load("local_ai_router_mod", repo / "local-ai-router.py")
 R.pressure_level = lambda: 1                       # deterministic memory probes
 R.preflight = lambda spec: None                   # no model files in a scratch home
 R.system_available_bytes = lambda: 120_000_000_000
@@ -64,12 +64,12 @@ class TS(socketserver.ThreadingMixIn, http.server.HTTPServer): daemon_threads = 
 threading.Thread(target=TS(("127.0.0.1", 8296), Fake).serve_forever, daemon=True).start()
 
 # ---- the real wrapper module, pointed at the scratch router --------------------------------
-import mtplx_lease
-class ScratchLease(mtplx_lease.MemoryLease):
+import local_ai_lease
+class ScratchLease(local_ai_lease.MemoryLease):
     def __init__(self, *a, **k):
         k.setdefault("router_url", "http://127.0.0.1:8190")
         super().__init__(*a, **k)
-wrapper = load("comfy_mcp_mod", repo / "mtplx-comfy-mcp.py")
+wrapper = load("comfy_mcp_mod", repo / "local-ai-comfy-mcp.py")
 wrapper.MemoryLease = ScratchLease
 unloads = []
 wrapper._unload_comfy = lambda: (unloads.append(time.time()) or True)

@@ -130,10 +130,10 @@ def fit_model(key, base_res, rungs, a, caps):
 
 
 def default_budget():
-    """The router's budget: env override, else the constant in mtplx-router.py."""
-    if os.environ.get("MTPLX_ROUTER_BUDGET_GB"):
-        return float(os.environ["MTPLX_ROUTER_BUDGET_GB"])
-    m = re.search(r"(?m)^DEFAULT_BUDGET_GB\s*=\s*([0-9.]+)", open(os.path.join(REPO, "mtplx-router.py")).read())
+    """The router's budget: env override, else the constant in local-ai-router.py."""
+    if os.environ.get("LOCAL_AI_ROUTER_BUDGET_GB"):
+        return float(os.environ["LOCAL_AI_ROUTER_BUDGET_GB"])
+    m = re.search(r"(?m)^DEFAULT_BUDGET_GB\s*=\s*([0-9.]+)", open(os.path.join(REPO, "local-ai-router.py")).read())
     return float(m.group(1)) if m else 100.0
 
 
@@ -151,7 +151,7 @@ def apply_conf(key, res):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", help="results subfolder (default: this machine)")
-    ap.add_argument("--budget", type=float, help="router memory budget in GB (default: MTPLX_ROUTER_BUDGET_GB or the router's default)")
+    ap.add_argument("--budget", type=float, help="router memory budget in GB (default: LOCAL_AI_ROUTER_BUDGET_GB or the router's default)")
     ap.add_argument("--headroom", type=float, default=1.5, help="GB the reservation must clear every measured peak by")
     ap.add_argument("--max-cold-s", type=float, default=300.0)
     ap.add_argument("--apply", action="store_true", help="rewrite BASE_GB/KV_KIB/CONTEXT_WINDOW in model-config/*.conf")
@@ -186,7 +186,7 @@ def main():
     media = {}
     for f in sorted(glob.glob(os.path.join(host_dir, "media-*.json"))):
         m = json.load(open(f))
-        print(f"\n{m['service']} jobs (LEASE_GB in mtplx-{m['service']}-service.py; not applied automatically)")
+        print(f"\n{m['service']} jobs (LEASE_GB in local-ai-{m['service']}-service.py; not applied automatically)")
         for r in m["runs"]:
             if r.get("status") != "done":
                 print(f"  {r['case']:<14} {r.get('status')}: {r.get('error')}")
@@ -202,7 +202,7 @@ def main():
     print("\nwrote", os.path.join(host_dir, "recommended.json"))
     if a.apply:
         print("applied to model-config/*.conf; also update CONTEXT in the client installers "
-              "(mtplx-client-install.sh/.ps1) and restart the router when it is idle.")
+              "(local-ai-client-install.sh/.ps1) and restart the router when it is idle.")
     else:
         print("dry run; add --apply to write the confs.")
 

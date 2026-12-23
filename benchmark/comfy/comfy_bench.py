@@ -47,7 +47,7 @@ import threading, time, urllib.request, urllib.parse, uuid
 SUITE = os.path.dirname(os.path.abspath(__file__))
 try:   # the host's router lease client, at the repo root; S.'s package has none, so there it stays None
     sys.path.insert(0, os.path.normpath(os.path.join(SUITE, "..", "..")))
-    from mtplx_lease import MemoryLease
+    from local_ai_lease import MemoryLease
 except ImportError:
     MemoryLease = None
 finally:
@@ -236,7 +236,7 @@ class MemSampler(threading.Thread):
         return mem
 
 
-def chat_overlap(t0, t1, path=os.path.expanduser("~/.mtplx/logs/usage.jsonl")):
+def chat_overlap(t0, t1, path=os.path.expanduser("~/.local_ai/logs/usage.jsonl")):
     """How many chat requests on this host's router overlapped [t0, t1], from its usage log
     (counts only; nothing else is read). None where there is no such log (S.'s box)."""
     try:
@@ -631,7 +631,7 @@ def router_status(base_router="http://127.0.0.1:8100"):
     router answers, as on S.'s machine."""
     headers = {}
     try:
-        key = open(os.path.expanduser("~/.mtplx/router.key")).read().strip()
+        key = open(os.path.expanduser("~/.local_ai/router.key")).read().strip()
         if key:
             headers["Authorization"] = "Bearer " + key
     except OSError:

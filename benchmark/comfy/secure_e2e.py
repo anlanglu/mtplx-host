@@ -1,7 +1,7 @@
-"""End-to-end test of mtplx_comfy_secure against the real kit server.py with a
+"""End-to-end test of local_ai_comfy_secure against the real kit server.py with a
 FAKE ComfyUI (no GPU, no router, no lease). Run with the kit's venv python:
 
-  KIT=~/.mtplx/comfyui-kit-v3 <kit venv python> benchmark/comfy/secure_e2e.py <scratch-dir> <repo-dir>
+  KIT=~/.local_ai/comfyui-kit-v3 <kit venv python> benchmark/comfy/secure_e2e.py <scratch-dir> <repo-dir>
 """
 import asyncio, base64, hashlib, http.server, json, os, shutil, socketserver, sys, threading, time, uuid
 from pathlib import Path
@@ -91,7 +91,7 @@ class Router(http.server.BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         parts = body["messages"][0]["content"]
         rstate["calls"].append({"model": body["model"], "auth": self.headers.get("Authorization"),
-                                "for": self.headers.get("x-mtplx-on-behalf-of"),
+                                "for": self.headers.get("x-local-ai-on-behalf-of"),
                                 "images": [c["image_url"]["url"] for c in parts if c["type"] == "image_url"],
                                 "text": "".join(c.get("text", "") for c in parts)})
         time.sleep(rstate["delay"])
@@ -106,9 +106,9 @@ os.environ.update({"COMFY_BASE_URL": "http://127.0.0.1:8291", "COMFY_DIR": str(c
                    "COMFY_JOBS_DIR": str(jobs_root), "COMFY_PUBLIC_BASE": "http://127.0.0.1:8292"})
 sys.path.insert(0, str(kit / "comfyui-mcp")); sys.path.insert(0, str(repo))
 import server
-import mtplx_comfy_secure as secure
-import mtplx_access
-mtplx_access.KEYS_FILE, mtplx_access.CLASSES_FILE = keys_file, classes_file
+import local_ai_comfy_secure as secure
+import local_ai_access
+local_ai_access.KEYS_FILE, local_ai_access.CLASSES_FILE = keys_file, classes_file
 secure.KEYS = secure.KeyStore(keys_file, admin_file)
 secure.install(server)
 secure.review.ROUTER_URL = f"http://127.0.0.1:{rsrv.server_address[1]}"
@@ -278,7 +278,7 @@ async def main():
     leftover = [f for d in ((comfy / "input"), (jobs_root / "_tmp")) for f in d.rglob("*") if f.is_file()]
     check("no plain input image / temp copy left after the job", not leftover, [str(x) for x in leftover])
 
-    # review_image: a host vision model looks at the caller's own image (mtplx_review; the
+    # review_image: a host vision model looks at the caller's own image (local_ai_review; the
     # image service's /v1/review shared it until that service was retired, 2026-12-19)
     def disk():
         return sorted(str(f.relative_to(scratch)) for f in scratch.rglob("*") if f.is_file())
@@ -288,7 +288,7 @@ async def main():
     res, t = await call(alice, "review_image", {"image": img_h})
     c0 = rstate["calls"][0] if rstate["calls"] else {}
     check("alice: review_image of her result answers", not res.isError and "VERDICT: ok" in t
-          and "Model: mtplx-qwen4-35b-a3b-8bit" in t, t[:300])
+          and "Model: local-ai-qwen4-35b-a3b-8bit" in t, t[:300])
     check("review ran on the router with the admin key, credited to alice",
           c0.get("auth") == "Bearer " + admin and c0.get("for") == "Alice", {k: c0.get(k) for k in ("auth", "for")})
     check("the router got her decrypted image and the default check",
@@ -310,16 +310,16 @@ async def main():
     res, t = await call(bob, "review_image", {"image": handle, "question": "Is the sky green? Answer yes or no."})
     check("bob: his own question replaces the check", rstate["calls"][-1]["text"].startswith("Is the sky green"), rstate["calls"][-1]["text"][:80])
     n = len(rstate["calls"])
-    res, t = await call(bob, "review_image", {"image": handle, "model": "mtplx-untested-model"})
+    res, t = await call(bob, "review_image", {"image": handle, "model": "local-ai-untested-model"})
     check("an untested model is refused", (res.isError or "must be one of" in t) and len(rstate["calls"]) == n, t[:200])
     res, t = await call(bob, "review_image", {"image": "job:nope1234/x.png"})
     check("an unknown handle is refused", res.isError or "unknown handle" in t, t[:200])
     res, t = await call(bob, "review_image", {"image": "/etc/hosts"})
     check("a host path is refused", (res.isError or "not a handle" in t) and len(rstate["calls"]) == n, t[:200])
-    rstate["models"] = {"glimmer": {"model_id": "mtplx-muse-glimmer-1.5-30b", "status": "ready"}}
+    rstate["models"] = {"glimmer": {"model_id": "local-ai-muse-glimmer-1.5-30b", "status": "ready"}}
     res, t = await call(bob, "review_image", {"image": handle, "question": "loaded model?"})
-    check("without a model: the vision model already loaded", "mtplx-muse-glimmer-1.5-30b" in t
-          and rstate["calls"][-1]["model"] == "mtplx-muse-glimmer-1.5-30b", t[:200])
+    check("without a model: the vision model already loaded", "local-ai-muse-glimmer-1.5-30b" in t
+          and rstate["calls"][-1]["model"] == "local-ai-muse-glimmer-1.5-30b", t[:200])
     rstate["models"] = {}
     # a slow review: the wait ends, the review carries on, the same call again picks it up
     rstate["delay"] = 3.0; n = len(rstate["calls"])

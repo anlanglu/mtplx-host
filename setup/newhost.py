@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Set up this Mac as an mtplx host.
+"""Set up this Mac as a Local AI host.
 
 Run it through setup/new-host.sh, which installs the Xcode tools and Homebrew first. The short
 guide is setup/README.md. Uses only the standard library on the system Python 3.9. Every stage
@@ -7,11 +7,11 @@ checks before it acts, so the whole thing can be re-run after any failure; it pi
 stopped.
 
   new-host.sh --ram 256 --copy-from anlanglu@169.254.12.162       copy from the old host
-  new-host.sh --ram 256 --data-dir /Volumes/Models/mtplx ...      big folders on another drive
+  new-host.sh --ram 256 --data-dir /Volumes/Models/local-ai ...      big folders on another drive
   new-host.sh --ram 256 --download                                download from Hugging Face
   new-host.sh --ram 256 ... --check                               show the plan, change nothing
-  new-host.sh export /Volumes/T7/mtplx-export                     (old host) copy to a drive
-  new-host.sh move comfyui /Volumes/B/mtplx                       move one folder later
+  new-host.sh export /Volumes/T7/local-ai-export                     (old host) copy to a drive
+  new-host.sh move comfyui /Volumes/B/local-ai                       move one folder later
 
 Access always starts from a blank slate: a new admin key, no named keys, classes from
 setup/model-classes.default.json and a fresh Tailscale login. Nothing access-related is copied.
@@ -37,8 +37,8 @@ from pathlib import Path
 
 HOME = Path.home()
 USER = getpass.getuser()
-MT = HOME / ".mtplx"
-REPO = Path(__file__).resolve().parent.parent          # mtplx-host
+MT = HOME / ".local_ai"
+REPO = Path(__file__).resolve().parent.parent          # local-ai-host
 SETUP = REPO / "setup"
 LOG_PATH = MT / "logs" / "setup.log"
 STORAGE_FILE = MT / "storage.json"
@@ -50,7 +50,7 @@ TS = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 LAUNCH_AGENTS = HOME / "Library" / "LaunchAgents"
 UID = os.getuid()
 
-# "image" (mtplx-image-service.py on 8006, H3-Image + Qwen Image + the upscaler) was retired on
+# "image" (local-ai-image-service.py on 8006, H3-Image + Qwen Image + the upscaler) was retired on
 # 2026-12-19: pictures come from the ComfyUI stack.
 STACKS = ("chat", "video", "3d", "comfy", "studio")
 # Memory each media stack leases from the router for one job (GB). A stack whose lease does
@@ -75,9 +75,9 @@ ROUTES = [
     ("/video", "http://127.0.0.1:8005", "video"),
     ("/3d", "http://127.0.0.1:8009", "3d"),
     ("/comfy", "http://127.0.0.1:8200", "comfy"),
-    ("/studio", "http://127.0.0.1:8204", "studio"),        # mtplx-studio.py (STUDIO.md)
+    ("/studio", "http://127.0.0.1:8204", "studio"),        # local-ai-studio.py (STUDIO.md)
     ("/status", "http://127.0.0.1:8198/", None),
-    ("/mtplx-install", "http://127.0.0.1:8199", None),
+    ("/local-ai-install", "http://127.0.0.1:8199", None),
     # task server (MCP) for other AI agents; OAuth clients look for its metadata at the root
     ("/tasks", "http://127.0.0.1:8202", "chat"),
     ("/.well-known/oauth-protected-resource",
@@ -93,7 +93,7 @@ HEALTH = [  # name, url, stack
     ("studio", "http://127.0.0.1:8204/health", "studio"),
     ("tasks (MCP)", "http://127.0.0.1:8202/health", "chat"),
     ("status site", "http://127.0.0.1:8198/", None),
-    ("installer files", "http://127.0.0.1:8199/mtplx-client-install.sh", None),
+    ("installer files", "http://127.0.0.1:8199/local-ai-client-install.sh", None),
 ]
 HF_HUB_REPOS = ["models--microsoft--TRELLIS.2-4B", "models--microsoft--TRELLIS-image-large",
                 "models--facebook--dinov3-vitl16-pretrain-lvd1689m", "models--ZhengPeng7--BiRefNet"]
@@ -411,7 +411,7 @@ class SSHSource(Source):
         self.host = host
         # one shared SSH connection, so the password is asked once; a short path because
         # macOS limits socket paths to 104 characters
-        cm = Path("/tmp") / f"mtplx-ssh-{UID}"
+        cm = Path("/tmp") / f"local-ai-ssh-{UID}"
         cm.mkdir(mode=0o700, exist_ok=True)
         self.ctl = str(cm / "%C")
         self.opts = ["-o", f"ControlPath={self.ctl}", "-o", "ServerAliveInterval=30"]
@@ -780,7 +780,7 @@ def install_base(plan: Plan) -> None:
     if subprocess.run(["/usr/bin/python3", "-c", "import cryptography"],
                       capture_output=True).returncode != 0:
         run(["/usr/bin/python3", "-m", "pip", "install", "--user", "-q", "cryptography"], quiet=True)
-    # The task server's agent mode runs OpenCode on this host (mtplx_agent.py looks for it
+    # The task server's agent mode runs OpenCode on this host (local_ai_agent.py looks for it
     # at ~/.opencode/bin/opencode, where the official installer puts it).
     if "chat" in plan.stacks() and not (HOME / ".opencode" / "bin" / "opencode").exists():
         # v2: the agent writes `providers`, which 1.x ignores (the client installers use v2 too);
@@ -797,14 +797,14 @@ def install_base(plan: Plan) -> None:
 
 def install_repos() -> None:
     stage("Repos")
-    if REPO != HOME / "repos" / "mtplx-host":
-        die(f"this script must run from ~/repos/mtplx-host (it is at {REPO}); the services "
-            f"expect that path. Clone it with: git clone {GITHUB}/mtplx-host ~/repos/mtplx-host")
-    for name in ("mtplx-client", "timeshare-website"):
+    if REPO != HOME / "repos" / "local-ai-host":
+        die(f"this script must run from ~/repos/local-ai-host (it is at {REPO}); the services "
+            f"expect that path. Clone it with: git clone {GITHUB}/local-ai-host ~/repos/local-ai-host")
+    for name in ("local-ai-client", "timeshare-website"):
         d = HOME / "repos" / name
         if not (d / ".git").exists():
             run(["git", "clone", "-q", f"{GITHUB}/{name}.git", d])
-    log("  ok: ~/repos/mtplx-host, mtplx-client, timeshare-website")
+    log("  ok: ~/repos/local-ai-host, local-ai-client, timeshare-website")
 
 
 def venv_ok(venv: Path, probe: str = "import sys") -> bool:
@@ -877,11 +877,11 @@ def install_3d() -> None:
 
 
 def install_studio() -> None:
-    """Studio (STUDIO.md): three venvs under ~/.mtplx/studio. The models (~40 GB; pyannote's needs its
+    """Studio (STUDIO.md): three venvs under ~/.local_ai/studio. The models (~40 GB; pyannote's needs its
     Hugging Face licence accepted) and the reviewed rife-mlx and ACE-Step source come with --copy-from."""
     st = MT / "studio"
     if not (st / "models").exists():
-        log("  Studio models missing: copy ~/.mtplx/studio with --copy-from (STUDIO.md)")
+        log("  Studio models missing: copy ~/.local_ai/studio with --copy-from (STUDIO.md)")
         return
     if not venv_ok(st / ".venv", "import mlx_audio, mlx_vlm, parakeet_mlx"):
         pip = fresh_venv(st / ".venv")
@@ -907,8 +907,9 @@ def install_comfy() -> None:
              "huggingface_hub"], quiet=True)
     # --gpu-only keeps images on the GPU, where MPS refuses uneven "area" resizes (Qwen-VL reference
     # images in Krea/Qwen edit graphs); this startup patch runs just those on the CPU
-    shutil.copytree(SETUP / "files" / "comfyui" / "mtplx_mps_compat",
-                    root / "ComfyUI" / "custom_nodes" / "mtplx_mps_compat", dirs_exist_ok=True)
+    shutil.copytree(SETUP / "files" / "comfyui" / "local_ai_mps_compat",
+                    root / "ComfyUI" / "custom_nodes" / "local_ai_mps_compat", dirs_exist_ok=True)
+    shutil.rmtree(root / "ComfyUI" / "custom_nodes" / "mtplx_mps_compat", ignore_errors=True)  # its old name
     kit = MT / "comfyui-kit-v3"
     if not (kit / "setup.sh").exists():
         log("  ComfyUI kit missing: copy it with --copy-from, or pass --kit <folder>")
@@ -1065,7 +1066,7 @@ def download_all(plan: Plan, items: list, only_missing_jobs=None) -> None:
                  str(MT / "comfyui-kit-v3") + "/"])
         else:
             plan.notes.append("ComfyUI kit is not downloadable: pass --kit <folder> (a copy of "
-                              "~/.mtplx/comfyui-kit-v3) or use --copy-from")
+                              "~/.local_ai/comfyui-kit-v3) or use --copy-from")
 
 
 def starter_confs(plan: Plan) -> None:
@@ -1086,7 +1087,7 @@ def starter_confs(plan: Plan) -> None:
         lines = [f"# PROVISIONAL starter config from setup/newhost.py for {org}/{repo}.",
                  "# Measure it (benchmark/run.sh), adjust, then commit it to model-config/.",
                  f'NAME="{repo}"', f'MODEL_ORG="{org}"', f'PACK="{repo}"', f"PORT={port}",
-                 f'MODEL_ID="mtplx-{key}"', f'PROVIDER="mtplx-{key}"',
+                 f'MODEL_ID="local-ai-{key}"', f'PROVIDER="local-ai-{key}"',
                  f"BASE_GB={max(8, round(size * 1.2 + 4))}", "KV_KIB=64",
                  "CONTEXT_WINDOW=131072", "KV_QUANT=q8", "PARALLEL=4", "MAX_OUTPUT=16384",
                  f'NOTE="provisional, unmeasured"']
@@ -1113,7 +1114,7 @@ def build_plists(plan: Plan) -> dict:
     st = plan.stacks()
     for src in sorted((REPO / "launchd").glob("*.plist")):
         label = src.stem
-        svc = label.split("mtplx-", 1)[-1]
+        svc = label.split("local-ai-", 1)[-1]
         if svc in SKIP_SERVICES:
             continue
         if SERVICE_STACK.get(svc) and SERVICE_STACK[svc] not in st:
@@ -1123,8 +1124,8 @@ def build_plists(plan: Plan) -> dict:
             d["UserName"] = USER
         if svc == "router":
             env = d.setdefault("EnvironmentVariables", {})
-            env["MTPLX_ROUTER_BUDGET_GB"] = str(plan.budget)
-            env["MTPLX_ROUTER_MARGIN_GB"] = "6"
+            env["LOCAL_AI_ROUTER_BUDGET_GB"] = str(plan.budget)
+            env["LOCAL_AI_ROUTER_MARGIN_GB"] = "6"
         if svc in GUARDED_SERVICES:
             d["ProgramArguments"] = ["/bin/bash", str(SETUP / "wait-for-data.sh")] + d["ProgramArguments"]
         out[label] = plistlib.dumps(d)
@@ -1141,7 +1142,7 @@ def install_launchd(plan: Plan) -> list:
     LAUNCH_AGENTS.mkdir(parents=True, exist_ok=True)
     (MT / "logs").mkdir(parents=True, exist_ok=True)
     plists = build_plists(plan)
-    order = sorted(plists, key=lambda l: (not l.endswith("mtplx-router"), l))
+    order = sorted(plists, key=lambda l: (not l.endswith("local-ai-router"), l))
     for label in order:
         path = LAUNCH_AGENTS / f"{label}.plist"
         data = plists[label]
@@ -1167,8 +1168,8 @@ def install_access() -> None:
     for old in ("router-keys.json",):
         if (MT / old).exists():
             log(f"  NOTE: {MT / old} already exists and is kept")
-    log("  the router makes a new admin key (~/.mtplx/router.key) on its first start; add "
-        "people with: ./mtplx-router.sh key add <name>")
+    log("  the router makes a new admin key (~/.local_ai/router.key) on its first start; add "
+        "people with: ./local-ai-router.sh key add <name>")
 
 
 # ---------------------------------------------------------------- tailscale
@@ -1247,19 +1248,19 @@ def verify(plan: Plan, url: str) -> list:
             time.sleep(2)
         log(f"  {'ok  ' if ok else 'FAIL'} {name}")
         if not ok:
-            problems.append(f"{name} is not answering ({u}); see ~/.mtplx/logs/")
+            problems.append(f"{name} is not answering ({u}); see ~/.local_ai/logs/")
     # model files: only the models chosen for this host must be complete
-    chk = run(["/usr/bin/python3", REPO / "mtplx-router.py", "check"], check=False, quiet=True)
+    chk = run(["/usr/bin/python3", REPO / "local-ai-router.py", "check"], check=False, quiet=True)
     wanted = {m["key"] for m in plan.models}
     for line in chk.stdout.splitlines():
         parts = line.split()
         if len(parts) >= 2 and parts[0] in wanted:
             log(f"  {'ok  ' if parts[1] == 'ok' else 'FAIL'} model {parts[0]}")
             if parts[1] != "ok":
-                problems.append(f"model {parts[0]} files incomplete (./mtplx-router.sh check)")
-    tests = [("router self-test", ["/usr/bin/python3", REPO / "mtplx-router.py", "selftest"],
+                problems.append(f"model {parts[0]} files incomplete (./local-ai-router.sh check)")
+    tests = [("router self-test", ["/usr/bin/python3", REPO / "local-ai-router.py", "selftest"],
               None, {})]
-    if "comfy" in plan.stacks():   # ComfyUI's review_image runs mtplx_review (stdlib)
+    if "comfy" in plan.stacks():   # ComfyUI's review_image runs local_ai_review (stdlib)
         tests.append(("vision review test", ["/usr/bin/python3",
                                              REPO / "benchmark/review_e2e.py", REPO], None, {}))
     if "comfy" in plan.stacks() and (MT / "comfyui-kit-v3/.venv/bin/python").exists():
@@ -1288,7 +1289,7 @@ def verify(plan: Plan, url: str) -> list:
 
 def cmd_setup(a) -> None:
     plan = Plan(a)
-    log(f"=== mtplx new host setup, {time.strftime('%Y-%m-%d %H:%M')}  ({LOG_PATH})")
+    log(f"=== Local AI new host setup, {time.strftime('%Y-%m-%d %H:%M')}  ({LOG_PATH})")
     if out_of(["uname", "-m"]) != "arm64":
         die("this needs an Apple Silicon Mac")
     stage("Plan")
@@ -1324,8 +1325,8 @@ def cmd_setup(a) -> None:
     fits = storage_table(plan, items, jobs)
     drives_ok = check_drives(plan, items)
     if a.check:
-        if REPO != HOME / "repos" / "mtplx-host":
-            log(f"  NOTE: the real run must start from ~/repos/mtplx-host (this copy is at {REPO})")
+        if REPO != HOME / "repos" / "local-ai-host":
+            log(f"  NOTE: the real run must start from ~/repos/local-ai-host (this copy is at {REPO})")
         log("")
         log("Check only: nothing was changed." + ("" if fits and drives_ok else
                                                   " Fix the problems above first."))
@@ -1385,7 +1386,7 @@ def summary(plan: Plan, url: str, problems: list) -> None:
     log("")
     log(f"Public URL: {url}")
     log("Next steps (cutover):")
-    log("  1. Make your own key and try it:  cd ~/repos/mtplx-host && ./mtplx-router.sh key add <you>")
+    log("  1. Make your own key and try it:  cd ~/repos/local-ai-host && ./local-ai-router.sh key add <you>")
     if old and url and old != url:
         log(f"  2. Point the website at the new host:  setup/set-host-url.sh {url} --push")
     log("  3. Give everyone a new key (key add <name>); they rerun the installer with it.")
@@ -1473,7 +1474,7 @@ def main(argv=None) -> None:
         p.add_argument("to")
         a = p.parse_args(argv)
         return cmd_move(a)
-    p = argparse.ArgumentParser(prog="new-host.sh", description="Set up this Mac as an mtplx host. "
+    p = argparse.ArgumentParser(prog="new-host.sh", description="Set up this Mac as a Local AI host. "
                                 "Guide: setup/README.md")
     p.add_argument("--ram", type=int, required=True, help="RAM of this Mac in GB")
     p.add_argument("--copy-from", help="old host over SSH (user@address) or a folder made by export")

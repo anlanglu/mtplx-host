@@ -1,11 +1,11 @@
 #!/bin/bash
-# Set up this Mac as an mtplx host. Guide: setup/README.md
+# Set up this Mac as a Local AI host. Guide: setup/README.md
 #
 # This part only makes sure the Xcode command line tools and Homebrew are there (both may ask
 # for your password), then hands over to newhost.py, which does everything else. Safe to re-run.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-mkdir -p "$HOME/.mtplx/logs"
+mkdir -p "$HOME/.local_ai/logs"
 
 case " $* " in *" --check "*|*" export "*|*" move "*|*" -h "*|*" --help "*) light=1 ;; *) light=0 ;; esac
 

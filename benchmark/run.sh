@@ -13,7 +13,7 @@
 # overwrites the old one's numbers.
 set -euo pipefail
 cd "$(dirname "$0")"
-export PATH="$HOME/.mtplx/bin:/opt/homebrew/bin:$PATH"
+export PATH="$HOME/.local_ai/bin:/opt/homebrew/bin:$PATH"
 case "${1:-all}" in
   fit)   exec python3 fit.py ;;
   apply) exec python3 fit.py --apply ;;

@@ -10,9 +10,9 @@ usage: bench.py <key> [--max-ctx N] [--rungs 1000,8000,...] [--no-concurrency]
 import argparse, json, os, random, re, subprocess, sys, threading, time, urllib.request
 
 HOME = os.path.expanduser("~")
-os.environ["PATH"] = HOME + "/.mtplx/bin:/opt/homebrew/bin:" + os.environ.get("PATH", "")
+os.environ["PATH"] = HOME + "/.local_ai/bin:/opt/homebrew/bin:" + os.environ.get("PATH", "")
 HERE = os.path.dirname(os.path.abspath(__file__))
-REPO = os.path.dirname(HERE)                       # the mtplx-host checkout
+REPO = os.path.dirname(HERE)                       # the local-ai-host checkout
 BENCH = os.path.join(HERE, ".work")                # scratch launcher copy (git-ignored)
 sys.path.insert(0, REPO)
 
@@ -26,9 +26,9 @@ ABORT_GB = float(os.environ.get("ABORT_GB") or RAM_GB - 14)   # stop the ladder 
 
 
 def hardware():
-    """Hardware description stored with every result (see mtplx-telemetry.py)."""
+    """Hardware description stored with every result (see local-ai-telemetry.py)."""
     import importlib.util
-    spec = importlib.util.spec_from_file_location("telemetry", os.path.join(REPO, "mtplx-telemetry.py"))
+    spec = importlib.util.spec_from_file_location("telemetry", os.path.join(REPO, "local-ai-telemetry.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod.meta_record()
@@ -61,7 +61,7 @@ def read_conf(path):
 def scratch_launcher(key, max_ctx, overrides=()):
     """Copy of the launcher whose conf has CONTEXT_WINDOW raised for the test,
     plus any --set KEY=VALUE overrides (e.g. MTP=no for an A/B run)."""
-    sh(f"rm -rf '{BENCH}/run' && mkdir -p '{BENCH}/run' && cp '{REPO}/mtplx-serve.sh' '{BENCH}/run/' "
+    sh(f"rm -rf '{BENCH}/run' && mkdir -p '{BENCH}/run' && cp '{REPO}/local-ai-serve.sh' '{BENCH}/run/' "
        f"&& cp -R '{REPO}/model-config' '{BENCH}/run/'")
     path = f"{BENCH}/run/model-config/{key}.conf"
     text = open(path).read()
@@ -208,7 +208,7 @@ def main():
         sys.exit(f"port {port} already in use")
     swap0 = swap_gb()
     t0 = time.time()
-    r = sh(f"bash '{BENCH}/run/mtplx-serve.sh' {key} start", 900)
+    r = sh(f"bash '{BENCH}/run/local-ai-serve.sh' {key} start", 900)
     res["load_s"] = round(time.time() - t0, 1)
     res["start_rc"] = r.returncode
     if r.returncode != 0 or not listener_pid(port):
@@ -333,7 +333,7 @@ def main():
     res["footprint_end_gb"] = round(footprint_gb(pid), 2)
     res["phys_footprint_peak_gb"] = round(footprint_gb(pid, peak=True), 2)
     res["swap_start_gb"], res["swap_end_gb"] = round(swap0, 2), round(swap_gb(), 2)
-    sh(f"bash '{BENCH}/run/mtplx-serve.sh' {key} stop", 300)
+    sh(f"bash '{BENCH}/run/local-ai-serve.sh' {key} stop", 300)
     for _ in range(60):
         if not listener_pid(port):
             break

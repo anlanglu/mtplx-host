@@ -1,4 +1,44 @@
-# MTPLX Shared Models — Installation Guide
+# Local AI Shared Models — Installation Guide
+
+## The rename
+
+Until 2026-12-23 the project was called **mtplx**, after the MTPLX engine it began on (retired
+2026-12-22). Owner: "now that we have no mlxtp, i dont like the name mtplx is still mentioned
+everywhere ... local_ai replaces mtplx". Spelling: `local-ai` in dashed names (scripts,
+providers, model ids, launchd labels, headers, plugin folders), `local_ai` in Python modules and
+folders, `LOCAL_AI_` for environment variables, "Local AI" in text people read, `LocalAi` in JS
+names. The repos are `anlanglu/local-ai-host` and `anlanglu/local-ai-client` (GitHub redirects
+the old names), checked out on the host at `~/repos/local-ai-host` and
+`~/repos/timeshare-website`. The data folder is `~/.local_ai`; `~/.mtplx` is a link to it, so old
+scripts and paths keep working.
+
+Old clients keep working with the host:
+
+- The router answers every old provider and model id (`mtplx-qwen48`,
+  `mtplx-qwen4-35b-a3b-8bit`, ...) as its new name (`renamed_to`), and the retired ones as
+  before. `/v1/models` lists only the new names.
+- Every `x-mtplx-*` request header is read as `x-local-ai-*` unless the new one is there too
+  (`old_header_names`), and CORS allows both.
+- An old `[mtplx] Queued for` notice is stripped from histories like the new one.
+- The Usage tab and `generate_dashboard.py` count old and new names as one model.
+
+Kept on purpose, because changing them breaks something already stored or published:
+
+- Crypto labels: `mtplx-vault-v1` (sealed jobs and results), `mtplx-home:` (home base codes),
+  `mtplx-home-seal-v1` / `mtplx-home-dek:` (a shared home base's sealed files), `mtplx-check:`
+  (key request check codes).
+- The public address `mtplx-host.taild96075.ts.net` (Tailscale machine name), and newhost.py's
+  default machine name.
+- Wire ids older clients check: the home base's `"app": "mtplx-home"`, and the queue notice's
+  chunk id `chatcmpl-mtplx-queued-`.
+- The chat page's browser storage names (`mtplx.chat.*`, `mtplx.home.*`, `mtplx-lang`,
+  IndexedDB `mtplx-chat`, ...): renaming them would sign everyone out and lose saved chats.
+- Mentions of the MTPLX engine and app, a third-party product.
+- Old release assets keep their names (`mtplx-client-install.sh` in tags before 2026-12-23).
+
+The client side moves itself: the client and home base installers move `~/.mtplx` to
+`~/.local_ai` (leaving a link), replace the old plugin folders, providers and launchd / systemd /
+Task Scheduler jobs, and stop with nothing changed if the host still uses the old names.
 
 ## Overview
 
@@ -10,29 +50,29 @@ so only prompts and token streams cross the wire (~1.2 MB/s upload).
 
 | Provider ID | Model | Session Bank |
 |---|---|---|
-| `mtplx-qwen48` | Qwen4 35B-A3B 8-bit *(unrestricted: every key; the default)* | 6 GB |
-| `mtplx-qwen4ou8` | Qwen4 35B-A3B OpenUncensored 8-bit *(restricted)* | 6 GB |
-| `mtplx-glimmer` | Muse Glimmer 1.5 30B, dense, bf16 *(unrestricted)* | none |
-| `mtplx-glimmerou` | Muse Glimmer 1.5 30B OpenUncensored, dense, bf16 *(restricted)* | none |
-| `mtplx-mistral5u` | Mistral 5 Nano 95B-A7B OpenUncensored, MoE, native MXFP4 experts *(restricted)* | none |
+| `local-ai-qwen48` | Qwen4 35B-A3B 8-bit *(unrestricted: every key; the default)* | 6 GB |
+| `local-ai-qwen4ou8` | Qwen4 35B-A3B OpenUncensored 8-bit *(restricted)* | 6 GB |
+| `local-ai-glimmer` | Muse Glimmer 1.5 30B, dense, bf16 *(unrestricted)* | none |
+| `local-ai-glimmerou` | Muse Glimmer 1.5 30B OpenUncensored, dense, bf16 *(restricted)* | none |
+| `local-ai-mistral5u` | Mistral 5 Nano 95B-A7B OpenUncensored, MoE, native MXFP4 experts *(restricted)* | none |
 
 **The 6-bit Qwen4 packs were retired 2026-12-14** (owner: "retire both of the 6 bit models
 ... make qwen48 default. keep the 6 bit model files on the host though. we can come back to
 delete them in a few days"): `qwen4` (port 8008) and `qwen4ou` (8011) have no conf any more, so
 the router no longer serves them. **Their files were deleted 2026-12-18** (owner: "fully retire
 those two models, deleting the files"): both packs (~90 GB), the Hugging Face cache stub, their
-`~/.mtplx/omlx-models/` dirs, their `~/.omlx/model_settings.json` and `model-classes.json`
+`~/.local_ai/omlx-models/` dirs, their `~/.omlx/model_settings.json` and `model-classes.json`
 entries (backups `*.bak-20261218-*-retire6bit`), fetch scripts and daemon/fetch logs. The usage
 history (`usage.jsonl`, `request-log-8008/8011.jsonl`) is kept. A request that still names one (an OpenCode config from before the
 installer that removed them) is answered by its 8-bit successor, same base model and class:
-`mtplx-qwen4` -> qwen48, `mtplx-qwen4ou` -> qwen4ou8 (`RETIRED_TO` in `mtplx-router.py`; the
+`local-ai-qwen4` -> qwen48, `local-ai-qwen4ou` -> qwen4ou8 (`RETIRED_TO` in `local-ai-router.py`; the
 router rewrites the model id, logs the first use of each, and never lists them).
 
 **Inkling 2 Mini and both Gemma 4 models were retired 2026-12-22** (owner: "Let's retire inkling
 and the Gemma models"): `inkling` (port 8003), `gemma4u` (8015) and `gemma4` (8016) have no conf
 any more. In the week before, Gemma 4 26B Uncensored had ~36 requests from people, Gemma 4 31B 6
-and Inkling 2. Old OpenCode configs reach the default model of the same class: `mtplx-inkling`
-and `mtplx-gemma4` -> qwen48, `mtplx-gemma4u` -> qwen4ou8 (`RETIRED_TO`). Inkling was the last
+and Inkling 2. Old OpenCode configs reach the default model of the same class: `local-ai-inkling`
+and `local-ai-gemma4` -> qwen48, `local-ai-gemma4u` -> qwen4ou8 (`RETIRED_TO`). Inkling was the last
 model on the MTPLX engine (the MTPLX app's runtime). That engine's code left the launcher,
 router and setup script the same day, the app and its runtime were deleted from the host, and the
 project's own names went from mtplx to local-ai (see "The rename"). Nothing writes the MTPLX
@@ -157,7 +197,7 @@ admin key may take leases at all):
 
 **Idle timeout:** an idle chat model (other than a fast-lane model, when there
 is one, which is never stopped for idling) is stopped after 2 hours (`--idle-timeout`,
-`MTPLX_ROUTER_IDLE_S`; 15 min until 2026-12-08). Memory is reclaimed on demand
+`LOCAL_AI_ROUTER_IDLE_S`; 15 min until 2026-12-08). Memory is reclaimed on demand
 anyway: stopping an idle model when another needs the memory takes ~2 s, while
 reloading one takes ~11 s.
 
@@ -165,18 +205,18 @@ reloading one takes ~11 s.
 oMLX scans all of it at each load. Under oMLX's "auto" size it reached 1.38 TB
 by 2026-12-08, and the scan took 2.1 s of an ~11 s load (0.18 s at 342 GB on
 12-05). The launcher now caps it at 1 TB for every model
-(`OMLX_SSD_CACHE_MAX_SIZE` in `mtplx-serve.sh`, not a conf key: one shared
+(`OMLX_SSD_CACHE_MAX_SIZE` in `local-ai-serve.sh`, not a conf key: one shared
 budget), about 3 days of conversations. oMLX trims the least recently used
 blocks as it saves new ones; it was down to 1 TB within an hour, and the scan
 now takes 1.65 s. It does not save the read time of KV blocks to disk, so after
 a restart a conversation started more than ~3 days ago can miss once and
-re-read its prompt in full. Since 2026-12-09 `mtplx-bank-prune.py` (hourly) also deletes every file in
+re-read its prompt in full. Since 2026-12-09 `local-ai-bank-prune.py` (hourly) also deletes every file in
 `~/.omlx/cache` saved more than 48 hours ago, the limit the Privacy page and
 `SECURITY.md` promise; the first run removed 425 GB, leaving 632 GB. A deleted
 file is a cache miss to oMLX, so a conversation older than 48 hours re-reads
 its start once.
 
-**Launcher waits (2026-12-08):** `mtplx-serve.sh` waits for events instead of
+**Launcher waits (2026-12-08):** `local-ai-serve.sh` waits for events instead of
 re-checking on a timer wherever there is an event to wait for:
 - oMLX start: the admin load call returns when the weights are resident, so the
   launcher waits for its answer instead of checking the model state every 2 s.
@@ -200,7 +240,7 @@ PLE, MTP, vision) is architecture `qwen4_moe`, which mtplx 2.13.3 cannot
 load; oMLX (`jundot/omlx`) added it day-one, so
 `qwen4.conf` sets `ENGINE=omlx` (the Qwen4 packs ship their own tokenizer code, so the confs set `TRUST_REMOTE_CODE=yes`, and oMLX's Python needs `pip install xgrammar` via `/opt/homebrew/Cellar/omlx/<ver>/libexec/bin/python3.11 -m pip`; repeat after `brew upgrade omlx`) and the launcher learned an omlx branch: one
 oMLX daemon per model via a private scan dir under
-`~/.mtplx/omlx-models/<model>/`, loopback bind, and readiness = the admin
+`~/.local_ai/omlx-models/<model>/`, loopback bind, and readiness = the admin
 API reporting the pack loaded (oMLX lazy-loads and evicts under memory
 pressure). Pack: `mlx-community/Qwen4-35B-A3B-oQ6e-mtp` (48.7 GB, port 8008,
 class `testing`). Install: `brew tap jundot/omlx https://github.com/jundot/omlx
@@ -240,7 +280,7 @@ full attention, the rest a 1024-token sliding window. Text and images in, tool c
 template thinks only when a request sets `enable_thinking`, which no client sends, so it never
 thought until 2026-12-17 (owner: "turn on thinking"): conf `THINKING=yes` makes the launcher write
 `enable_thinking: true` into oMLX's model settings at each start, and a request can still turn it
-off (`reasoning_effort: "none"` or `chat_template_kwargs`). Downloaded by `~/.mtplx/g4u-fetch.sh` (every LFS file checked against Hugging Face's
+off (`reasoning_effort: "none"` or `chat_template_kwargs`). Downloaded by `~/.local_ai/g4u-fetch.sh` (every LFS file checked against Hugging Face's
 sha256). **MTP:** Gemma 4 ships its multi-token-prediction head separately
 (`google/gemma-4-26B-A4B-it-assistant`, 0.84 GB); conf key `MTP_DRAFTER` makes the launcher merge
 it into the pack once with oMLX's own `omlx.oq.combine_gemma4_assistant_mtp` (writes
@@ -283,7 +323,7 @@ down_proj tensors edited by directional ablation, everything else byte-identical
 refusals 5/100, MMLU unchanged, KL 0.017). Ports 8017 / 8018, confs `glimmer.conf` / `glimmerou.conf`,
 classes `unrestricted` / `restricted`, oMLX engine (needs **0.8.8+**: DFlash for Glimmer and right
 positions for non-square images; the host went 0.8.5 -> 0.8.8 on 2026-12-21, rollback kit in
-`~/.mtplx/omlx-upgrade-20261221/`). Dense: 52 layers (13 global + 39 sliding-2048, 2 KV heads), so
+`~/.local_ai/omlx-upgrade-20261221/`). Dense: 52 layers (13 global + 39 sliding-2048, 2 KV heads), so
 about 10 tok/s at bf16 is the bandwidth limit; Meta's DFlash-2 drafter
 `meta-models/Muse-Glimmer-1.5-30B-assistant` (commit f8417c12, 5.5 GB bf16, shared by both; conf
 `DFLASH`/`DFLASH_DRAFTER`, the launcher writes `dflash_enabled`/`dflash_draft_model` into
@@ -291,7 +331,7 @@ about 10 tok/s at bf16 is the bandwidth limit; Meta's DFlash-2 drafter
 `reasoning_effort` low/medium/high/xhigh (the template always reasons); conf `REASONING_EFFORTS` makes
 the router map anything else ("none"/"minimal" -> low, "max" -> xhigh). The OpenUncensored repo also
 holds `abliteration_edit.safetensors` (the 7 MB edit itself): it lives in
-`~/.mtplx/models/OpenUncensored--Muse-Glimmer-1.5-30B-Uncensored-extra/`, never in the pack folder
+`~/.local_ai/models/OpenUncensored--Muse-Glimmer-1.5-30B-Uncensored-extra/`, never in the pack folder
 (oMLX loads every `*.safetensors` there; `newhost.py` skips it via conf `PACK_EXCLUDE`).
 Benchmarked 2026-12-22 (`results/M5Max-128GB/glimmer{,_dfoff}.json`, efforts at low): 62.4 GB
 loaded, peak 67.7 GB already at 1k with DFlash (62.1 without) and 67.8 GB at 228k, every planted code
@@ -333,13 +373,13 @@ inside the router's 300 s), guard 95, MTP on. It runs beside small leases only (
 
 ### Image generation (retired 2026-12-19)
 
-The host's own image service (`mtplx-image-service.py` on 8006, Funnel `/image`, launchd
-`com.anlanglu.mtplx-image`: MiniMax H3-Image and Qwen Image 2.1 turbo, the Real-ESRGAN
+The host's own image service (`local-ai-image-service.py` on 8006, Funnel `/image`, launchd
+`com.anlanglu.local-ai-image`: MiniMax H3-Image and Qwen Image 2.1 turbo, the Real-ESRGAN
 upscaler, curated Qwen LoRA styles, an opt-in prompt enhancer and `POST /v1/review`) was
 retired on 2026-12-19 at the owner's call ("since comfyui already have the image review
 workflow I'm ok with retiring that too"). Pictures, edits, masks, upscaling and reviews come
 from the ComfyUI kit (see "ComfyUI kit" below and `SECURITY.md`); its `review_image` runs the
-same review code (`mtplx_review.py`).
+same review code (`local_ai_review.py`).
 
 Why: by 12-18 its only picture traffic was one person's script, which had moved to ComfyUI
 (230 ComfyUI jobs that day, none on the image service after 10:29); upscaling had no use in
@@ -349,23 +389,23 @@ reloaded per job), reserves each workflow's real size and steps aside for chat b
 
 What happens to old callers: the Funnel path is gone, so `/image/...` reaches the router, which
 answers **410 `service_retired`** with a pointer to ComfyUI and `--update`
-(`RETIRED_PATHS` in `mtplx-router.py`). Client installers from 2026-12-19 drop the plugin's
+(`RETIRED_PATHS` in `local-ai-router.py`). Client installers from 2026-12-19 drop the plugin's
 `generate_image`, `cancel_image`, `upscale_image` and `review_image`. The `image` capability
 class stays in `model-classes.json` but gates nothing. Usage history (`launchd-image.log`)
 is kept; the Usage tab counted it until 2026-12-22 and leaves it out since. Port 8006 is not reused. The code, the LoRA table and the
-upscaler setup are in git history: `git show bff2ef8:mtplx-image-service.py`,
+upscaler setup are in git history: `git show bff2ef8:local-ai-image-service.py`,
 `git show bff2ef8:README.md`.
 
 ### Video generation (host-side job service)
 
-`mtplx-video-service.py` runs MiniMax H3-Video via
-MLX (`minimax-h3-mlx` port under `~/.mtplx/h3-video-mlx`) and serves the
+`local-ai-video-service.py` runs MiniMax H3-Video via
+MLX (`minimax-h3-mlx` port under `~/.local_ai/h3-video-mlx`) and serves the
 same JSON job API from `127.0.0.1:8005` (`GET /v1/jobs/<id>/video` returns
 the finished MP4; `GET /v1/jobs/<id>/frame` returns a first-frame PNG the
 worker extracts with ffmpeg so a vision chat model can check a clip cheaply
 — best-effort, jobs never fail over it; health reports `ready: false` until
 the ~115 GB weights are downloaded). Jobs still run **serially** — behind one
-host-wide MLX lock (`~/.mtplx/mlx-generation.lock`; the image service shared it until
+host-wide MLX lock (`~/.local_ai/mlx-generation.lock`; the image service shared it until
 2026-12-19) so generation never competes with itself. H3-Video is *slow*: a 5 s clip takes
 roughly 9 min per sampling step and a 15 s clip about 1 h per step, so jobs
 need hours, and the service enforces a 6 h timeout per job. Wall-clock is
@@ -376,16 +416,16 @@ render in ~15 min**. Treat "hours" as the busy-host bound, not the typical
 case. Canvas options
 are limited to `16x9 / 9x16 / 1x1 / 4x3 / 3x4` (H3 is trained for a 768-px
 short edge). Exposed with `tailscale funnel --bg --set-path /video
-http://127.0.0.1:8005`, managed by launchd agent `com.anlanglu.mtplx-video`,
+http://127.0.0.1:8005`, managed by launchd agent `com.anlanglu.local-ai-video`,
 and covered by the MiniMax Community License (not usable in US/EU/UK/South Korea).
-Remote users install nothing extra — the `mtplx-image-generation` plugin (the name is
+Remote users install nothing extra — the `local-ai-image-generation` plugin (the name is
 historical) ships a `generate_video` tool that polls this service (multi-hour timeout).
 
 One-time install on the host (~115 GB of weights, nothing committed):
 
 ```bash
-git clone https://github.com/PipeNetwork/minimax-h3-mlx.git ~/.mtplx/h3-video-mlx
-cd ~/.mtplx/h3-video-mlx
+git clone https://github.com/PipeNetwork/minimax-h3-mlx.git ~/.local_ai/h3-video-mlx
+cd ~/.local_ai/h3-video-mlx
 python3.12 -m venv .venv
 .venv/bin/pip install mlx numpy safetensors huggingface_hub mlx-vlm transformers
 # keyframe (fl2va) encoding needs torch, even though generation stays on MLX
@@ -399,8 +439,8 @@ hf download MiniMaxAI/MiniMax-H3 --include 'FL2VA/*' --local-dir checkpoints
 # encoding — older fetches of the FL2VA parts predate them, so run this too:
 hf download MiniMaxAI/MiniMax-H3 --include 'FL2VA/processor/*' --local-dir checkpoints
 # keyframe fixes (not yet fixed upstream; a `git pull` may need them
-# re-applied), run inside ~/.mtplx/h3-video-mlx:
-git apply ~/repos/mtplx-host/patches/minimax-h3-mlx-keyframe-fixes.patch
+# re-applied), run inside ~/.local_ai/h3-video-mlx:
+git apply ~/repos/local-ai-host/patches/minimax-h3-mlx-keyframe-fixes.patch
 ```
 
 Without any of the last three steps a *text-to-video* job still renders —
@@ -437,12 +477,12 @@ seed** so the approved motion carries over. Verified end-to-end
 
 ### Image-to-3D generation (host-side job service)
 
-`mtplx-3d-service.py` serves **Microsoft TRELLIS.2-4B** (Apple Silicon port
+`local-ai-3d-service.py` serves **Microsoft TRELLIS.2-4B** (Apple Silicon port
 [`sanchez-kim/trellis-silicon`](https://github.com/sanchez-kim/trellis-silicon))
 with the same job API as image/video on `127.0.0.1:8009`
 (`GET /v1/jobs/<id>/model` returns the GLB; `/health` reports `ready: false`
 plus the reason until the CLI exists). Launchd agent
-`com.anlanglu.mtplx-3d`; route `tailscale funnel --bg --set-path /3d
+`com.anlanglu.local-ai-3d`; route `tailscale funnel --bg --set-path /3d
 http://127.0.0.1:8009`. Pipelines `512` / `1024` / `1024_cascade` lease
 24 / 27 / 30 GB. Original Microsoft TRELLIS (v1) is CUDA-only and is not
 served.
@@ -451,8 +491,8 @@ One-time install on the host (needs Python 3.11+, Xcode Metal toolchain:
 `xcodebuild -downloadComponent MetalToolchain`):
 
 ```bash
-git clone https://github.com/sanchez-kim/trellis-silicon.git ~/.mtplx/trellis-silicon
-cd ~/.mtplx/trellis-silicon && bash setup.sh
+git clone https://github.com/sanchez-kim/trellis-silicon.git ~/.local_ai/trellis-silicon
+cd ~/.local_ai/trellis-silicon && bash setup.sh
 source .venv/bin/activate && hf auth login
 ```
 
@@ -469,7 +509,7 @@ The first run downloads ~15 GB of weights.
 A normal chat is a streaming request, so if the client goes away (a phone app
 sent to the background, a closed laptop) the reply is lost. A chat job is the
 same request submitted once and finished by the host. Authenticate with a
-router key, exactly as for chat. Code: `mtplx_chatjobs.py` (security model in
+router key, exactly as for chat. Code: `local_ai_chatjobs.py` (security model in
 `SECURITY.md`, "Background chat jobs").
 
 | Call | What it does |
@@ -480,18 +520,18 @@ router key, exactly as for chat. Code: `mtplx_chatjobs.py` (security model in
 | `GET /v1/chat/jobs/<id>/result` | the finished `chat.completion` JSON, opened in memory with your key; 409 if not finished or failed |
 | `GET /v1/chat/jobs` | your jobs, newest first (metadata only; the admin key sees everyone's metadata, never content) |
 | `DELETE /v1/chat/jobs/<id>` | cancels a running job (it also leaves the router queue) or deletes a finished one now |
-| `POST /v1/chat/jobs/cancel` `{"session": "<id>"}` | explicit "stop": cancels your unfinished jobs for that client session (the id the client sends as `x-mtplx-session-id` / `x-session-id`) |
+| `POST /v1/chat/jobs/cancel` `{"session": "<id>"}` | explicit "stop": cancels your unfinished jobs for that client session (the id the client sends as `x-local-ai-session-id` / `x-session-id`) |
 | `POST /v1/chat/jobs/background` `{"session": "<id>"}` | explicit "carry on without me": that session's resumable jobs finish even if no reader returns |
 
 **Resumable chat (for clients that stream, e.g. OpenCode).** Send an ordinary
 streaming request to `/<provider>/v1/chat/completions` with the header
-`x-mtplx-resume: <key>` (any string up to 128 characters of `A-Za-z0-9_.:-`,
+`x-local-ai-resume: <key>` (any string up to 128 characters of `A-Za-z0-9_.:-`,
 e.g. a hash of the session id and request). The request runs as a job and
 streams as usual. If the client drops and retries with the same key it
 reattaches to the running job and gets the whole reply, with no second
 generation; a retry after the job finished (but before it was fully read) gets the reply
 replayed; a reply that was already delivered is never replayed, so asking
-again regenerates. `x-mtplx-resume: auto` derives the key from the session id
+again regenerates. `x-local-ai-resume: auto` derives the key from the session id
 header and the request body: an identical retry reattaches, the next step of
 an agent turn (different body) does not. Without the encryption library, or
 for any request the job service cannot take, the header is ignored and it is
@@ -501,8 +541,8 @@ read the reply, or 2 hours after it finished if nobody did.
 **Intent is never guessed from a closed connection** (Esc, a closed lid and a
 lost network look identical on the wire). Cancel and background are explicit
 calls (the two `POST` rows above; the OpenCode plugin sends them, see
-`mtplx-client`). A resumable job whose reader has been gone for 2 minutes
-(`--chat-job-reconnect`, env `MTPLX_CHAT_JOB_RECONNECT_S`; enough to survive a
+`local-ai-client`). A resumable job whose reader has been gone for 2 minutes
+(`--chat-job-reconnect`, env `LOCAL_AI_CHAT_JOB_RECONNECT_S`; enough to survive a
 lid close or a network blip) and that was not marked background is cancelled
 as abandoned, which frees its memory. Jobs submitted with `POST /v1/chat/jobs`
 are background jobs from the start and are never cancelled this way.
@@ -525,7 +565,7 @@ classes, queueing, memory admission and usage logging are the normal ones
 (usage rows carry the purpose `background_chat` or `resumable_chat`). Finished
 background jobs are sealed to the owner's key at once and deleted 48 hours
 after they finish (`--chat-job-retention-hours`, env
-`MTPLX_CHAT_JOB_RETENTION_H`). Unfinished jobs are failed when the router
+`LOCAL_AI_CHAT_JOB_RETENTION_H`). Unfinished jobs are failed when the router
 restarts (the key was only in memory), so the client resubmits. The feature
 needs `cryptography` in the router's Python: `/usr/bin/python3 -m pip install
 --user cryptography`; without it the endpoint answers 503 and nothing is
@@ -536,10 +576,10 @@ stored.
 `timeshare-website/chat.html` (luckysourdough.com/chat.html, and the host's own copy at
 `/status/chat.html`) lets anyone with a key chat with the models in a browser, phones
 included. It calls the router directly: `/v1/models` to sign in,
-`/<provider>/v1/chat/completions` streaming with `x-mtplx-resume` (a resumable chat, so a
+`/<provider>/v1/chat/completions` streaming with `x-local-ai-resume` (a resumable chat, so a
 reply survives a sleeping phone), and `/v1/chat/jobs/background` and `/cancel` by
 conversation id. For a browser on luckysourdough.com to do that, the router sends CORS
-headers to the origins in `CORS_ORIGINS` (env `MTPLX_CORS_ORIGINS`, default
+headers to the origins in `CORS_ORIGINS` (env `LOCAL_AI_CORS_ORIGINS`, default
 `https://luckysourdough.com,https://www.luckysourdough.com`), and only to them. Preflights
 need no key. Chats are kept in the browser, not on the host. Security: `SECURITY.md`
 "Chat".
@@ -551,23 +591,23 @@ reply's files.
 
 ### Task server for other AI agents (MCP)
 
-`mtplx-tasks-mcp.py` lets Claude (claude.ai, Desktop, Code), Codex and other
+`local-ai-tasks-mcp.py` lets Claude (claude.ai, Desktop, Code), Codex and other
 MCP clients hand tasks to an agent on the host's models at
 `https://mtplx-host.taild96075.ts.net/tasks/mcp`. Its tools are `delegate_task`,
 `check_task`, `get_task_file`, `cancel_task` and `list_tasks`.
 
-- **Agent mode (default).** `mtplx_agent.py` runs a real OpenCode agent
+- **Agent mode (default).** `local_ai_agent.py` runs a real OpenCode agent
   (`~/.opencode/bin/opencode`: shell, files, web fetch and search) per task,
-  in a throwaway folder under `/private/tmp/mtplx-agent/` inside a macOS
+  in a throwaway folder under `/private/tmp/local-ai-agent/` inside a macOS
   sandbox. For keys with the comfy capability it also gets the ComfyUI kit's
   MCP tools. Its model calls, ComfyUI calls and internet access all go through a gateway
   on 127.0.0.1:8203. The gateway swaps a task token for the caller's key and
   lets through only ports 80/443 of public addresses. The final answer and
-  the folder's files are sealed to the caller's key in `~/.mtplx/agent-tasks/`
+  the folder's files are sealed to the caller's key in `~/.local_ai/agent-tasks/`
   and deleted after 48 h.
   In the web chat, when the person has a home base, the page sends its time zone and
   schedules (`schedules` in the task request) and the agent also gets a `schedules` MCP
-  server on the gateway (`/sched/mcp`, answered in `mtplx_agent.sched_rpc`):
+  server on the gateway (`/sched/mcp`, answered in `local_ai_agent.sched_rpc`):
   `schedule_add`, `schedule_remove`, `schedule_list`. The host cannot reach the home base,
   so these only record what to set up (checked as the home base would, at most 5 adds and 5
   removals); the result's `schedules` carries them, and the chat page shows each with Add
@@ -578,18 +618,18 @@ MCP clients hand tasks to an agent on the host's models at
 
 Callers sign in with `Authorization: Bearer <key>` or with OAuth 2.1 (DCR +
 PKCE, for claude.ai connectors). The tokens are the key sealed with
-`~/.mtplx/tasks-mcp.secret`, and nothing is stored. The server runs as launchd
-`com.anlanglu.mtplx-tasks-mcp` (port 8202, system Python + `cryptography`)
+`~/.local_ai/tasks-mcp.secret`, and nothing is stored. The server runs as launchd
+`com.anlanglu.local-ai-tasks-mcp` (port 8202, system Python + `cryptography`)
 behind three Funnel routes: `/tasks` and the two OAuth `/.well-known/` paths at
 the root, because `/` is the router's.
 
 Tests:
-- `/usr/bin/python3 mtplx-tasks-mcp.py selftest` (120 checks, fake router, fake
+- `/usr/bin/python3 local-ai-tasks-mcp.py selftest` (120 checks, fake router, fake
   ComfyUI and fake OpenCode in the real sandbox).
-- `/usr/bin/python3 mtplx_agent.py sandbox-check` (33 escape and refusal checks
+- `/usr/bin/python3 local_ai_agent.py sandbox-check` (33 escape and refusal checks
   on the live machine; re-run after macOS or OpenCode updates).
 
-Connected MCP servers (`mtplx_connect.py`): any key holder can add any public `https` MCP
+Connected MCP servers (`local_ai_connect.py`): any key holder can add any public `https` MCP
 server in the web chat. Sign-in is OAuth (including Robinhood's paste-the-localhost-address
 step), an API key/header, or none, and access is read-only or full, per server. Each
 connection is sealed to its key. The task gateway adds the credentials, enforces
@@ -602,7 +642,7 @@ Security: `SECURITY.md`.
 
 Those services are not router models, but their working sets are huge
 (video ~85 GB, 3D ~20-25 GB; ComfyUI and Studio below). Before each job a service asks the
-router for a **memory lease** (`mtplx_lease.py`; video 92 GB, 3D 24-30 GB; the retired image
+router for a **memory lease** (`local_ai_lease.py`; video 92 GB, 3D 24-30 GB; the retired image
 service took 52 GB for H3 / 11 GB for Qwen). Leases are sized from `benchmark/run.sh media`
 measurements via `fit.py` (rise + ~2 GB); never lower one on a single measurement:
 
@@ -615,8 +655,8 @@ measurements via `fit.py` (rise + ~2 GB); never lower one on a single measuremen
   re-registers its lease automatically.
 - If the router is unreachable the job runs anyway (file lock only).
 - Access: `video`, `3d` and `comfy` have classes like chat models
-  (`./mtplx-router.sh model set video|3d|comfy restricted`; stored in
-  `model-classes.json`, enforced by the services via `mtplx_access.py`, which
+  (`./local-ai-router.sh model set video|3d|comfy restricted`; stored in
+  `model-classes.json`, enforced by the services via `local_ai_access.py`, which
   re-reads the files per request). A key needs the capability's class in its
   grant (`key classes NAME --classes ...`); the admin key is never gated.
   Currently all of them are `restricted` (`image` too, which gates nothing since the image
@@ -648,13 +688,13 @@ nobody waiting it still keeps the lease for that long, so back-to-back jobs star
 is never asked. `benchmark/comfy/lease_e2e.py` tests this end to end (real router in-process,
 real wrapper lease class, fake ComfyUI /free).
 
-**ComfyUI** (`mtplx-comfy-mcp.py`, the MCP wrapper on 8200) takes the same kind of lease
+**ComfyUI** (`local-ai-comfy-mcp.py`, the MCP wrapper on 8200) takes the same kind of lease
 for every kit job, kept for `COMFY_LEASE_GRACE_S` (600 s) after the last job so chained runs
 do not thrash the chat models. **Each workflow family reserves its own measured size up front
 (2026-12-18):** `WORKFLOW_GB` in the wrapper (MiniMax H3 the whole 100 GB budget, LTX 2.5 85,
 Qwen Image 2.1 54, Klein 46, Ming 42, Ideogram 40, Flux Fill 36, Krea and Fibo 32, audio and
 masks 16; any other workflow 32, or 64 for video), raised to 1.15 × the biggest footprint ever
-measured for that family (`~/.mtplx/comfy-memory.json`, `COMFY_MEMORY_FILE`), capped at the
+measured for that family (`~/.local_ai/comfy-memory.json`, `COMFY_MEMORY_FILE`), capped at the
 router's budget. Before, every job started at 32 GB and grew only after a measurement 15 s in,
 registered as already held (nothing evicted): Qwen ran at 46.5 GB on 32 and the ledger reached
 108 GB of 100 on 2026-12-18. ComfyUI keeps every model it loaded until told to drop them, so a
@@ -681,19 +721,19 @@ ComfyUI first`, `comfy lease ... -> N GB (smaller workflow)`. Tests:
 `benchmark/comfy/lease_e2e.py` (70 checks: real router in-process, real wrapper, fake ComfyUI
 and footprint; 8 mutations of the new rules each caught).
 
-**ComfyUI access and storage** (`mtplx_comfy_secure.py`, wired in by the wrapper; full
+**ComfyUI access and storage** (`local_ai_comfy_secure.py`, wired in by the wrapper; full
 description in `SECURITY.md`, "ComfyUI kit"). The kit has no notion of users, so the
 wrapper adds: a router key on every request (capability `comfy`, set its class in
-`~/.mtplx/model-classes.json`; a missing class means unrestricted), per-owner jobs and
-listings, admin-only process tools, **sealed results and settings** (`~/.mtplx/comfy-jobs/`,
+`~/.local_ai/model-classes.json`; a missing class means unrestricted), per-owner jobs and
+listings, admin-only process tools, **sealed results and settings** (`~/.local_ai/comfy-jobs/`,
 48 h / 1 h after download, same vault as image/video/3D), and downloads instead of host
 paths: `GET /comfy/v1/jobs/<id>[/files/<file>]`, `POST /comfy/v1/uploads`, the
 `fetch_output` tool, and the client plugin's `comfy_download` / `comfy_upload`; and a
 `review_image` tool (a host vision model looks at one of your handles with
-`mtplx_review.py`; `benchmark/review_e2e.py` tests that code). The wrapper
+`local_ai_review.py`; `benchmark/review_e2e.py` tests that code). The wrapper
 refuses to start without the `cryptography` package (the kit's venv has it). Test it
 without a GPU or the router: `benchmark/comfy/secure_e2e.py` runs the real kit against a
-fake ComfyUI (`KIT=~/.mtplx/comfyui-kit-v3 <kit venv python> benchmark/comfy/secure_e2e.py
+fake ComfyUI (`KIT=~/.local_ai/comfyui-kit-v3 <kit venv python> benchmark/comfy/secure_e2e.py
 <scratch dir> .` — sign-in, scoping, sealing, no plain leftovers, downloads, uploads,
 review_image (against a fake router), expiry; 67 checks on 2026-12-18). Run it on the host from a
 scratch copy of the repo with `HOME` set to a scratch folder.
@@ -702,18 +742,18 @@ scratch copy of the repo with `HOME` set to a scratch folder.
 
 ## Host Setup (MacBook)
 
-The host runs the router and model downloads. See `mtplx-router.sh` and
-`mtplx-router.py` for the core, and `mtplx-serve.sh` plus `model-config/`
+The host runs the router and model downloads. See `local-ai-router.sh` and
+`local-ai-router.py` for the core, and `local-ai-serve.sh` plus `model-config/`
 for the model daemons (one launcher script, one config file per model).
 
 **Deploying a change**: after `git pull` on the host, the launchd-run
 services keep executing the old code until restarted —
-`launchctl kickstart -k gui/$(id -u)/com.anlanglu.mtplx-<svc>` one service
+`launchctl kickstart -k gui/$(id -u)/com.anlanglu.local-ai-<svc>` one service
 per call. Passing several targets to a single kickstart has silently
 restarted only the first one (observed 2026-12-04: the video service kept
 serving stale code and quietly ignored new job fields). Check
 `ps -o lstart -p $(pgrep -f <script>)` when in doubt. Restart the router
-with `./mtplx-router.sh queue-restart` (since 2026-12-13): the restart goes
+with `./local-ai-router.sh queue-restart` (since 2026-12-13): the restart goes
 ahead of everything waiting, nothing new is admitted or granted, it waits
 only for the requests being answered (`--limit`, 10 min by default, then it
 restarts anyway and their clients retry), tells waiting requests "restarting,
@@ -725,26 +765,26 @@ restart mid-job re-queues fresh jobs).
 ### Router management
 
 ```bash
-cd ~/repos/mtplx-host
-./mtplx-router.sh start    # start the router
-./mtplx-router.sh stop     # stop the router
-./mtplx-router.sh check    # verify all 6 endpoints
-./mtplx-router.sh key add <name>   # create a key for a remote user
+cd ~/repos/local-ai-host
+./local-ai-router.sh start    # start the router
+./local-ai-router.sh stop     # stop the router
+./local-ai-router.sh check    # verify all 6 endpoints
+./local-ai-router.sh key add <name>   # create a key for a remote user
                                  # (add --classes unrestricted,testing to
                                  #  grant specific model classes; default:
                                  #  all classes except restricted)
-./mtplx-router.sh key classes <name> --classes ...  # regrant an
+./local-ai-router.sh key classes <name> --classes ...  # regrant an
                                  # existing key without re-issuing it
-./mtplx-router.sh key rm <name>    # revoke a user's key
-./mtplx-router.sh key disable <name>  # keep the key but reject it
-./mtplx-router.sh key list           # list all users (with class grants)
-./mtplx-router.sh key show <name>    # show a key (shown once at creation)
-./mtplx-router.sh model list         # per-model access class
-./mtplx-router.sh model set <key> <class>  # assign a model to
+./local-ai-router.sh key rm <name>    # revoke a user's key
+./local-ai-router.sh key disable <name>  # keep the key but reject it
+./local-ai-router.sh key list           # list all users (with class grants)
+./local-ai-router.sh key show <name>    # show a key (shown once at creation)
+./local-ai-router.sh model list         # per-model access class
+./local-ai-router.sh model set <key> <class>  # assign a model to
                                  # unrestricted | testing | restricted | deprecated
 ```
 
-Models belong to one of four access classes (`~/.mtplx/model-classes.json`;
+Models belong to one of four access classes (`~/.local_ai/model-classes.json`;
 models missing from that file are `unrestricted`): `unrestricted` = every
 key holder may use it; `testing` = every key holder except those whose key
 is granted fewer classes (e.g. a key granted only `unrestricted`);
@@ -753,12 +793,12 @@ owner's, and the admin key); `deprecated` = models on their way out, usable by t
 only**: it cannot be granted to a named key (`key add/classes --classes
 deprecated` is refused, and a hand-edited grant containing it is ignored).
 New models should be added to `testing` or `restricted` with `model set`. Key grants live
-in `~/.mtplx/router-keys.json` (`classes` per key entry; keys without a
+in `~/.local_ai/router-keys.json` (`classes` per key entry; keys without a
 grant default to `unrestricted` + `testing`). The admin key and `--no-auth`
 bypass class gating. As of 2026-12-22: `qwen48` and `glimmer` unrestricted; `qwen4ou8`,
 `glimmerou`, `mistral5u`, video, 3D, comfy and studio restricted. `deprecated` is only for the few days
-before a retired model is removed. Run `./mtplx-router.sh model list` for the current
-assignment (the live `~/.mtplx/model-classes.json` is not in git).
+before a retired model is removed. Run `./local-ai-router.sh model list` for the current
+assignment (the live `~/.local_ai/model-classes.json` is not in git).
 
 ### Model daemons
 
@@ -766,8 +806,8 @@ Every model daemon is started by one script; per-model settings live in
 `model-config/<model>.conf`:
 
 ```bash
-./mtplx-serve.sh qwen48 start        # start a model (args from its conf)
-./mtplx-serve.sh qwen4ou8 status     # check one daemon
+./local-ai-serve.sh qwen48 start        # start a model (args from its conf)
+./local-ai-serve.sh qwen4ou8 status     # check one daemon
 ```
 
 The router normally starts and stops models on its own; use these commands
@@ -792,7 +832,7 @@ were started directly from a scratch copy of the launcher with
 
 | Model | Idle GB | Peak GB at 8k / 64k / 250k | Prefill tok/s (8k / 128k) | Decode tok/s (short / after 30k) | Retrieval | Context now |
 |---|---|---|---|---|---|---|
-| `mtplx-inkling` Inkling 2 Mini (retired 2026-12-22) | 21.7 | 30 / 36 / 45 | 2322 / 1817 | n/a (output is buffered) | ok to 247k (reasons first, needs ~800 answer tokens) | 192k |
+| `local-ai-inkling` Inkling 2 Mini (retired 2026-12-22) | 21.7 | 30 / 36 / 45 | 2322 / 1817 | n/a (output is buffered) | ok to 247k (reasons first, needs ~800 answer tokens) | 192k |
 
 The same run covered the models since removed (9B, 27B, 35B, Flash-Next,
 Sushi); their rows are in `benchmark/results/M5Max-128GB/`. The Qwen4 family
@@ -850,7 +890,7 @@ Checklist when moving to a new computer:
 
 1. Run `setup/new-host.sh` (guide: [setup/README.md](setup/README.md)). It installs the stack,
    copies the weights from the old host (or downloads them), writes the launchd jobs with the
-   router budget for the new RAM (`MTPLX_ROUTER_BUDGET_GB` in the router plist), sets up
+   router budget for the new RAM (`LOCAL_AI_ROUTER_BUDGET_GB` in the router plist), sets up
    Tailscale from scratch and runs the self-tests. Access starts blank (new admin key, no user
    keys); `setup/set-host-url.sh` re-points the website when the public URL changes.
 2. Pass `fit.py --budget` the new budget (the script prints it).
@@ -858,7 +898,7 @@ Checklist when moving to a new computer:
    want raised; `benchmark/run.sh media` for image/3D (and `media video` for
    video, which takes about an hour or more per clip).
 4. `benchmark/run.sh apply`, read the diff, then update `CONTEXT` in
-   `mtplx-client-install.sh` / `.ps1`, restart the router when it is idle,
+   `local-ai-client-install.sh` / `.ps1`, restart the router when it is idle,
    and re-release the client installers.
 5. Let the telemetry (below) run for a week to see real headroom.
 6. The benchmark's model list is the `model-config/*.conf` files, so a new
@@ -866,9 +906,9 @@ Checklist when moving to a new computer:
 
 ### Host telemetry (capacity planning)
 
-`mtplx-telemetry.py` (launchd job `com.anlanglu.mtplx-telemetry`, kept alive)
+`local-ai-telemetry.py` (launchd job `com.anlanglu.local-ai-telemetry`, kept alive)
 appends one JSON line every 15 s (every 5 s while a request is running) to
-`~/.mtplx/logs/host-metrics.jsonl`; rotated at 64 MB, four files kept (about
+`~/.local_ai/logs/host-metrics.jsonl`; rotated at 64 MB, four files kept (about
 a month). A `meta` line describing the hardware (chip, cores, RAM, GPU wired
 limit, swap size, macOS version) is written at start and daily, so a log
 stays interpretable after a migration. A sample has CPU user/sys/idle and
@@ -880,7 +920,7 @@ processes outside the stack. Not available without sudo: power draw and
 temperatures (`powermetrics`).
 
 ```bash
-python3 mtplx-telemetry.py report 7     # text summary of the last 7 days
+python3 local-ai-telemetry.py report 7     # text summary of the last 7 days
 ```
 
 The report shows p50/p95/p99/max for memory, GPU and CPU, how long each model
@@ -908,7 +948,7 @@ too small?), and `real/est` token ratio (is the estimator wasteful?).
 
 ### Key management
 
-Keys are stored as SHA-256 hashes in `~/.mtplx/router-keys.json`. They are shown
+Keys are stored as SHA-256 hashes in `~/.local_ai/router-keys.json`. They are shown
 **once** at creation time — not re-readable later. To re-issue a key, use
 `key rm` then `key add --force`.
 
@@ -931,17 +971,17 @@ regardless of class. Only inference reaches an engine (`ENGINE_POST_PATHS`:
 404s everything else, for every key, because oMLX's admin API (`/admin`, `/api`,
 `/v1/models/<id>/load|unload`) needs no credentials on loopback.
 
-**Keys made in the person's browser (2026-12-11; `mtplx_keys.py`).** Friends no longer
+**Keys made in the person's browser (2026-12-11; `local_ai_keys.py`).** Friends no longer
 need a key made here: on the chat page they press *Request one*, their browser makes the key,
 and the host receives only its SHA-256, a name and a note. An approver approves or declines it
 in the chat page (Settings → Key), after comparing the check code on both screens, and never
 sees the key. A signed-in key can also replace itself with one made in the browser. Commands:
 
 ```bash
-./mtplx-router.sh key approver "NAME" on|off      # who may approve requests (the admin key always may)
-./mtplx-router.sh key requests                     # waiting and recently decided requests, with check codes
-./mtplx-router.sh key approve kr_… [--name N] [--classes unrestricted,testing,restricted]
-./mtplx-router.sh key decline kr_…
+./local-ai-router.sh key approver "NAME" on|off      # who may approve requests (the admin key always may)
+./local-ai-router.sh key requests                     # waiting and recently decided requests, with check codes
+./local-ai-router.sh key approve kr_… [--name N] [--classes unrestricted,testing,restricted]
+./local-ai-router.sh key decline kr_…
 ```
 
 Endpoints: `POST /v1/key-requests` (no key; `{name, note, hash}`), `GET|DELETE
@@ -950,7 +990,7 @@ Endpoints: `POST /v1/key-requests` (no key; `{name, note, hash}`), `GET|DELETE
 `GET /v1/key[?prev=<sha256 of an old key>]` (name, access, approver; whether that old key was
 this key's before it was replaced), `POST /v1/keys/replace` (`{key}`, sent with the current
 key: the hash is swapped in place, connected MCP servers are re-sealed to the new key
-(`mtplx_connect.rekey`), and the old hash is kept so the old key gets `401 key_replaced`).
+(`local_ai_connect.rekey`), and the old hash is kept so the old key gets `401 key_replaced`).
 Approving gives the access chosen in the page (default: unrestricted, testing, restricted,
 which every key had when requests began). Limits and storage: `SECURITY.md`, "Who sees a key
 when it is made". `router-keys.json` edits by the router and by `key …` take a file lock
@@ -965,28 +1005,28 @@ Details that matter:
   approver list flags requests that share a code (`same_code`).
 - Names are compared without case, spaces or punctuation (`Sam.` is `sam`), and names with
   invisible characters or no letter or digit are refused. Old names that the usage page counts
-  as someone else's (`merged_names()` in `mtplx_keys.py`, which `generate_dashboard.py` reads)
+  as someone else's (`merged_names()` in `local_ai_keys.py`, which `generate_dashboard.py` reads)
   are never given to a new key, nor are removed keys' names; `key add` checks the same.
 - Sending the same request again (same name and key, its answer lost) gets the same answer, so
   a page can resend safely. The limit of 3 requests a day per address counts only requests
   saved, and holds when requests arrive together.
 - Replacing a key moves each connection while holding that connection's lock (shared with the
-  task server's token refresh, `mtplx_connect.file_lock`). A connection that does not open with
+  task server's token refresh, `local_ai_connect.file_lock`). A connection that does not open with
   the old key (a damaged file) is left as it is and named in `not_moved`, instead of stopping
   the replacement.
 
-Current users: *(see `mtplx-router.sh key list` on the host)*
+Current users: *(see `local-ai-router.sh key list` on the host)*
 
 ### Usage tracking
 
-The router records every request to `~/.mtplx/logs/usage.jsonl` (append-only
+The router records every request to `~/.local_ai/logs/usage.jsonl` (append-only
 JSONL). The `usage` subcommand prints a summary table:
 
 ```bash
-./mtplx-router.sh usage                 # last 7 days, all users
-./mtplx-router.sh usage --days 30       # last 30 days
-./mtplx-router.sh usage --key alice    # single user
-./mtplx-router.sh usage --limit 20      # show 20 recent records
+./local-ai-router.sh usage                 # last 7 days, all users
+./local-ai-router.sh usage --days 30       # last 30 days
+./local-ai-router.sh usage --key alice    # single user
+./local-ai-router.sh usage --limit 20      # show 20 recent records
 ```
 
 Output includes total requests, tokens, average throughput, breakdown by user
@@ -1000,7 +1040,7 @@ The host uses the Tailscale **cask app** (system extension). The hostname is
 configured during Tailscale setup. Serve config routes:
 
 - `/` → `http://127.0.0.1:8100` (tailnet-only, ACME HTTPS)
-- `/mtplx-install/` → `~/repos/mtplx-client/` (static files; client repo
+- `/local-ai-install/` → `~/repos/local-ai-client/` (static files; client repo
   is the source of truth for the installer scripts)
 - `/status` → `http://127.0.0.1:8198/` (`serve_site.py`, CORS-enabled
   static server over the TimeShare website repo; needed so the GitHub
@@ -1039,13 +1079,13 @@ server status page (live queue wait, memory pressure, model table) with a
 Stats tab that embeds the usage dashboard (`stats.html`).
 
 Because Pages only serves **committed** files, `status.json` (overwritten
-every 60 s by the `com.anlanglu.mtplx-status-refresh` launchd job, which
-runs `update_status.py` — reads the admin key from `~/.mtplx/router.key`,
+every 60 s by the `com.anlanglu.local-ai-status-refresh` launchd job, which
+runs `update_status.py` — reads the admin key from `~/.local_ai/router.key`,
 polls the router's `/router/status`, and publishes a key-free snapshot with
 user names abbreviated to initials) is **not** committed. Instead,
 `index.html` fetches it cross-origin from
 `https://mtplx-host.taild96075.ts.net/status/status.json`, served by
-`serve_site.py` (port 8198, launchd job `com.anlanglu.mtplx-site`) which
+`serve_site.py` (port 8198, launchd job `com.anlanglu.local-ai-site`) which
 adds `Access-Control-Allow-Origin: *` — plain `python3 -m http.server`
 does not. This is why the `/status` → 8198 Funnel/serve route must stay.
 
@@ -1053,11 +1093,11 @@ The **Usage Stats** tab embeds `stats.html`, which is now committed,
 hand-written formatting (the generator no longer writes HTML): it renders
 whatever is in `stats.json`, an untracked data file that
 `generate_dashboard.py` regenerates hourly via the launchd job
-`com.anlanglu.mtplx-stats-gen`. `stats.html` always fetches its data from
+`com.anlanglu.local-ai-stats-gen`. `stats.html` always fetches its data from
 the 8198 route (`https://mtplx-host.taild96075.ts.net/status/stats.json`),
 so the numbers stay fresh even when `stats.html` is served from GitHub
 Pages — which never carries generated data. Editing formatting from any
-computer works: edit + push, and the `com.anlanglu.mtplx-sync` job
+computer works: edit + push, and the `com.anlanglu.local-ai-sync` job
 (`sync-website.sh`, every 10 min) hard-resets both checkouts to origin and
 re-runs the generator. Generated output is never committed, so refreshes
 don't churn git history.
@@ -1079,9 +1119,9 @@ What the Usage tab counts (2026-12-08; retired models left out since 2026-12-22)
   `launchd-3d.log`), because they never pass through the router as requests. A
   job counts once, when it is done, for the key that queued it. Its time runs
   from its "running" line to "done", so the queue wait is left out.
-- **ComfyUI jobs** come from `~/.mtplx/logs/comfy-usage.jsonl`, one line per
+- **ComfyUI jobs** come from `~/.local_ai/logs/comfy-usage.jsonl`, one line per
   finished kit job (owner, workflow, status, ComfyUI's run time), written by
-  `mtplx-comfy-mcp.py` since 2026-12-08. Only "done" jobs count. Earlier ComfyUI
+  `local-ai-comfy-mcp.py` since 2026-12-08. Only "done" jobs count. Earlier ComfyUI
   jobs are not counted: the kit forgets a job 48 h after it ends and the
   wrapper's log never named owners.
 - **Who is using it** splits each person's bar by model in the Models chart's
@@ -1090,9 +1130,9 @@ What the Usage tab counts (2026-12-08; retired models left out since 2026-12-22)
 - **One person, several key names** are merged before any of the counting:
   `generate_dashboard.py` folds each old name into the name it counts as, so
   one person is one bar across chat, media jobs and ComfyUI jobs. People's
-  names stay out of this public repo: the map is `~/.mtplx/merged-names.json`
+  names stay out of this public repo: the map is `~/.local_ai/merged-names.json`
   on the host (`{"old name": "name it counts as"}`; `merged_names()` in
-  `mtplx_keys.py` reads it and adds the owner's removed "test"/"testuser"
+  `local_ai_keys.py` reads it and adds the owner's removed "test"/"testuser"
   keys, counted as Admin). Add future alias names there.
 - **Colours** are the dataviz reference palette's dark slots in its tested
   order, given out in one fixed stacking order: qwen48 orange (qwen4's, which it
@@ -1113,7 +1153,7 @@ What the Usage tab counts (2026-12-08; retired models left out since 2026-12-22)
   it (under it on phones). The tooltip adds the fastest 5%.
 
 > **Note:** Static file serving on the Tailscale `serve` route works on the
-> current build (verified for `/status` and `/mtplx-install`); if it ever
+> current build (verified for `/status` and `/local-ai-install`); if it ever
 > returns 403, copy the installer script manually to remote machines (via scp,
 > AirDrop, etc.).
 
@@ -1140,6 +1180,6 @@ get nothing until someone logs in after a reboot.
 ## Client Setup
 
 Client installation (macOS and Windows installer scripts, usage, and
-troubleshooting) lives in the **`mtplx-client`** repo
-(`~/repos/mtplx-client/README.md`). Remote users should copy the installer
+troubleshooting) lives in the **`local-ai-client`** repo
+(`~/repos/local-ai-client/README.md`). Remote users should copy the installer
 scripts from there and request a key on the chat page (or get one from the host admin).

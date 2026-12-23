@@ -1,8 +1,8 @@
-"""Vision review end to end: the shared review code (mtplx_review.py, what ComfyUI's
+"""Vision review end to end: the shared review code (local_ai_review.py, what ComfyUI's
 review_image tool runs) against a fake router. No model, no GPU, stdlib only:
   python3 benchmark/review_e2e.py <repo dir>
 Checks: model choice (loaded first, else the first in the preference), an untested model
-refused, credit to the caller (x-mtplx-on-behalf-of), identical reviews answered once
+refused, credit to the caller (x-local-ai-on-behalf-of), identical reviews answered once
 (concurrent and repeated), a different person never gets someone else's cached answer, a
 review still running past `wait` returns None and the same call joins it, bad input refused,
 nothing is written to disk. The ComfyUI tool itself (handles, owners, not blocking other
@@ -15,7 +15,7 @@ repo = Path(sys.argv[1]).resolve()
 scratch = Path(tempfile.mkdtemp(prefix="review-e2e-"))
 os.chdir(scratch)
 sys.path.insert(0, str(repo))
-import mtplx_review as rv
+import local_ai_review as rv
 
 # ---- fake router: /router/status (loaded models) + /v1/chat/completions (counts calls)
 state = {"models": {}, "calls": [], "delay": 0.0}
@@ -27,14 +27,14 @@ class Router(http.server.BaseHTTPRequestHandler):
     def do_GET(self): self._j({"models": state["models"]})
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        state["calls"].append({"model": body["model"], "for": self.headers.get("x-mtplx-on-behalf-of")})
+        state["calls"].append({"model": body["model"], "for": self.headers.get("x-local-ai-on-behalf-of")})
         time.sleep(state["delay"])
         self._j({"choices": [{"message": {"content": "LEFT=red VERDICT: ok"}, "finish_reason": "stop"}]})
 class TS(http.server.ThreadingHTTPServer): daemon_threads = True
 rsrv = TS(("127.0.0.1", 0), Router); threading.Thread(target=rsrv.serve_forever, daemon=True).start()
 rv.ROUTER_URL = f"http://127.0.0.1:{rsrv.server_address[1]}"
 
-# ---- two people; review() answers like the ComfyUI tool's call into mtplx_review
+# ---- two people; review() answers like the ComfyUI tool's call into local_ai_review
 def review(who, image=None, reference=None, question=None, model=None, wait=60):
     """(status, answer) as the old HTTP endpoint gave them: 200, 400/502 for ReviewError."""
     try:
@@ -51,7 +51,7 @@ def check(label, cond, detail=""):
     print(("PASS " if cond else "FAIL ") + label + ((" -- " + str(detail)) if not cond else ""))
     if not cond: fails.append(label)
 
-FIRST, SECOND = "mtplx-qwen4-35b-a3b-8bit", "mtplx-qwen4-35b-a3b-openuncensored-8bit"  # allowed vision models, preference order
+FIRST, SECOND = "local-ai-qwen4-35b-a3b-8bit", "local-ai-qwen4-35b-a3b-openuncensored-8bit"  # allowed vision models, preference order
 
 # 1. model choice
 state["models"] = {}
@@ -63,12 +63,12 @@ check("a loaded vision model is used (no new load)", out.get("model") == SECOND,
 state["models"] = {"qwen48": {"model_id": FIRST, "status": "ready"}, "qwen4ou8": {"model_id": SECOND, "status": "ready"}}
 st, out = review(alice, question="q3")
 check("two loaded: the first in the preference", out.get("model") == FIRST, out)
-for gone in ("mtplx-gemma-4-26b-a4b-uncensored", "mtplx-gemma-4-31b"):   # retired 2026-12-22
+for gone in ("local-ai-gemma-4-26b-a4b-uncensored", "local-ai-gemma-4-31b"):   # retired 2026-12-22
     st, out = review(alice, question="q5", model=gone)
     check(f"retired {gone} is refused", st == 400, (st, out))
-for n, (k, mid) in enumerate((("glimmer", "mtplx-muse-glimmer-1.5-30b"),             # added 2026-12-22
-                              ("glimmerou", "mtplx-muse-glimmer-1.5-30b-openuncensored"),
-                              ("mistral5u", "mtplx-mistral-5-nano-95b-a7b-openuncensored"))):
+for n, (k, mid) in enumerate((("glimmer", "local-ai-muse-glimmer-1.5-30b"),             # added 2026-12-22
+                              ("glimmerou", "local-ai-muse-glimmer-1.5-30b-openuncensored"),
+                              ("mistral5u", "local-ai-mistral-5-nano-95b-a7b-openuncensored"))):
     state["models"] = {k: {"model_id": mid, "status": "ready"}}
     st, out = review(alice, question=f"q{20 + 2 * n}")
     check(f"{k} loaded alone is used", out.get("model") == mid, out)
@@ -77,7 +77,7 @@ for n, (k, mid) in enumerate((("glimmer", "mtplx-muse-glimmer-1.5-30b"),        
 state["models"] = {}
 st, out = review(alice, question="q9")
 check("nothing loaded still -> the first", st == 200 and out["model"] == FIRST, out)
-st, out = review(alice, question="q4", model="mtplx-untested-model")
+st, out = review(alice, question="q4", model="local-ai-untested-model")
 check("an untested model is refused", st == 400, (st, out))
 
 # 2. credit

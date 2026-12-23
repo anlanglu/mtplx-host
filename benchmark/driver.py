@@ -7,7 +7,7 @@ peak (e.g. LEASE_GB=30 for the 9B fast lane), so the router's ledger still
 accounts for it."""
 import json, os, subprocess, sys, threading, time, urllib.request
 GB = float(os.environ.get("LEASE_GB", "94"))
-H = os.path.expanduser("~"); K = open(H + "/.mtplx/router.key").read().strip()
+H = os.path.expanduser("~"); K = open(H + "/.local_ai/router.key").read().strip()
 def api(method, path, body=None):
     r = urllib.request.Request("http://127.0.0.1:8100" + path, json.dumps(body).encode() if body is not None else None,
         {"Authorization": "Bearer " + K, "Content-Type": "application/json"}, method=method)

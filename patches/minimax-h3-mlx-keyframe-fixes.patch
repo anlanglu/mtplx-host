@@ -1,6 +1,6 @@
 Keyframe (fl2va) support fixes for minimax-h3-mlx — apply to the clone at
-~/.mtplx/h3-video-mlx (idempotent: `git apply --check` first, or after every
-`git pull` until upstream merges these; mtplx-video-service.py's
+~/.local_ai/h3-video-mlx (idempotent: `git apply --check` first, or after every
+`git pull` until upstream merges these; local-ai-video-service.py's
 keyframe_preflight reports if the clone is missing them). Two bugs in
 minimax_h3_mlx/text_encoder.py made EVERY keyframed job die inside prompt
 encoding, minutes into an hours-long run:

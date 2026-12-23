@@ -20,7 +20,7 @@ The kit itself is not needed at runtime.
 | `cases.json` | the bench definition: 21 cases, fixed values + registry targets, fixtures, S.'s `typical_seconds` estimates. Generated — edit `make_cases.py`, not this. |
 | `make_cases.py` | regenerates `cases.json` from a kit checkout (`--kit DIR`, default `$COMFY_KIT` or `~/Downloads/comfyui-agent-kit-v2`). Re-run after a kit update and commit the diff. |
 | `comfy_bench.py` | the runner. Stdlib-only, Python 3.10+, macOS **and** Windows. Talks to ComfyUI's HTTP API (`--base`, default `http://127.0.0.1:8188`) — no MCP needed. |
-| `fetch_models.sh` | host-side: downloads every model file the 21 workflows need (~230 GB) into `~/.mtplx/comfyui/ComfyUI/models`. `--check` lists what is missing. `--repo OWNER/NAME --to DIR` mirrors one whole Hugging Face repo with the same parallel chunks. |
+| `fetch_models.sh` | host-side: downloads every model file the 21 workflows need (~230 GB) into `~/.local_ai/comfyui/ComfyUI/models`. `--check` lists what is missing. `--repo OWNER/NAME --to DIR` mirrors one whole Hugging Face repo with the same parallel chunks. |
 | `gpu_microbench.py` | one minute: achieved TFLOPS of a diffusion step's matmul and attention per dtype, in PyTorch-MPS and MLX (whichever the python has). Run with the GPU otherwise idle. |
 | `mlx_bench.py` | runs the Qwen 2.1, Fibo 2.0 dev and Ideogram 4 quick cases on **mflux (MLX)** instead of ComfyUI: same prompts, sizes, steps, guidance, seed. Writes comfy_bench-shaped JSON and the images. See "MLX (mflux) instead of ComfyUI" below. |
 | `mlx_from_comfy.py` | builds the official Hugging Face folders mflux loads from the ComfyUI files already on disk (renames, splits fused weights, trims padding), checks sampled bytes bit for bit against the repo, and downloads only what has no local twin. Resumable, SHA-256 checked. |
@@ -35,32 +35,32 @@ will be e.g. `RTX5090-64GB`).
 
 ## Running on this host
 
-One-time setup (all under `~/.mtplx/comfyui/`, nothing committed):
+One-time setup (all under `~/.local_ai/comfyui/`, nothing committed):
 
 ```bash
-git clone https://github.com/comfyanonymous/ComfyUI.git ~/.mtplx/comfyui/ComfyUI
-cd ~/.mtplx/comfyui/ComfyUI && git checkout v0.47.0   # the version S. validated on
-/opt/homebrew/bin/python3.12 -m venv ~/.mtplx/comfyui/.venv
-~/.mtplx/comfyui/.venv/bin/pip install -U pip
-~/.mtplx/comfyui/.venv/bin/pip install torch torchvision torchaudio   # MPS is built in
-~/.mtplx/comfyui/.venv/bin/pip install -r requirements.txt huggingface_hub
-cp -R ~/repos/mtplx-host/benchmark/comfy/custom_nodes/* ComfyUI/custom_nodes/
+git clone https://github.com/comfyanonymous/ComfyUI.git ~/.local_ai/comfyui/ComfyUI
+cd ~/.local_ai/comfyui/ComfyUI && git checkout v0.47.0   # the version S. validated on
+/opt/homebrew/bin/python3.12 -m venv ~/.local_ai/comfyui/.venv
+~/.local_ai/comfyui/.venv/bin/pip install -U pip
+~/.local_ai/comfyui/.venv/bin/pip install torch torchvision torchaudio   # MPS is built in
+~/.local_ai/comfyui/.venv/bin/pip install -r requirements.txt huggingface_hub
+cp -R ~/repos/local-ai-host/benchmark/comfy/custom_nodes/* ComfyUI/custom_nodes/
 # gated repos (FLUX.3 Klein, LTX 2.5): accept the licenses once with the host's HF account
-~/.mtplx/comfyui/.venv/bin/hf auth login
+~/.local_ai/comfyui/.venv/bin/hf auth login
 # models (~230 GB; the xet CDN throttles per connection, so fetch_models.sh
 # downloads in up to 16 parallel range chunks spread over the three fastest
 # CDN IPs — a few MB/s aggregate, hours not days; resumable and idempotent —
 # run detached):
-nohup ~/repos/mtplx-host/benchmark/comfy/fetch_models.sh > ~/.mtplx/logs/comfy-fetch.nohup.log 2>&1 &
+nohup ~/repos/local-ai-host/benchmark/comfy/fetch_models.sh > ~/.local_ai/logs/comfy-fetch.nohup.log 2>&1 &
 ```
 
 Run + serve:
 
 ```bash
 # the two flags matter on MPS (see "Speeding up our side" below); the kit's config.json start_cmd has them
-cd ~/.mtplx/comfyui/ComfyUI && ~/.mtplx/comfyui/.venv/bin/python main.py --listen 127.0.0.1 --port 8188 \
+cd ~/.local_ai/comfyui/ComfyUI && ~/.local_ai/comfyui/.venv/bin/python main.py --listen 127.0.0.1 --port 8188 \
     --use-pytorch-cross-attention --gpu-only &
-cd ~/repos/mtplx-host/benchmark
+cd ~/repos/local-ai-host/benchmark
 ./run.sh comfy --quick --mac-weights --repeat 2   # the 8 cases S. ran, Mac-native weights
 ./run.sh comfy --quick                            # same, the kit's exact fp8/int8/w4a8 files
 ./run.sh comfy              # all 21 cases (videos are slow; --only to slice)
@@ -73,14 +73,14 @@ cd ~/repos/mtplx-host/benchmark
 (`h3_enc`), and the two prompt enhancers decoded once on the host (~40 s each, 19.3 GB each):
 
 ```bash
-M=~/.mtplx/comfyui/ComfyUI/models/text_encoders
+M=~/.local_ai/comfyui/ComfyUI/models/text_encoders
 for f in qwen3.5_9b_flux3_prompt_upsampler_w4a8 qwen3.5_9b_w4a8_gptq; do
-  ~/.mtplx/comfyui/.venv/bin/python comfy/mps_bf16.py $M/$f.safetensors   # -> $f.mps_bf16.safetensors
+  ~/.local_ai/comfyui/.venv/bin/python comfy/mps_bf16.py $M/$f.safetensors   # -> $f.mps_bf16.safetensors
 done
 # MiniMax H3 video (full suite only): no published bf16, so decode the kit's int8 files (~30 s)
-M=~/.mtplx/comfyui/ComfyUI/models
-~/.mtplx/comfyui/.venv/bin/python comfy/mps_bf16.py $M/diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors
-~/.mtplx/comfyui/.venv/bin/python comfy/mps_bf16.py $M/vae/minimax_h3_video_vae_int8_convrot.safetensors
+M=~/.local_ai/comfyui/ComfyUI/models
+~/.local_ai/comfyui/.venv/bin/python comfy/mps_bf16.py $M/diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors
+~/.local_ai/comfyui/.venv/bin/python comfy/mps_bf16.py $M/vae/minimax_h3_video_vae_int8_convrot.safetensors
 ```
 
 A swap whose target file is missing is skipped (the run prints which), so the kit file is used.
@@ -317,7 +317,7 @@ the 5090's raw matrix throughput, larger still in the fp8/int8/fp4 formats the k
 
 `--gpu-only` side effect, fixed: it keeps images on the GPU, where MPS refuses "area" resizes
 whose sizes do not divide evenly (Qwen-VL reference images: the Krea style-reference case failed
-with "Adaptive pool MPS: input sizes must be divisible"). `setup/files/comfyui/mtplx_mps_compat`
+with "Adaptive pool MPS: input sizes must be divisible"). `setup/files/comfyui/local_ai_mps_compat`
 (installed by `newhost.py` into ComfyUI's `custom_nodes`) runs just those ops on the CPU,
 bit-identical, milliseconds.
 
@@ -338,9 +338,9 @@ Comfy-Org re-quantized it (one fp8 scale per tensor instead of per channel), so 
 model but not the same bytes.
 
 ```sh
-python3 -m venv ~/.mtplx/mflux/.venv && ~/.mtplx/mflux/.venv/bin/pip install mflux==0.24.0
-~/.mtplx/mflux/.venv/bin/python benchmark/comfy/mlx_from_comfy.py --list
-~/.mtplx/mflux/.venv/bin/python benchmark/comfy/mlx_from_comfy.py fibo-2.0-dev      # --check-only to just compare
+python3 -m venv ~/.local_ai/mflux/.venv && ~/.local_ai/mflux/.venv/bin/pip install mflux==0.24.0
+~/.local_ai/mflux/.venv/bin/python benchmark/comfy/mlx_from_comfy.py --list
+~/.local_ai/mflux/.venv/bin/python benchmark/comfy/mlx_from_comfy.py fibo-2.0-dev      # --check-only to just compare
 python3 benchmark/comfy/mlx_bench.py --only qwen_2_1_quality_text_to_image --retry-contended 3
 python3 benchmark/comfy/mlx_bench.py --force --only fibo_2_0_dev_text_to_image     # busy router: pair it (below)
 ```

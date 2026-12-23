@@ -1,8 +1,8 @@
 #!/bin/bash
 # launchd wrapper for the services that read model files. When setup put big folders on an
-# external drive (~/.mtplx/storage.json), wait up to 10 minutes after login for the drive to
+# external drive (~/.local_ai/storage.json), wait up to 10 minutes after login for the drive to
 # mount, then start the service. Without that file, or once everything is there, it just starts.
-f="$HOME/.mtplx/storage.json"
+f="$HOME/.local_ai/storage.json"
 if [ -f "$f" ]; then
   for i in $(seq 1 120); do
     missing=$(/usr/bin/python3 -c '

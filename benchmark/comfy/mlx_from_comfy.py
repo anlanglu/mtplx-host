@@ -17,13 +17,13 @@ and proves it is the same model:
 Any mismatch stops before writing. The token is read from ~/.cache/huggingface/token, sent only to
 huggingface.co (redirects to the CDN are followed without it) and never printed.
 
-  python3 mlx_from_comfy.py qwen-image-2.1 --out ~/.mtplx/mflux/models/Qwen-Image-2.1
+  python3 mlx_from_comfy.py qwen-image-2.1 --out ~/.local_ai/mflux/models/Qwen-Image-2.1
   python3 mlx_from_comfy.py --list
 Run with a python that has torch + safetensors (the mflux or ComfyUI venv).
 """
 import argparse, json, os, re, struct, sys, time, urllib.error, urllib.request
 
-M = os.path.expanduser(os.environ.get("COMFY_MODELS", "~/.mtplx/comfyui/ComfyUI/models"))
+M = os.path.expanduser(os.environ.get("COMFY_MODELS", "~/.local_ai/comfyui/ComfyUI/models"))
 
 
 def rename(src, dst):
@@ -252,7 +252,7 @@ def main():
     from safetensors import safe_open
     spec = SPECS[args.name]
     repo = spec["repo"]
-    out = os.path.expanduser(args.out or f"~/.mtplx/mflux/models/{repo.split('/')[-1]}")
+    out = os.path.expanduser(args.out or f"~/.local_ai/mflux/models/{repo.split('/')[-1]}")
     files = tree(repo)
     t0 = time.time()
     plan = {}

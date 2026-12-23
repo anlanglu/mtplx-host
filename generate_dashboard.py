@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Analyze MTPLX router logs and write the Usage Stats DATA to
+Analyze Local AI router logs and write the Usage Stats DATA to
 ~/repos/timeshare-website/stats.json.
 
 Design note: this script no longer generates HTML. The dashboard's
@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from collections import defaultdict
 
 HOME = os.path.expanduser("~")
-LOG_DIR = f"{HOME}/.mtplx/logs"
+LOG_DIR = f"{HOME}/.local_ai/logs"
 SITE_DIR = f"{HOME}/repos/timeshare-website"
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -118,14 +118,19 @@ for _p in sorted(glob.glob(os.path.join(os.path.dirname(os.path.abspath(__file__
         if _port:
             PORT_TO_MODEL[int(_port)] = f"{_pr} ({_name or _pr})"
 
+def renamed(name):
+    """A provider or model id as it is named now: until the rename (2026-12-22) they began with
+    "mtplx-", so older usage lines name a current model that way."""
+    return "local-ai-" + name[len("mtplx-"):] if name.startswith("mtplx-") else name
+
 def record_provider(r):
     """The current model's provider for a usage record, else "retired": a model
     that is gone, or one of the few early records that name no model at all
     (both left out below)."""
-    p = r.get("provider") or ""
+    p = renamed(r.get("provider") or "")
     if p in CURRENT_PROVIDERS:
         return p
-    return MODEL_ID_TO_PROVIDER.get(p) or MODEL_ID_TO_PROVIDER.get(r.get("model_id") or "") or RETIRED
+    return MODEL_ID_TO_PROVIDER.get(p) or MODEL_ID_TO_PROVIDER.get(renamed(r.get("model_id") or "")) or RETIRED
 
 # ── load usage.jsonl ─────────────────────────────────────────────────────────
 
@@ -141,7 +146,7 @@ with open(f"{LOG_DIR}/usage.jsonl") as f:
             except json.JSONDecodeError:
                 pass
 
-# Purpose-tagged requests (x-mtplx-purpose; e.g. the image plugin's prompt
+# Purpose-tagged requests (x-local-ai-purpose; e.g. the image plugin's prompt
 # enhancer) are machine-internal helper calls: keep them out of all human
 # traffic numbers, report them as their own small line instead. Lines
 # without the field (all pre-2026-12 ones) keep counting as before.
@@ -151,10 +156,10 @@ usage_records = [r for r in usage_records if not r.get("purpose")]
 
 # One person, several key names, merged here so the website shows one bar;
 # the router's key names stay as they are. People's names are not in this public
-# repo: add future aliases to ~/.mtplx/merged-names.json on the host
-# ({"old name": "name it counts as"}). mtplx_keys also never hands those names
+# repo: add future aliases to ~/.local_ai/merged-names.json on the host
+# ({"old name": "name it counts as"}). local_ai_keys also never hands those names
 # to a new key; the removed "test"/"testuser" keys count as admin.
-from mtplx_keys import merged_names
+from local_ai_keys import merged_names
 MERGE_KEYS = merged_names()
 
 def merge_key(name):
@@ -292,7 +297,7 @@ sorted_hours = sorted(hourly_requests.keys())
 # A finished job counts once, for its key. Its time is running -> done (the
 # logged secs count from the queue, so they include the wait).
 # ComfyUI kit jobs come from comfy-usage.jsonl, which the wrapper
-# (mtplx-comfy-mcp.py) writes per finished job since 2026-12-08; earlier ComfyUI
+# (local-ai-comfy-mcp.py) writes per finished job since 2026-12-08; earlier ComfyUI
 # jobs have no owner on record anywhere and are not counted.
 # A video steps aside for a chat (2026-12-15): "job <id>: a chat needs the memory; pausing ..."
 # until "job <id>: memory is back after pause N ...". Those minutes are not its running time, and
@@ -364,7 +369,7 @@ try:
                                     "media-comfy"))
 except OSError:
     pass
-# Studio (mtplx-studio.py) writes one line per finished job the same way, since 2026-12-14.
+# Studio (local-ai-studio.py) writes one line per finished job the same way, since 2026-12-14.
 try:
     with open(f"{LOG_DIR}/studio-usage.jsonl") as _f:
         for _line in _f:
@@ -690,7 +695,7 @@ data["context"] = {
     "withImages": sum(1 for r in done_records if safe_int(r, "images") > 0),
 }
 
-# ── host resource usage (mtplx-telemetry.py -> host-metrics.jsonl) ──────────
+# ── host resource usage (local-ai-telemetry.py -> host-metrics.jsonl) ──────────
 
 def load_host_samples(days=7):
     cutoff = datetime.now(timezone.utc).timestamp() - days * 86400

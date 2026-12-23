@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Download every model file S.'s workflows need (v2's 21, plus the v3 kit's bf16 alternates and extras) into the host ComfyUI
-# install (~/.mtplx/comfyui/ComfyUI/models). ~230 GB total; run it detached:
+# install (~/.local_ai/comfyui/ComfyUI/models). ~230 GB total; run it detached:
 #
-#   nohup ./fetch_models.sh > ~/.mtplx/logs/comfy-fetch.nohup.log 2>&1 &
+#   nohup ./fetch_models.sh > ~/.local_ai/logs/comfy-fetch.nohup.log 2>&1 &
 #
 # Strategy (measured 2026-12-05): the xet CDN throttles PER CONNECTION and
 # goes slack over time — hf download / a single curl stream crawls at ~1 MB/s,
@@ -23,9 +23,9 @@
 #   ./fetch_models.sh ming fibo          # only these families (or: all)
 set -u
 
-COMFY_ROOT="${COMFY_ROOT:-$HOME/.mtplx/comfyui}"
+COMFY_ROOT="${COMFY_ROOT:-$HOME/.local_ai/comfyui}"
 MODELS="$COMFY_ROOT/ComfyUI/models"
-LOG="${COMFY_FETCH_LOG:-$HOME/.mtplx/logs/comfy-fetch.log}"
+LOG="${COMFY_FETCH_LOG:-$HOME/.local_ai/logs/comfy-fetch.log}"
 mkdir -p "$(dirname "$LOG")"
 TOK="$(cat "$HOME/.cache/huggingface/token" 2>/dev/null || true)"
 # The token goes to curl through a private header FILE (curl -H @file), never on the command

@@ -10,7 +10,7 @@ Records use comfy_bench.py's shape (exec_s, status, outputs, mem, notes, chat_ov
 compare.py joins them with ComfyUI or S.'s results. exec_s is the whole mflux process: start,
 weight load, sampling, decode, save — the same cold-start scope as a ComfyUI cold exec_s.
 
-  python3 comfy/mlx_bench.py --models ~/.mtplx/mflux/models            # every case with a model present
+  python3 comfy/mlx_bench.py --models ~/.local_ai/mflux/models            # every case with a model present
   python3 comfy/mlx_bench.py --only qwen_2_1_quality_text_to_image --retry-contended 3
   python3 comfy/mlx_bench.py --list
 
@@ -85,9 +85,9 @@ def run_one(case, spec, models, venv_bin, outdir):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--models", default=os.path.expanduser("~/.mtplx/mflux/models"))
-    ap.add_argument("--venv-bin", default=os.path.expanduser("~/.mtplx/mflux/.venv/bin"))
-    ap.add_argument("--outdir", default=os.path.expanduser("~/.mtplx/mflux/out"))
+    ap.add_argument("--models", default=os.path.expanduser("~/.local_ai/mflux/models"))
+    ap.add_argument("--venv-bin", default=os.path.expanduser("~/.local_ai/mflux/.venv/bin"))
+    ap.add_argument("--outdir", default=os.path.expanduser("~/.local_ai/mflux/out"))
     ap.add_argument("--only", default="", help="case name(s), comma-separated")
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--retry-contended", type=int, default=0, metavar="N")

@@ -4,9 +4,9 @@ This is the scheme for **video and 3D** (the job services; the image service fol
 until it was retired on 2026-12-19), the **ComfyUI kit** and **Studio**, and for
 **background chat jobs** (a chat reply the host finishes even if the client
 goes away), plus what happens to ordinary **chat** data. The website's *Privacy* tab says the same thing in
-plain language; this file is the technical version. Code: `mtplx_vault.py`.
-The whole host is public for anyone to audit: https://github.com/anlanglu/mtplx-host
-(installers: https://github.com/anlanglu/mtplx-client, website:
+plain language; this file is the technical version. Code: `local_ai_vault.py`.
+The whole host is public for anyone to audit: https://github.com/anlanglu/local-ai-host
+(installers: https://github.com/anlanglu/local-ai-client, website:
 https://github.com/anlanglu/timeshare-website).
 
 ## In one paragraph
@@ -85,20 +85,20 @@ Not protected, and we say so plainly:
 
 ## Who sees a key when it is made (2026-12-11)
 
-Keys used to be made on the host (`mtplx-router.sh key add`) and handed on by whoever
+Keys used to be made on the host (`local-ai-router.sh key add`) and handed on by whoever
 made them, so they had seen them. Now a key can be made in the person's own browser:
 
 * **Requesting a key.** The chat page makes the key (24 random bytes) in the browser and
   sends `POST /v1/key-requests` with only its SHA-256, a name and a note; no key is needed
   to ask. An **approver** (a key marked `"approver": true` in `router-keys.json`, set with
-  `mtplx-router.sh key approver NAME on`; the admin key too) sees the request in the chat
+  `local-ai-router.sh key approver NAME on`; the admin key too) sees the request in the chat
   page, compares a check code derived from the hash (12 hex characters, 48 bits; six were
   too few, a key with a copied code took a second to find) with the one the person sends
   privately, and approves or declines it. Requests showing the same code are flagged, and a
   name cannot be a lookalike of another key's (case, spaces, punctuation and invisible
   characters do not count). Approving adds the hash to `router-keys.json`, the way every
   key is stored. No one but the person ever holds the key. Requests live in
-  `~/.mtplx/key-requests.json` (mode 0600; names, notes, hashes), at most 20 wait at once,
+  `~/.local_ai/key-requests.json` (mode 0600; names, notes, hashes), at most 20 wait at once,
   one address may send 3 a day, undecided ones go after 7 days, decided ones 7 days later.
 * **Replacing a key.** `POST /v1/keys/replace`, sent with the current key, swaps the
   stored hash for a new key's, keeping the name, access and history. The raw new key
@@ -114,17 +114,17 @@ made them, so they had seen them. Now a key can be made in the person's own brow
 ## ComfyUI kit
 
 The image, edit, upscale and video workflows (S.'s agent kit, served by
-`mtplx-comfy-mcp.py` at `/comfy/mcp`; since 2026-12-19 the only way to make pictures on the
+`local-ai-comfy-mcp.py` at `/comfy/mcp`; since 2026-12-19 the only way to make pictures on the
 host) follow the same rules as the job services. The kit itself was written for one person on their own machine (no
 sign-in, results as host file paths, prompts in plain manifests), so
-`mtplx_comfy_secure.py` wraps it without editing it:
+`local_ai_comfy_secure.py` wraps it without editing it:
 
 | What | Rule |
 |---|---|
-| Sign-in | Every request except `/health` and `/v1/queue` (names and ages only) needs a router key whose class allows the `comfy` capability (`~/.mtplx/model-classes.json`). 401 without a key, 403 without the class. |
+| Sign-in | Every request except `/health` and `/v1/queue` (names and ages only) needs a router key whose class allows the `comfy` capability (`~/.local_ai/model-classes.json`). 401 without a key, 403 without the class. |
 | Ownership | A job belongs to the key that submitted it. Other people's job ids are "unknown"; `list_saved_runs`, `list_recent_outputs` and `get_run_manifest` are per owner. `start_comfyui`, `stop_comfyui`, `unload_models` and `inspect_gguf` are admin-only. |
 | Inputs | Host file paths are refused for everyone except the admin key, in any argument and for any kind of file (images, video, audio; `_check_arg_paths`, since 2026-12-11: before, only image paths were checked). Images arrive with `POST /v1/uploads` (sealed to your key, deleted after 24 h) and are passed as `upload:<id>/<file>`; a finished job's files (`job:<id>/<file>`) can be reused the same way. A decrypted copy exists only while the job that uses it runs. |
-| Sealing | When a job finishes, its result files and its settings (prompt, executed graph, notes) are sealed to the owner's key (MTXV1, same as above) in `~/.mtplx/comfy-jobs/<id>/`. The kit's plain copies are deleted: its `outputs/` and `runs/` files, ComfyUI's `output/` and `temp/` files for the job, and the images uploaded into ComfyUI's `input/`. The kit's job record in memory keeps handles, never paths. |
+| Sealing | When a job finishes, its result files and its settings (prompt, executed graph, notes) are sealed to the owner's key (MTXV1, same as above) in `~/.local_ai/comfy-jobs/<id>/`. The kit's plain copies are deleted: its `outputs/` and `runs/` files, ComfyUI's `output/` and `temp/` files for the job, and the images uploaded into ComfyUI's `input/`. The kit's job record in memory keeps handles, never paths. |
 | Downloads | `GET /v1/jobs/<id>/files/<file>` (Bearer) streams the decrypted file; the `fetch_output` tool returns small images inline; the client plugin's `comfy_download` saves them on the user's machine and `comfy_upload` sends inputs. The admin key gets 403. |
 | Lifetime | Deleted 48 h after the job finished, or 1 h after the owner's last download (the vault rules). A restart marks jobs that were running as failed. |
 | Reviews | `review_image` (since 2026-12-18) takes your handles only and opens them with your key, in memory; the image goes to a host vision model as one router turn on the admin key, labelled with your key name. Nothing is written; the reply is kept in memory for 10 minutes for an identical repeat. See "Vision reviews" below. |
@@ -139,20 +139,20 @@ scheme existed were plain files and are not touched automatically.
 
 ## Studio
 
-Studio (`mtplx-studio.py`, `/studio/mcp`; how-to: `STUDIO.md`) is our own server, built with the same rules
+Studio (`local-ai-studio.py`, `/studio/mcp`; how-to: `STUDIO.md`) is our own server, built with the same rules
 as the ComfyUI kit's wrapper from the start:
 
 | What | Rule |
 |---|---|
-| Sign-in | Every request except `/health` and `/v1/queue` (tool names and ages; owners only for the admin key) needs a router key whose class allows `studio` (`~/.mtplx/model-classes.json`). 401 without a key, 403 without the class. |
+| Sign-in | Every request except `/health` and `/v1/queue` (tool names and ages; owners only for the admin key) needs a router key whose class allows `studio` (`~/.local_ai/model-classes.json`). 401 without a key, 403 without the class. |
 | Ownership | A job belongs to the key that made it. Other people's job ids are "unknown" in every tool and on the download route; `list_jobs` lists your own. |
 | Inputs | Never host paths. Files arrive with `POST /v1/uploads` (sealed to your key at once, deleted after 24 h) and are passed as `upload:<id>/<file>`, or as a finished job's `job:<id>/<file>` (your own only), or as a `data:` URL (up to 25 MB). A plain copy exists only in the job's `work/` folder while it runs, and that folder is deleted when it finishes. |
-| Engines | Each step runs as its own process in a venv under `~/.mtplx/studio` with `HF_HUB_OFFLINE=1` and local model copies, so nothing is downloaded while your job runs. Third-party code: mlx-audio, mlx-vlm, parakeet-mlx (PyPI), pyannote.audio (PyPI; its model fetched once with the host's Hugging Face token, which jobs never use), ACE-Step 1.5 (official repo at a fixed commit), rife-mlx (a 35 KB GitHub project, read before install and installed from that reviewed copy, commit 764b89b, with the owner's OK 2026-12-14). The MOSS diarization repo's bundled Python files were deleted unused. |
-| Sealing | When a job finishes, its result files, `result.json` (transcripts, recognised text, video descriptions) and the request (`prompt`: your text, lyrics, questions) are sealed to the owner's key (MTXV1) in `~/.mtplx/studio-jobs/<id>/`. |
+| Engines | Each step runs as its own process in a venv under `~/.local_ai/studio` with `HF_HUB_OFFLINE=1` and local model copies, so nothing is downloaded while your job runs. Third-party code: mlx-audio, mlx-vlm, parakeet-mlx (PyPI), pyannote.audio (PyPI; its model fetched once with the host's Hugging Face token, which jobs never use), ACE-Step 1.5 (official repo at a fixed commit), rife-mlx (a 35 KB GitHub project, read before install and installed from that reviewed copy, commit 764b89b, with the owner's OK 2026-12-14). The MOSS diarization repo's bundled Python files were deleted unused. |
+| Sealing | When a job finishes, its result files, `result.json` (transcripts, recognised text, video descriptions) and the request (`prompt`: your text, lyrics, questions) are sealed to the owner's key (MTXV1) in `~/.local_ai/studio-jobs/<id>/`. |
 | Downloads | `GET /v1/jobs/<id>/files/<file>` (Bearer, owner) streams the decrypted file; `fetch_output` returns audio and images up to 8 MB inline. |
 | Lifetime | Deleted 48 h after the job finished, or 1 h after the owner's last download. A restart marks jobs that were running as failed. |
 | look_at_video | The frames and transcript go to qwen48 through the router with *your own* key (usage counts to you, the router's rules apply); the router keeps no transcript, as for any chat request. |
-| Voice for the chat page | `GET /v1/voice` (may this key use it), `POST /v1/voice/transcribe` (a recording as the body: at most 10 MB, 5 minutes transcribed) and `POST /v1/voice/speak` (at most 600 characters, with a voice description or a voice sample as a `data:audio/` URL of at most 2 MB) answer in the same request, with the same sign-in and class. **Nothing is kept:** no job record and no sealed copy; the job's folder (the recording or the text, while the engine runs, a few seconds) is deleted when the step ends; the result is held in memory only until it is sent; a voice step cut off by a restart is deleted at start-up; `list_jobs` never shows them; the usage line has the key name, tool, time and `"via": "voice"`, no words. At most 3 waiting per key. CORS: only the website's origins (`MTPLX_CORS_ORIGINS`, as the router); a preflight needs no key. The voice sample the page reads with (the description spoken once) is kept in the person's browser, never on the host. |
+| Voice for the chat page | `GET /v1/voice` (may this key use it), `POST /v1/voice/transcribe` (a recording as the body: at most 10 MB, 5 minutes transcribed) and `POST /v1/voice/speak` (at most 600 characters, with a voice description or a voice sample as a `data:audio/` URL of at most 2 MB) answer in the same request, with the same sign-in and class. **Nothing is kept:** no job record and no sealed copy; the job's folder (the recording or the text, while the engine runs, a few seconds) is deleted when the step ends; the result is held in memory only until it is sent; a voice step cut off by a restart is deleted at start-up; `list_jobs` never shows them; the usage line has the key name, tool, time and `"via": "voice"`, no words. At most 3 waiting per key. CORS: only the website's origins (`LOCAL_AI_CORS_ORIGINS`, as the router); a preflight needs no key. The voice sample the page reads with (the description spoken once) is kept in the person's browser, never on the host. |
 
 Not protected, as for every job: while a job is queued or running its inputs are plain in its `work/` folder
 and in memory, and the host sees your key and text while it handles the request (the raw key is kept in
@@ -161,7 +161,7 @@ memory until your job has run, for opening your uploads and for look_at_video).
 ## Vision reviews
 
 The ComfyUI kit's `review_image` tool (`/comfy/mcp`, since 2026-12-18) shows an image to one
-of the host's vision models and returns its written review (`mtplx_review.py`). Until
+of the host's vision models and returns its written review (`local_ai_review.py`). Until
 2026-12-19 the image service's `POST /image/v1/review` (the image plugin's own `review_image`)
 did the same with the same code; that service is retired.
 
@@ -172,7 +172,7 @@ did the same with the same code; that service is retired.
 * **ComfyUI handles** (`job:…`, `upload:…`) are opened with the caller's own key, like a
   download: only the owner's handles work, and the decrypted bytes stay in memory.
 * **Credit, not power.** The model turn runs on the host admin key (the vision models are
-  restricted-class) but is labelled with the caller's key name (`x-mtplx-on-behalf-of`, accepted
+  restricted-class) but is labelled with the caller's key name (`x-local-ai-on-behalf-of`, accepted
   only from the admin key), so usage and the status page show who asked. The label never grants
   anything.
 * Access needs the `comfy` class (the ComfyUI kit takes handles only, never host paths).
@@ -181,19 +181,19 @@ did the same with the same code; that service is retired.
 
 `POST /v1/chat/jobs` takes an ordinary chat-completions request and finishes it
 on the host even if the client disconnects (a phone app that was backgrounded,
-a laptop that went to sleep). Code: `mtplx_chatjobs.py`; the sealing is the same
-`mtplx_vault.py` used above.
+a laptop that went to sleep). Code: `local_ai_chatjobs.py`; the sealing is the same
+`local_ai_vault.py` used above.
 
 | Stage | On the host's disk | Readable by |
 |---|---|---|
 | Queued / running | `request.json` (messages, attached images) as a plain file in a `chmod 700` folder | the host's user account |
 | Finished (done, failed, cancelled) | `request.json.sealed`, `result.json.sealed`; `job.json` holds only metadata | only the key that created the job |
-| 48 h after finishing (`--chat-job-retention-hours`, env `MTPLX_CHAT_JOB_RETENTION_H`) | folder deleted by the pruner (every 5 min) | no one |
+| 48 h after finishing (`--chat-job-retention-hours`, env `LOCAL_AI_CHAT_JOB_RETENTION_H`) | folder deleted by the pruner (every 5 min) | no one |
 
-A *resumable* job (a streaming chat sent with the `x-mtplx-resume` header, see
+A *resumable* job (a streaming chat sent with the `x-local-ai-resume` header, see
 the README) follows the same stages but is deleted sooner: 15 minutes after the
 client has read the whole reply, or 2 hours after it finished if nobody did.
-Its resume key (the client's own string, or for `x-mtplx-resume: auto` a hash of
+Its resume key (the client's own string, or for `x-local-ai-resume: auto` a hash of
 the session id and the request) and the client's session id (a random
 conversation id, no text) are kept in the clear in `job.json` so a retry can
 find the job and "stop" or "background" can address it. A resumable job whose
@@ -239,7 +239,7 @@ cancelled and discarded (nothing partial is stored); "stop" cancels at once.
 
 ## Task server (MCP)
 
-`mtplx-tasks-mcp.py` (port 8202, public at `/tasks/mcp`) lets other AI agents
+`local-ai-tasks-mcp.py` (port 8202, public at `/tasks/mcp`) lets other AI agents
 (Claude, Codex, ...) hand a task to an agent on the host's models. Guide:
 `TASKS_MCP.md`. A task runs in one of two modes.
 
@@ -248,12 +248,12 @@ cancelled and discarded (nothing partial is stored); "stop" cancels at once.
   chat jobs" above applies unchanged: plain on disk while queued or running,
   sealed to the caller's key when it finishes, deleted 48 hours later, and
   readable only with that key.
-* **Agent mode (the default) runs commands on the host.** `mtplx_agent.py`
+* **Agent mode (the default) runs commands on the host.** `local_ai_agent.py`
   starts a real OpenCode agent (shell, files, web fetch and search) for the
   task, in a macOS sandbox (`sandbox-exec`, the Seatbelt mechanism Codex CLI
   and Claude Code use). Every key holder can do this. What the sandbox
   allows and denies:
-  - **Files.** It works in `/private/tmp/mtplx-agent/<id>/` (mode 0700). It
+  - **Files.** It works in `/private/tmp/local-ai-agent/<id>/` (mode 0700). It
     may write only there. It may not read `/Users` (the owner's home: keys,
     logs, everyone's jobs), `/Volumes`, other temp folders or
     `/Library/Keychains`. It can read the rest of the system: programs and
@@ -276,7 +276,7 @@ cancelled and discarded (nothing partial is stored); "stop" cancels at once.
     look up mach services outside a short allowlist. The keychain's
     SecurityServer is not on that allowlist. Those are the usual ways out of a
     Seatbelt sandbox.
-  - **Tested.** `python3 mtplx_agent.py sandbox-check` tries all of the above
+  - **Tested.** `python3 local_ai_agent.py sandbox-check` tries all of the above
     on the host: 33 checks, each verified to work outside the sandbox and fail
     inside it. Re-run it after macOS or OpenCode updates.
   - **Limits per task.** 2 running per key and 6 on the host; 20 minutes by
@@ -289,7 +289,7 @@ cancelled and discarded (nothing partial is stored); "stop" cancels at once.
       whatever the agent wrote. All plain, as for a queued job.
     - When it ends: the final answer, a list of tool calls (name and a short
       argument) and a tar of the work folder (regular files only, at most
-      200 MB) are sealed to the caller's key (`mtplx_vault`, the same lock as
+      200 MB) are sealed to the caller's key (`local_ai_vault`, the same lock as
       everything else). Copies of the person's saved note histories that the
       chat page or the home base put in the folder (`memory/<note>-history.md`,
       2026-12-18) are left out of that tar and never inherited by a later task:
@@ -305,7 +305,7 @@ cancelled and discarded (nothing partial is stored); "stop" cancels at once.
     OpenCode also gets the ComfyUI kit's MCP tools through the gateway's
     `/comfy` route. That route swaps the token for the caller's key and
     forwards only `/mcp`, `/v1/jobs…` and `/v1/uploads` to
-    `mtplx-comfy-mcp.py`, so the kit's own rules apply ("ComfyUI kit"
+    `local-ai-comfy-mcp.py`, so the kit's own rules apply ("ComfyUI kit"
     above): jobs are owned by the caller, sealed, and deleted after
     download. A result the agent saves into its folder is sealed with the
     task's files. Keys without the capability get no ComfyUI tools, and the
@@ -333,11 +333,11 @@ cancelled and discarded (nothing partial is stored); "stop" cancels at once.
   only record suggestions; the host never reaches the home base. The chat page shows each
   suggestion with its full task text and sets it up only when the person presses Add, so a web
   page the agent reads cannot quietly add a recurring task.
-* **Connected MCP servers** (`mtplx_connect.py`).
+* **Connected MCP servers** (`local_ai_connect.py`).
   - **Who.** Any key except the admin key may connect its own outside MCP servers from the
-    web chat (`~/.mtplx/connections.json` can narrow this).
+    web chat (`~/.local_ai/connections.json` can narrow this).
   - **Sealed.** A connection's whole record is sealed to the connecting key with
-    `mtplx_vault`, in `~/.mtplx/connections/<sha256(key)>.<id>.sealed`. The record holds the
+    `local_ai_vault`, in `~/.local_ai/connections/<sha256(key)>.<id>.sealed`. The record holds the
     address, header values or OAuth tokens and client, and the chosen access. That folder is
     outside the agent sandbox. Only that key opens it; no other key does, nor the admin key.
   - **Sign-in.** OAuth sign-ins use PKCE on the service's own page. They return to
@@ -372,7 +372,7 @@ cancelled and discarded (nothing partial is stored); "stop" cancels at once.
     - What the agent reads from a server can end up in its answer and files, which are
       sealed to the same key.
 * **The server itself keeps nothing else.** No task text, keys, tokens or
-  client list on disk. Its log (`~/.mtplx/logs/tasks-mcp.log`) holds the path,
+  client list on disk. Its log (`~/.local_ai/logs/tasks-mcp.log`) holds the path,
   status, timing, task id, model, counts, and an 8-hex-digit tag derived from a
   SHA-256 hash of the key. It never holds text, keys or tokens.
 * **Two ways to sign in.** (1) The header `Authorization: Bearer <key>`, as
@@ -382,7 +382,7 @@ cancelled and discarded (nothing partial is stored); "stop" cancels at once.
   host, with framing blocked). The app then receives tokens, not the key.
 * **What an OAuth token is.** Client ids, authorization codes, access tokens
   (24 h) and refresh tokens (90 days) are JSON sealed with AES-256-GCM under a
-  key derived from `~/.mtplx/tasks-mcp.secret` (32 random bytes, mode 0600,
+  key derived from `~/.local_ai/tasks-mcp.secret` (32 random bytes, mode 0600,
   made on first start). Each kind has its own associated data, so a code
   cannot be used as a token. A token holds the person's router key in
   encrypted form. The app that stores it (for claude.ai, Anthropic's servers)
@@ -415,17 +415,17 @@ servers write do contain conversation content:
   prefixes (KV blocks, GDN sidecars, boundary snapshots, vision features),
   derived from the text, so a long conversation is not re-read on every
   message;
-* the **MTPLX prefix cache** (`~/.mtplx/session-bank`), used by the MTPLX
+* the **MTPLX prefix cache** (`~/.local_ai/session-bank`), used by the Local AI
   engine. It stores the conversation's token ids, which decode back to the
   prompt text. No model has used that engine since Inkling was retired
   (2026-12-22), so nothing new is written there;
-* **reply debug files** (`~/.mtplx/metrics/gen/chatcmpl-*.txt`), the text of
+* **reply debug files** (`~/.local_ai/metrics/gen/chatcmpl-*.txt`), the text of
   recent answers from the MTPLX engine (none since 2026-12-22).
 
 All three are deleted 48 hours after they were saved (the MTPLX bank: after
-last use), hourly, by `mtplx-bank-prune.py` (launchd
-`com.anlanglu.mtplx-bank-prune`). oMLX also caps its cache at 1 TB
-(`OMLX_SSD_CACHE_MAX_SIZE` in `mtplx-serve.sh`) and deletes the oldest blocks
+last use), hourly, by `local-ai-bank-prune.py` (launchd
+`com.anlanglu.local-ai-bank-prune`). oMLX also caps its cache at 1 TB
+(`OMLX_SSD_CACHE_MAX_SIZE` in `local-ai-serve.sh`) and deletes the oldest blocks
 first when it is full. Deleting while the daemons run is safe: oMLX treats a
 missing file as a cache miss. (From 2026-12-04, when the Qwen4 models arrived,
 to 2026-12-09 the oMLX cache had only the size cap and kept about 3 days of
@@ -446,7 +446,7 @@ chat client in the browser:
 - Replies are resumable chats (above: sealed while kept, deleted 15 minutes after the
   page has read them).
 - The router answers CORS only for the site's origins (`CORS_ORIGINS`, env
-  `MTPLX_CORS_ORIGINS`). Keys are bearer tokens, not cookies, so another site cannot
+  `LOCAL_AI_CORS_ORIGINS`). Keys are bearer tokens, not cookies, so another site cannot
   make a visitor's browser use theirs.
 - Long conversations are summarised by a background chat job the page starts (same
   sealing; the page deletes the job once it has the summary). The summary is then kept
@@ -465,11 +465,11 @@ chat client in the browser:
   launchd job runs `/usr/bin/python3`; install with
   `/usr/bin/python3 -m pip install --user cryptography`). The router logs
   `background chat jobs on (kept 48 h after finishing)` at start-up, or `OFF:
-  encryption library missing`. `./mtplx-router.sh selftest` runs the job
+  encryption library missing`. `./local-ai-router.sh selftest` runs the job
   tests when the library is present and says so when it is skipped.
 * Jobs submitted before this scheme have no `pub` or `finished` stamp. They are
   left alone by the pruner; delete them by hand when you decide to
   (`find <service-out> -maxdepth 1 -mtime +2 -exec rm -rf {} +`).
-* Tuning: `RETENTION_H` (48) and `GRACE_S` (3600) in `mtplx_vault.py`.
+* Tuning: `RETENTION_H` (48) and `GRACE_S` (3600) in `local_ai_vault.py`.
 * A job downloaded by the admin key does not start the 1 h clock; only the
   owner's download does.

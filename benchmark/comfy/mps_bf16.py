@@ -13,7 +13,7 @@ copied byte for byte; the file keeps its keys, so ComfyUI detects it as the same
 
 Run with ComfyUI's python (it imports ComfyUI's quant registry):
 
-  ~/.mtplx/comfyui/.venv/bin/python mps_bf16.py MODELS/text_encoders/x_w4a8.safetensors
+  ~/.local_ai/comfyui/.venv/bin/python mps_bf16.py MODELS/text_encoders/x_w4a8.safetensors
       -> writes MODELS/text_encoders/x_w4a8.mps_bf16.safetensors next to it
   ... mps_bf16.py SRC [DST] --check REF.safetensors   # compare against an official bf16 file
   ... mps_bf16.py SRC --dry-run                       # list what would be decoded
@@ -28,7 +28,7 @@ ap.add_argument("src")
 ap.add_argument("dst", nargs="?", default="")
 ap.add_argument("--check", default="", help="official bf16 file: report per-layer error against it")
 ap.add_argument("--dry-run", action="store_true")
-ap.add_argument("--comfy", default=os.environ.get("COMFY_DIR", os.path.expanduser("~/.mtplx/comfyui/ComfyUI")))
+ap.add_argument("--comfy", default=os.environ.get("COMFY_DIR", os.path.expanduser("~/.local_ai/comfyui/ComfyUI")))
 args = ap.parse_args()
 sys.argv = sys.argv[:1]                     # comfy.cli_args parses argv on import
 sys.path.insert(0, args.comfy)

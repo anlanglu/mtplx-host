@@ -1,5 +1,5 @@
-Pause and resume for minimax-h3-mlx (mtplx host, 2026-12-15): apply to the clone at
-~/.mtplx/h3-video-mlx after the keyframe fixes (`git apply --check` first; again after every
+Pause and resume for minimax-h3-mlx (Local AI host, 2026-12-15): apply to the clone at
+~/.local_ai/h3-video-mlx after the keyframe fixes (`git apply --check` first; again after every
 `git pull`). It touches scripts/generate.py and minimax_h3_mlx/pipeline.py and adds
 minimax_h3_mlx/resume.py.
 
@@ -10,7 +10,7 @@ leaves the last whole step); the same command with the same folder carries on fr
 loading the text encoder or encoding the keyframes again. SIGUSR1 stops the run after the step in
 flight (exit 75). Euler with eta = 0 and all random draws inside the saved rows: a resumed run
 computes exactly what an uninterrupted one would (checked bit for bit on the host).
-mtplx-video-service.py uses it when minimax_h3_mlx/resume.py exists; without the patch the
+local-ai-video-service.py uses it when minimax_h3_mlx/resume.py exists; without the patch the
 service runs videos as before and never pauses them.
 
 diff --git a/minimax_h3_mlx/pipeline.py b/minimax_h3_mlx/pipeline.py
@@ -175,9 +175,9 @@ index 0000000..ff6e274
 --- /dev/null
 +++ b/minimax_h3_mlx/resume.py
 @@ -0,0 +1,122 @@
-+"""Save a run's progress after every step and carry on from it later (mtplx host patch).
++"""Save a run's progress after every step and carry on from it later (Local AI host patch).
 +
-+The mtplx host shares one GPU between chat models and this pipeline, and chat goes first: when
++The Local AI host shares one GPU between chat models and this pipeline, and chat goes first: when
 +someone's chat needs the memory, the video service stops the run and starts it again once the
 +chat is done. So that nothing but the step in flight is lost, the run saves its state to a
 +folder after every denoising step:
