@@ -33,9 +33,11 @@ and the Gemma models"): `inkling` (port 8003), `gemma4u` (8015) and `gemma4` (80
 any more. In the week before, Gemma 4 26B Uncensored had ~36 requests from people, Gemma 4 31B 6
 and Inkling 2. Old OpenCode configs reach the default model of the same class: `mtplx-inkling`
 and `mtplx-gemma4` -> qwen48, `mtplx-gemma4u` -> qwen4ou8 (`RETIRED_TO`). Inkling was the last
-model on the mtplx engine: the launcher still supports `ENGINE=mtplx`, but no conf uses it, so
-nothing writes the MTPLX session bank or reply debug files any more, and `mtplx-tps.sh` (live
-tokens/sec of mtplx-engine models) was removed. Their benchmark results and the sections below
+model on the MTPLX engine (the MTPLX app's runtime). That engine's code left the launcher,
+router and setup script the same day, the app and its runtime were deleted from the host, and the
+project's own names went from mtplx to local-ai (see "The rename"). Nothing writes the MTPLX
+session bank or reply debug files any more, and `mtplx-tps.sh` (live tokens/sec of MTPLX engine
+models) was removed. Their benchmark results and the sections below
 stay as the record.
 
 **Retired models are removed (2026-12-08, owner's rule).** The 9B, 27B, 35B,
@@ -189,8 +191,6 @@ re-checking on a timer wherever there is an event to wait for:
   counts a failed start as stopped and frees its memory, so a leftover daemon
   held memory nobody accounted for. It also kept the port busy, so every later
   start failed with "Port … is busy" (2026-12-04).
-- The MTPLX engine has no load call to wait on: checked every 0.5 s
-  (was 2 s).
 
 The old timers cost ~0.5 s per oMLX load and ~0.5 s per stop (router and model
 logs, 12-05..08: 1,068 loads; the daemon takes ~1.5 s to shut down).

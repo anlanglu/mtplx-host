@@ -47,8 +47,6 @@ GITHUB = "https://github.com/anlanglu"
 BREW = "/opt/homebrew/bin/brew"
 PY312 = "/opt/homebrew/bin/python3.12"
 TS = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
-MTPLX_APP = Path("/Applications/MTPLX.app")
-MTPLX_VENV = HOME / "Library" / "Application Support" / "MTPLX" / "runtime-venv"
 LAUNCH_AGENTS = HOME / "Library" / "LaunchAgents"
 UID = os.getuid()
 
@@ -204,7 +202,7 @@ def all_confs() -> list:
         if "PACK" not in c:
             continue
         out.append({"key": p.stem, "org": c.get("MODEL_ORG", "Youssofal"), "pack": c["PACK"],
-                    "engine": c.get("ENGINE", "mtplx"), "base_gb": float(c.get("BASE_GB", 0) or 0),
+                    "engine": c.get("ENGINE", "omlx"), "base_gb": float(c.get("BASE_GB", 0) or 0),
                     "conf": c})
     return out
 
@@ -301,8 +299,6 @@ def build_items(plan: Plan) -> list:
     packs += [f"{o}--{r}" for o, r in plan.unknown_links]
     items = [
         Item("models", MT / "models", "chat", 310, only=packs),   # 5 chat models + 1 drafter, 2026-12-22
-        Item("mtplx-app", MTPLX_APP, "chat", 0.6, placeable=False),
-        Item("mtplx-runtime", MTPLX_VENV, "chat", 1.5, placeable=False, venv_item=True),
         Item("comfyui", MT / "comfyui", "comfy", 586, split="ComfyUI/models", venvs=[".venv"],
              excludes=["/ComfyUI/output/", "/ComfyUI/input/", "/ComfyUI/temp/"]),
         Item("comfyui-kit-v3", MT / "comfyui-kit-v3", "comfy", 0.1, venvs=[".venv"],
@@ -315,9 +311,7 @@ def build_items(plan: Plan) -> list:
              excludes=["/service-out/"]),
         Item("hf-hub", HOME / ".cache" / "huggingface" / "hub", "3d", 27, only=HF_HUB_REPOS),
     ]
-    needs_mtplx = any(m["engine"] == "mtplx" for m in plan.models)
-    return [i for i in items if i.stack in plan.stacks()
-            and (needs_mtplx or i.name not in ("mtplx-app", "mtplx-runtime"))]
+    return [i for i in items if i.stack in plan.stacks()]
 
 
 # ---------------------------------------------------------------- sizing (local or remote)
@@ -453,7 +447,7 @@ class SSHSource(Source):
         try:
             return self.home + "/" + str(p.relative_to(HOME))
         except ValueError:
-            return str(p)             # /Applications/MTPLX.app
+            return str(p)             # a path outside the home folder
 
     def rsync_src(self, path):
         return f"{self.host}:{shlex.quote(path.rstrip('/') + '/')}"
@@ -851,32 +845,6 @@ def git_clone_into(url: str, folder: Path, tag: str = "") -> None:
         run(["git", "-C", folder, "checkout", "-q", tag], quiet=True)
 
 
-def install_mtplx_runtime() -> bool:
-    if not MTPLX_APP.exists():
-        log("  MTPLX app missing: install it from https://mtplx.com (or copy it with "
-            "--copy-from), open it once, then run this again. Only ENGINE=mtplx models need it "
-            "(none since Inkling was retired, 2026-12-22).")
-        return False
-    if not venv_ok(MTPLX_VENV, "import mtplx"):
-        wheels = sorted((MTPLX_APP / "Contents/Resources/Runtime/Native").glob("mtplx-*.whl"))
-        py = MTPLX_APP / "Contents/Resources/PythonRuntime/bin/python3"
-        if not wheels or not py.exists():
-            log("  MTPLX app has no bundled runtime; open the app once so it sets itself up")
-            return False
-        MTPLX_VENV.parent.mkdir(parents=True, exist_ok=True)
-        pip = fresh_venv(MTPLX_VENV, str(py))
-        run([pip, "install", "-q", wheels[-1]], quiet=True)
-    wrapper = MT / "bin" / "mtplx"
-    wrapper.parent.mkdir(parents=True, exist_ok=True)
-    body = ("#!/bin/sh\n"
-            f"export PYTHONPYCACHEPREFIX='{HOME}/Library/Caches/MTPLX/PythonBytecode'\n"
-            f"exec '{MTPLX_VENV}/bin/mtplx' \"$@\"\n")
-    if not wrapper.exists() or wrapper.read_text() != body:
-        wrapper.write_text(body)
-        wrapper.chmod(0o755)
-    return True
-
-
 def install_video() -> None:
     d = MT / "h3-video-mlx"
     git_clone_into("https://github.com/PipeNetwork/minimax-h3-mlx.git", d)
@@ -959,9 +927,6 @@ def install_comfy() -> None:
 def install_engines(plan: Plan) -> None:
     stage("Engines and Python environments")
     st = plan.stacks()
-    if any(m["engine"] == "mtplx" for m in plan.models):
-        if install_mtplx_runtime():
-            log("  ok: MTPLX runtime")
     steps = [("video", install_video), ("3d", install_3d),
              ("comfy", install_comfy), ("studio", install_studio)]
     for name, fn in steps:
@@ -1101,9 +1066,6 @@ def download_all(plan: Plan, items: list, only_missing_jobs=None) -> None:
         else:
             plan.notes.append("ComfyUI kit is not downloadable: pass --kit <folder> (a copy of "
                               "~/.mtplx/comfyui-kit-v3) or use --copy-from")
-    if want("mtplx-app") and not MTPLX_APP.exists():
-        plan.notes.append("install the MTPLX app from https://mtplx.com and open it once "
-                          "(only ENGINE=mtplx models need it), then run this again")
 
 
 def starter_confs(plan: Plan) -> None:
@@ -1121,16 +1083,14 @@ def starter_confs(plan: Plan) -> None:
         d = MT / "models" / f"{org}--{repo}"
         size = (local_probe([{"path": str(d), "size": True}])[0].get("size") or [0])[0] / 1e9
         key = re.sub(r"[^a-z0-9]+", "", repo.lower())[:12] or "newmodel"
-        engine = "mtplx" if "mtplx" in repo.lower() else "omlx"
         lines = [f"# PROVISIONAL starter config from setup/newhost.py for {org}/{repo}.",
                  "# Measure it (benchmark/run.sh), adjust, then commit it to model-config/.",
                  f'NAME="{repo}"', f'MODEL_ORG="{org}"', f'PACK="{repo}"', f"PORT={port}",
                  f'MODEL_ID="mtplx-{key}"', f'PROVIDER="mtplx-{key}"',
                  f"BASE_GB={max(8, round(size * 1.2 + 4))}", "KV_KIB=64",
                  "CONTEXT_WINDOW=131072", "KV_QUANT=q8", "PARALLEL=4", "MAX_OUTPUT=16384",
-                 'DEFAULT_BANK="0G"', f'NOTE="provisional, unmeasured"']
-        if engine == "omlx":
-            lines[2:2] = ["ENGINE=omlx", "TRUST_REMOTE_CODE=yes"]
+                 f'NOTE="provisional, unmeasured"']
+        lines[2:2] = ["ENGINE=omlx", "TRUST_REMOTE_CODE=yes"]
         (out / f"{key}.conf").write_text("\n".join(lines) + "\n")
         plan.notes.append(f"{org}/{repo} has no config yet: starter at {out / (key + '.conf')} "
                           f"(see skills/adding-a-model)")

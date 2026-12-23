@@ -138,8 +138,7 @@ A shell snippet sourced by `mtplx-serve.sh` AND read by the router's
 KV_KIB MAX_OUTPUT`. Optional: `MODEL_ORG` (HF org, default Youssofal),
 `VISION` (no = router refuses image input; also mark the provider in the installers'
 `TEXT_ONLY` set), `FAST_LANE` (yes = the always-loaded fast lane, at most one model;
-see the router docstring; no model uses it since the 9B was retired on 2026-12-08), `ENGINE` (`mtplx` default |
-`omlx`), `CHECK_FILES` (must-exist files, completion marker LAST),
+see the router docstring; no model uses it since the 9B was retired on 2026-12-08), `ENGINE` (`omlx`, the default and only engine), `CHECK_FILES` (must-exist files, completion marker LAST),
 `CHECK_DOWNLOAD`, `NOTE`, `OMLX_MEMORY_GUARD_GB`, `TRUST_REMOTE_CODE`
 (`yes` = oMLX may run the pack's own Python; see the oMLX section), `MTP` (oMLX only:
 `yes`/`no` = multi-token prediction; oMLX leaves it off unless told, even for "-mtp"
@@ -151,10 +150,9 @@ one request alone is 13-20% faster on prose. Benchmark both ways with
 `bench.py <key> --set MTP=no --tag _mtpoff`), `MTP_DRAFTER` (oMLX only: Gemma 4's separate
 "-assistant" MTP head, merged into the pack once), `THINKING` (oMLX only: `yes`/`no` = the
 template's `enable_thinking` default; Gemma 4 thinks only when it is on, Qwen4 thinks unless it
-is off; a request's own setting still wins), plus launcher-required
-`SCHED_MODE PROFILE DEPTH` (mtplx engine). Copy `qwen4ou8.conf` (omlx) as the template; the
-last mtplx-engine conf, `inkling.conf`, and the Gemma confs with `MTP_DRAFTER`/`THINKING` are in
-git history (deleted 2026-12-22).
+is off; a request's own setting still wins). Copy `qwen4ou8.conf` as the template; the last
+MTPLX engine conf, `inkling.conf`, and the Gemma confs with `MTP_DRAFTER`/`THINKING` are in git
+history (deleted 2026-12-22).
 
 Memory numbers: `BASE_GB` = resident under load, `KV_KIB` = KiB per token —
 measure with the context ladder (`benchmark/run.sh all`, `fit.py`) and put

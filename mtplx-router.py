@@ -4,7 +4,7 @@ mtplx-router.py — FIFO admission, queueing, and model swapping for MTPLX.
 
 Why this exists
 ---------------
-The launchers in ~/repos/mtplx-host each start one MTPLX daemon on a fixed port.
+The launcher (mtplx-serve.sh) starts one oMLX daemon per model on a fixed port.
 OpenCode talks to those ports directly, so nothing stops two sessions from
 loading 160 GB of models onto a 128 GB machine. This router sits in front of
 the daemons and makes one decision per request:
@@ -543,8 +543,7 @@ def preflight(spec: Spec) -> str | None:
         return f"model directory missing: {path}"
     # A conf that lists CHECK_FILES decides exactly what must exist; a
     # raw checkpoint from another publisher lists only the files it
-    # actually ships, so it can omit the MTPLX pack files. Without
-    # CHECK_FILES we assume a Youssofal pack and require all of them.
+    # actually ships. Without CHECK_FILES the default pack file list applies.
     required = spec.extra_files or REQUIRED_MODEL_FILES
     missing = [
         f for f in required
@@ -684,8 +683,8 @@ def take_usage(obj, tap: dict) -> None:
 
 def write_engine_log(port: int, tap: dict) -> None:
     """Append one speed record to request-log-<port>.jsonl for engines (oMLX)
-    that do not write their own. The dashboard reads that file; the fields
-    match what the MTPLX engine writes. No message text, only numbers."""
+    that do not write their own. The dashboard reads that file. No message
+    text, only numbers."""
     eng = tap.pop("_eng", None)
     if not eng:
         return
@@ -1274,8 +1273,7 @@ class Router:
         key = st.spec.key
         ok, msg = self._run_launcher(st.spec, "stop")
         if not ok:
-            log.warning("launcher stop for %s failed: %s", key, msg)
-            _run(["mtplx", "stop", "--port", str(st.spec.port)], timeout=30)
+            log.warning("launcher stop for %s failed: %s (stopping it by its port)", key, msg)
 
         deadline = time.time() + 60
         while time.time() < deadline and port_is_up(st.spec.port):
