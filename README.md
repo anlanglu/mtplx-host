@@ -611,7 +611,11 @@ MCP clients hand tasks to an agent on the host's models at
   `schedule_add`, `schedule_remove`, `schedule_list`. The host cannot reach the home base,
   so these only record what to set up (checked as the home base would, at most 5 adds and 5
   removals); the result's `schedules` carries them, and the chat page shows each with Add
-  or Skip. Never offered to MCP callers (`delegate_task`). `schedule_add` takes `quiet`
+  or Skip. The home base sends the same for a request that came through Everything
+  (2026-12-23). The rules and `schedule_list` show the first 150 characters of each task;
+  `schedule_list` with a name returns the whole one, and replacing a longer one is refused
+  until it was read (2026-12-23). Never offered to MCP callers (`delegate_task`).
+  `schedule_add` takes `quiet`
   (2026-12-19) for a check that should only post when a run finds or does something; the
   home base does the rest (client `MEMORY_AND_SCHEDULES.md`, "Quiet checks").
 - **Text mode.** One background chat job (above).

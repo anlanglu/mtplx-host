@@ -1860,18 +1860,22 @@ if sch:
     tl = ",".join(t["name"] for t in srpc("tools/list", {}, 2)["result"]["tools"])
     def call(name, a, i):
         r = srpc("tools/call", {"name": name, "arguments": a}, i)["result"]
-        return ("ERR:" if r["isError"] else "OK:") + r["content"][0]["text"][:600]
+        return ("ERR:" if r["isError"] else "OK:") + r["content"][0]["text"][:600] + (" END" if "TASK-END" in r["content"][0]["text"] else "")
     calls = [call("schedule_add", {"when": "daily 12:30", "name": "Lunch check-in", "task": "Ask what I had for lunch."}, 3),
              call("schedule_add", {"when": "at noonish", "name": "Bad", "task": "x"}, 4),
              call("schedule_add", {"when": "every 5m", "name": "Too often", "task": "x"}, 5),
              call("schedule_add", {"when": "mon,wed 7pm", "name": "Gym", "task": "Remind me.", "tools": False, "chat": "new"}, 6),
              call("schedule_add", {"when": "every 15m", "name": "NVDA watch", "task": "Tell me if NVDA crosses 185.", "quiet": True}, 9),
              call("schedule_remove", {"name": "Old one"}, 7),
-             call("schedule_list", {}, 8)]
+             call("schedule_list", {}, 8),
+             call("schedule_add", {"when": "daily 06:00", "name": "old one", "task": "Rewritten blind."}, 10),
+             call("schedule_list", {"name": "OLD ONE"}, 11),
+             call("schedule_list", {"name": "nothing like it"}, 12),
+             call("schedule_add", {"when": "daily 06:00", "name": "Old one", "task": "Rewritten whole."}, 13)]
     snote = " SCHED %s tools=%s calls=%s rules=%s qrule=%s dupe=%s" % (init, tl, "|".join(calls), "Only schedule_add schedules" in rules_txt,
         "set quiet=true" in rules_txt,
         "- Old one (daily 06:00, tools, results come to this chat): Ask what I had for breakfast and log it. xxx" in rules_txt
-        and "x" * 140 not in rules_txt)
+        and "x…" in rules_txt and "x" * 140 not in rules_txt)
 bnote = "" if servers else " NO BROKER"
 for sid in sorted(servers):
     sv = servers[sid]
@@ -2539,7 +2543,7 @@ def selftest() -> None:  # noqa: C901 - one linear script
         ok(info.get("schedules") is True, "web API: the host offers the schedules tools")
         sched = {"tz": "America/Los_Angeles", "utc": "UTC-08:00", "chats": True,
                  "list": [{"name": "Old one", "when": "daily 06:00", "tools": True, "here": True,
-                           "task": "Ask what I had for breakfast and log it. " + "x" * 300}]}
+                           "task": "Ask what I had for breakfast and log it. " + "x" * 300 + "\nTASK-END"}]}
         st, _, v3 = req("POST", "/tasks/v1/agent/tasks", {"task": "add a lunch check-in", "schedules": sched},
                         headers=H)
         for _ in range(30):
@@ -2551,17 +2555,22 @@ def selftest() -> None:  # noqa: C901 - one linear script
         ok("SCHED schedules tools=schedule_add,schedule_remove,schedule_list" in a3 and "rules=True" in a3
            and "dupe=True" in a3,
            "schedules: a person with a home base gets the tools and the rules: " + a3[-300:])
-        ok("OK:Added \"Lunch check-in\"" in a3 and "ERR:Not added: could not read" in a3
-           and "ERR:Not added: schedules run at most every 15" in a3 and "OK:\"Old one\" will be removed" in a3
+        ok("OK:Suggested \"Lunch check-in\"" in a3 and "ERR:Not added: could not read" in a3
+           and "ERR:Not added: schedules run at most every 15" in a3 and "OK:Removing \"Old one\" is suggested" in a3
            and "Lunch check-in (daily 12:30)" in a3 and "Old one (daily 06:00): Ask what I had for breakfast" in a3,
            "schedules: adds are checked as the home base would, removes and the list work")
         ops = res3.get("schedules") or []
-        ok([o["op"] for o in ops] == ["add", "add", "add", "remove"] and ops[0]["tools"] is True and ops[0]["chat"] == "this"
+        ok([o["op"] for o in ops] == ["add", "add", "add", "remove", "add"] and ops[0]["tools"] is True and ops[0]["chat"] == "this"
            and ops[1]["name"] == "Gym" and ops[1]["tools"] is False and ops[1]["chat"] == "new"
            and ops[0]["task"] == "Ask what I had for lunch." and ops[0]["quiet"] is False
            and ops[2]["name"] == "NVDA watch" and ops[2]["quiet"] is True,
            "schedules: the result carries what to set up: %s" % ops)
-        ok('OK:Added "NVDA watch" (every 15m, with tools, quiet: posted only when' in a3 and "qrule=True" in a3,
+        ok('ERR:Not added: "old one" exists, and you have seen only the start' in a3
+           and "OK:Old one (daily 06:00, tools, results come to this chat). Its whole task:" in a3 and " END|" in a3
+           and "ERR:They have no schedule called that: Old one." in a3 and ops[4]["task"] == "Rewritten whole."
+           and 'OK:Suggested "Old one" (daily 06:00, with tools), replacing' in a3,
+           "schedules: changing one needs its whole task read first (the list shows only the start)")
+        ok('OK:Suggested "NVDA watch" (every 15m, with tools, quiet: posted only when' in a3 and "qrule=True" in a3,
            "schedules: a quiet check can be asked for, and the rules say when")
         ok(res.get("schedules") == [] and "SCHED" not in res["answer"], "schedules: none without a home base")
         # time windows (2026-12-22): checked as the home base checks them, only offered when it runs them
