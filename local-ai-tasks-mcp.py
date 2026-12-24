@@ -1221,6 +1221,15 @@ class BodyTooBig(Exception):
     pass
 
 
+def attachment(name: str) -> str:
+    """Content-Disposition for a download. A header holds plain ASCII only: any other name goes
+    in filename* (RFC 6266) beside a stand-in; put in as it was, it broke the whole answer."""
+    name = re.sub(r'[\x00-\x1f\x7f"\\]', "", name) or "file"
+    plain = re.sub(r"[^\x20-\x7e]", "_", name)
+    return f'attachment; filename="{plain}"' + (
+        "" if plain == name else "; filename*=UTF-8''" + urllib.parse.quote(name, safe="", errors="replace"))
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "local-ai-tasks"
@@ -1460,10 +1469,9 @@ class Handler(BaseHTTPRequestHandler):
                 if len(rest) >= 4 and rest[2] == "files" and method in ("GET", "HEAD"):
                     rel = urllib.parse.unquote("/".join(rest[3:]))
                     data = runner.read_file(tid, key, rel)
-                    name = re.sub(r'[\x00-\x1f"\\]', "", rel.rsplit("/", 1)[-1]) or "file"
                     return self._send(200, data, mimetypes.guess_type(rel)[0] or
                                       "application/octet-stream",
-                                      {"Content-Disposition": f'attachment; filename="{name}"'})
+                                      {"Content-Disposition": attachment(rel.rsplit("/", 1)[-1])})
             return self._json(404, {"error": {"message": "unknown path"}})
         except ToolError as exc:
             return self._json(exc.status, {"error": {"message": str(exc)}})
@@ -1918,6 +1926,7 @@ if comfy:
     open("pic.png", "wb").write(urllib.request.urlopen(r, timeout=30).read())
 else:
     note = " NO COMFY"
+open("\u5348\u9910 100% \u8bb0\u5f55.txt", "w").write("rice")
 if "SLEEP" in msg:
     time.sleep(120)
 if "NAP" in msg:
@@ -2521,6 +2530,15 @@ def selftest() -> None:  # noqa: C901 - one linear script
         conn.close()
         ok(r.status == 200 and body_bytes == PNG and r.getheader("Content-Type") == "image/png"
            and r.getheader("Access-Control-Allow-Origin") == "*", "web API: download a file")
+        zh = urllib.parse.quote("\u5348\u9910 100% \u8bb0\u5f55.txt")
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+        conn.request("GET", f"/tasks/v1/agent/tasks/{rid}/files/{zh}", headers=H)
+        r = conn.getresponse()
+        body_bytes, cd = r.read(), r.getheader("Content-Disposition") or ""
+        conn.close()
+        ok(r.status == 200 and body_bytes == b"rice" and cd.isascii()
+           and cd.endswith("; filename*=UTF-8''" + zh),
+           "web API: download a file with a Chinese name: %s %s" % (r.status, cd))
         st, _, v2 = req("POST", "/tasks/v1/agent/tasks", {"task": "follow up", "inherit": [rid]},
                         headers=H)
         for _ in range(30):
