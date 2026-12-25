@@ -441,6 +441,11 @@ chat client in the browser:
 - Its conversations are saved in that browser, one record per chat in IndexedDB (database
   `mtplx-chat`; until 2026-12-19 one `localStorage` list), under a SHA-256 tag of the key,
   and never on the host. A browser without IndexedDB keeps the `localStorage` list.
+- Since 2026-12-25 the page opens at once with a key this browser has used before, and asks the
+  host behind it: the host's last answers (the models the key may use, what the agent may do,
+  the names of connected servers) are kept in `localStorage` under the same tag, never the
+  key. A key the host refuses signs out within that first answer and removes them; when the
+  host can't be reached, the chats kept in the browser can be read.
 - The key is kept in the tab's `sessionStorage`, or in `localStorage` if the person
   ticks "Remember me".
 - Replies are resumable chats (above: sealed while kept, deleted 15 minutes after the
